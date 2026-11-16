@@ -187,10 +187,12 @@ type Event struct {
 	// the body could not be decoded (FORMAT_ERROR). It is never answered.
 	//
 	// PairingRefused is this device refusing an inbound PairRequest under a
-	// protocol rule (INCOMPATIBLE_PARAMETER_RANGE or REPLICA_ID_CONFLICT),
-	// whatever the AutoAccept or AutoRespondOnFailure setting. The requester
-	// was sent a PairResponse carrying this Status and Memo, and no channel
-	// was created. It is returned by Process, not as an error. Memo is what
+	// protocol rule (INCOMPATIBLE_PARAMETER_RANGE, REPLICA_ID_CONFLICT or
+	// INCOMPATIBLE_PROTOCOL_VERSION), whatever the AutoAccept or
+	// AutoRespondOnFailure setting. The requester was sent a PairResponse
+	// carrying this Status and Memo, and no channel was created. A
+	// PrePairRequest from a peer whose protocol major version this device
+	// does not accept is refused the same way, with a PrePairResponse. It is returned by Process, not as an error. Memo is what
 	// the requester reads, written from its side; the local reason is in
 	// ErrorCode and Message, as on RequestFailed.
 	//
@@ -384,9 +386,9 @@ type Event struct {
 	//     token once: the library is stateless, so rejecting the same token
 	//     twice sends two responses.
 	//
-	// PairingRefused also sets ErrorCode (incompatible_parameter_range or
-	// replica_id_conflict) and Message, the local description of the
-	// refusal, never sent to the requester.
+	// PairingRefused also sets ErrorCode (incompatible_parameter_range,
+	// replica_id_conflict or incompatible_protocol_version) and Message, the
+	// local description of the refusal, never sent to the requester.
 	Responded bool   `json:"responded"`
 	ErrorCode string `json:"error_code"`
 	Message   string `json:"message"`

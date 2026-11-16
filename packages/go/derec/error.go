@@ -105,6 +105,11 @@ const (
 	// does not match the channel key — a possible man-in-the-middle. A
 	// Pending pairing has been revoked; pair again.
 	CodeFingerprintMismatch int32 = 17
+	// CodeIncompatibleProtocolVersion: an authenticated message came from a
+	// peer whose protocol major version this device does not accept. A
+	// request from it was answered with INCOMPATIBLE_PROTOCOL_VERSION; a
+	// response from it is not answered.
+	CodeIncompatibleProtocolVersion int32 = 18
 
 	CodeEncryption             int32 = 20
 	CodeKeygen                 int32 = 21

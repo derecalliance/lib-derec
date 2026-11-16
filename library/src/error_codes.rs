@@ -112,6 +112,7 @@ vocabulary! {
         RestoreConflict = 15 => "restore_conflict",
         ReplicaIdConflict = 16 => "replica_id_conflict",
         FingerprintMismatch = 17 => "fingerprint_mismatch",
+        IncompatibleProtocolVersion = 18 => "incompatible_protocol_version",
         Encryption = 20 => "encryption",
         Keygen = 21 => "keygen",
         FinishPairingInitiator = 22 => "finish_pairing_initiator",
@@ -189,6 +190,9 @@ pub(crate) fn classify(err: &Error) -> (Category, Code) {
         E::RoleMismatch { .. } => (Category::InvalidInput, Code::RoleMismatch),
         E::ReplicaIdNotConfigured => (Category::InvalidInput, Code::ReplicaIdNotConfigured),
         E::ReplicaIdConflict { .. } => (Category::InvalidInput, Code::ReplicaIdConflict),
+        E::IncompatibleProtocolVersion { .. } => {
+            (Category::InvalidInput, Code::IncompatibleProtocolVersion)
+        }
         E::ChannelAlreadyPaired { .. } => (Category::InvalidInput, Code::ChannelAlreadyPaired),
         E::FingerprintMismatch { .. } => (Category::Pairing, Code::FingerprintMismatch),
         E::Restore(e) => {

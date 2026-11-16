@@ -26,15 +26,43 @@ all of them unless it names a specific binding.
   Migration: pass the channel the message travels on for an ordinary unpair,
   and the linked channel for a linked unpair.
 
-- **Changed: the protocol version is 1.0.** *(every SDK)*
+- **Changed: the protocol version is 1.0, and peers on another major are
+  refused.** *(breaking; every SDK)*
 
   `ProtocolVersion::current()`, the version written into every envelope's
   `protocolVersionMajor` / `protocolVersionMinor`, is now `1.0`; 0.0.x wrote
   `0.0`. 1.0.0-alpha.1 changes the wire (the unpair and Discovery fields, the
-  envelope `sequence` as the key epoch), so a 0.0.x peer cannot follow it.
-  Neither side rejects a message for its version yet: upgrade every device
-  together. Go's `CurrentProtocolVersion`, .NET's `ProtocolVersion.Current()`
-  and `protocol_version()` in Node, web and React Native report the new value.
+  envelope `sequence` as the key epoch), so a 0.0.x peer cannot follow it,
+  and the version is now checked instead of only written:
+
+  - A peer is accepted when its major is between `MIN_SUPPORTED` and
+    `CURRENT` (both `1` today); the minor is never a reason to refuse.
+    `ProtocolVersion::accepts(major)` answers it.
+  - An authenticated request from any other major is answered, in a response
+    of the requested type, with the new status `INCOMPATIBLE_PROTOCOL_VERSION`
+    (`15`), and is not acted on: a channel request is reported as
+    `RequestFailed` (answered, or handed over as a token, per
+    `auto_respond_on_failure`, like the other gates), and a `PairRequest` or
+    `PrePairRequest` as `PairingRefused`.
+  - A response from such a peer is not answered and fails `process` with the
+    new `Error::IncompatibleProtocolVersion { peer_major, peer_minor }`, error
+    code `incompatible_protocol_version` (`18`, FFI
+    `DEREC_CODE_INCOMPATIBLE_PROTOCOL_VERSION`).
+
+  Go's `CurrentProtocolVersion`, .NET's `ProtocolVersion.Current()` and
+  `protocol_version()` in Node, web and React Native report the new value,
+  and every SDK gains the status and the error code.
+
+  Migration: upgrade every device together; a 0.0.x peer's requests are
+  refused and its responses rejected.
+
+- **Removed: the unused `result.proto` import in `derecsecret.proto`.**
+
+  protoc warned about it while building the schema bundles. Nothing on the
+  wire changes; the published schema and Go's embedded descriptor are
+  regenerated. The React Native packaging script also stops printing
+  cbindgen's expected warnings (an item behind an undefined `cfg`, a private
+  constant skipped), which buried any warning that mattered.
 
 - **Added: switches for what happens after a pairing.** *(every SDK)*
 

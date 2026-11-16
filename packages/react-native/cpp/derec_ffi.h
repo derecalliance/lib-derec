@@ -189,6 +189,14 @@
  */
 #define DEREC_CODE_FINGERPRINT_MISMATCH 17
 
+/**
+ * The peer's protocol major version is outside the range this device
+ * accepts. A request from it was answered with
+ * `INCOMPATIBLE_PROTOCOL_VERSION`; a response from it is not answered.
+ * `DEREC_CATEGORY_INVALID_INPUT`.
+ */
+#define DEREC_CODE_INCOMPATIBLE_PROTOCOL_VERSION 18
+
 #define DEREC_CODE_ENCRYPTION 20
 
 #define DEREC_CODE_KEYGEN 21
@@ -472,8 +480,19 @@ typedef struct DeRecProtocolHandle DeRecProtocolHandle;
  *
  * # Compatibility
  *
- * The compatibility policy associated with protocol major/minor versions is
- * defined by the DeRec protocol specification, not by this helper type.
+ * A peer is accepted when its major version is between [`MIN_SUPPORTED`]
+ * and [`CURRENT`], both included; see [`ProtocolVersion::accepts`]. The
+ * minor version is never a reason to refuse: within one major it only adds.
+ * The range is protocol identity, not an application setting.
+ *
+ * An authenticated request from a peer outside it is answered with
+ * `INCOMPATIBLE_PROTOCOL_VERSION` in a response of the requested type and
+ * is not acted on; such a peer's response is not answered and fails
+ * [`process`](crate::protocol::DeRecProtocol::process) with
+ * [`Error::IncompatibleProtocolVersion`](crate::Error::IncompatibleProtocolVersion).
+ * Raising [`MIN_SUPPORTED`] therefore also decides which older peers can
+ * still read the refusal: a peer that cannot decode the response learns
+ * nothing from it.
  *
  * # Example
  *
@@ -1443,6 +1462,8 @@ typedef struct VerifyShareResponseResult {
   struct DeRecError error;
   bool is_valid;
 } VerifyShareResponseResult;
+
+
 
 
 

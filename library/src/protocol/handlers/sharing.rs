@@ -164,6 +164,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     max_subshares: Option<u64>,
     round: &Round<'_>,
 ) -> Result<Option<SharingRoundResult>> {
+    // TODO: this function must be split into something smaller and more readable
     let secret_id = local.secret_id;
     let (mut helpers, mut replicas) = load_all_paired_targets(stores, local).await?;
 

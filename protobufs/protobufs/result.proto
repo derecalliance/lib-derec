@@ -186,6 +186,15 @@ enum StatusEnum {
   // to confirm a pairing that cannot be completed.
   REPLICA_ID_CONFLICT = 14;
 
+  // The sender's protocol major version, from `DeRecMessage`
+  // `protocolVersionMajor`, is one the recipient does not accept.
+  //
+  // Sent in place of the requested response, of that response's type, once
+  // the request is authenticated; no part of the request is acted on. A
+  // response from such a peer is not answered. Minor versions are never a
+  // reason to refuse: within one major they only add.
+  INCOMPATIBLE_PROTOCOL_VERSION = 15;
+
   // The Helper is requesting that the Owner terminate the relationship.
   //
   // The Owner SHOULD respond by sending an UnpairRequestMessage and

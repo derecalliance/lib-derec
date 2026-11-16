@@ -1223,11 +1223,14 @@ A peer that answers with an `ErrorResponseMessage` (for example
 `ErrorResponseReceivedEvent` with `Status` and `Memo`; it is never answered.
 
 An inbound `PairRequest` refused under a protocol rule (a parameter range that
-does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, or a replica id
-already in the group, `REPLICA_ID_CONFLICT`) is answered with that status in
-every mode and reported as a `PairingRefusedEvent` with `Status` and `Memo`,
-the reason sent to the requester and written from its side. `ErrorCode`
-(`incompatible_parameter_range` or `replica_id_conflict`) and `Message` carry
+does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, a replica id
+already in the group, `REPLICA_ID_CONFLICT`, or a protocol major version this
+device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`) is answered with that
+status in every mode and reported as a `PairingRefusedEvent` with `Status` and
+`Memo`, the reason sent to the requester and written from its side; a
+`PrePairRequest` from such a peer is refused the same way. `ErrorCode`
+(`incompatible_parameter_range`, `replica_id_conflict` or
+`incompatible_protocol_version`) and `Message` carry
 the local reason for logging or display, as on `RequestFailedEvent`; they are
 never sent. `ProcessAsync` does not throw for it, and no channel is created.
 The requester's `ProcessAsync` throws a `DeRecException` with code

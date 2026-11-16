@@ -677,6 +677,7 @@ export declare const StatusEnum: {
   readonly UnsupportedTransportProtocol: 12;
   readonly VersionConflict: 13;
   readonly ReplicaIdConflict: 14;
+  readonly IncompatibleProtocolVersion: 15;
   readonly RequestToClose: 99;
 };
 export type StatusEnum = (typeof StatusEnum)[keyof typeof StatusEnum];
@@ -696,6 +697,7 @@ export declare namespace StatusEnum {
   type UnsupportedTransportProtocol = typeof StatusEnum.UnsupportedTransportProtocol;
   type VersionConflict = typeof StatusEnum.VersionConflict;
   type ReplicaIdConflict = typeof StatusEnum.ReplicaIdConflict;
+  type IncompatibleProtocolVersion = typeof StatusEnum.IncompatibleProtocolVersion;
   type RequestToClose = typeof StatusEnum.RequestToClose;
 }
 
@@ -1246,12 +1248,15 @@ export type DeRecEvent =
    *  body could not be decoded (`FORMAT_ERROR`). Never answered. */
   | { type: "ErrorResponseReceived"; channel_id: string; status: StatusEnum; memo: string }
   /** This device refused an inbound `PairRequest` under a protocol rule
-   *  (`INCOMPATIBLE_PARAMETER_RANGE` or `REPLICA_ID_CONFLICT`), whatever the
-   *  auto-accept or `auto_respond_on_failure` setting, and sent the requester a
-   *  `PairResponse` carrying `status` and `memo`. No channel was created.
-   *  Returned by `process()`; it does not throw. `memo` is what the requester
-   *  reads, written from its side. `error_code` (`"incompatible_parameter_range"`
-   *  or `"replica_id_conflict"`) and `message` carry the local reason, as on
+   *  (`INCOMPATIBLE_PARAMETER_RANGE`, `REPLICA_ID_CONFLICT` or
+   *  `INCOMPATIBLE_PROTOCOL_VERSION`), whatever the auto-accept or
+   *  `auto_respond_on_failure` setting, and sent the requester a `PairResponse`
+   *  carrying `status` and `memo`. No channel was created. A `PrePairRequest`
+   *  from a peer whose protocol major version this device does not accept is
+   *  refused the same way, with a `PrePairResponse`. Returned by `process()`; it
+   *  does not throw. `memo` is what the requester reads, written from its side.
+   *  `error_code` (`"incompatible_parameter_range"`, `"replica_id_conflict"` or
+   *  `"incompatible_protocol_version"`) and `message` carry the local reason, as on
    *  `RequestFailed`; `message` is never sent to the peer. */
   | {
       type: "PairingRefused";
@@ -2869,6 +2874,7 @@ export type DeRecErrorCode =
   | "restore_conflict"
   | "replica_id_conflict"
   | "fingerprint_mismatch"
+  | "incompatible_protocol_version"
   | "encryption"
   | "keygen"
   | "finish_pairing_initiator"

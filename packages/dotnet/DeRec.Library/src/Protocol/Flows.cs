@@ -873,11 +873,14 @@ public sealed record ErrorResponseReceivedEvent : DeRecEvent
 
 /// <summary>
 /// This device refused an inbound <c>PairRequest</c> under a protocol rule
-/// (<c>INCOMPATIBLE_PARAMETER_RANGE</c> or <c>REPLICA_ID_CONFLICT</c>), whatever
-/// the <see cref="AutoAcceptPolicy"/> or the <c>auto_respond_on_failure</c>
+/// (<c>INCOMPATIBLE_PARAMETER_RANGE</c>, <c>REPLICA_ID_CONFLICT</c> or
+/// <c>INCOMPATIBLE_PROTOCOL_VERSION</c>), whatever the
+/// <see cref="AutoAcceptPolicy"/> or the <c>auto_respond_on_failure</c>
 /// setting, and sent the requester a <c>PairResponse</c> carrying
-/// <see cref="Status"/> and <see cref="Memo"/>. No channel was created. It is
-/// returned by <c>ProcessAsync</c>, not thrown.
+/// <see cref="Status"/> and <see cref="Memo"/>. No channel was created. A
+/// <c>PrePairRequest</c> from a peer whose protocol major version this device
+/// does not accept is refused the same way, with a <c>PrePairResponse</c>. It
+/// is returned by <c>ProcessAsync</c>, not thrown.
 /// <see cref="Memo"/> is what the requester reads, written from its side; the
 /// local reason is carried by <see cref="ErrorCode"/> and <see cref="Message"/>,
 /// in the same shape as <see cref="RequestFailedEvent"/>.
@@ -892,7 +895,8 @@ public sealed record PairingRefusedEvent : DeRecEvent
     public required string Memo { get; init; }
     /// <summary>The refusal's stable code name, as
     /// <see cref="DeRecException.CodeName"/> reports it:
-    /// <c>incompatible_parameter_range</c> or <c>replica_id_conflict</c>.</summary>
+    /// <c>incompatible_parameter_range</c>, <c>replica_id_conflict</c> or
+    /// <c>incompatible_protocol_version</c>.</summary>
     public required string ErrorCode { get; init; }
     /// <summary>Local description of the refusal. Never sent to the peer.</summary>
     public required string Message { get; init; }

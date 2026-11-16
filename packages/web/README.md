@@ -1280,11 +1280,14 @@ answers this device that way is reported as an `ErrorResponseReceived` event
 with `status` and `memo`; it is never answered.
 
 An inbound `PairRequest` refused under a protocol rule (a parameter range that
-does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, or a replica id
-already in the group, `REPLICA_ID_CONFLICT`) is answered with that status in
-every mode and reported as a `PairingRefused` event with `status` and `memo`,
-the reason sent to the requester and written from its side. `error_code`
-(`incompatible_parameter_range` or `replica_id_conflict`) and `message` carry
+does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, a replica id
+already in the group, `REPLICA_ID_CONFLICT`, or a protocol major version this
+device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`) is answered with that
+status in every mode and reported as a `PairingRefused` event with `status` and
+`memo`, the reason sent to the requester and written from its side; a
+`PrePairRequest` from such a peer is refused the same way. `error_code`
+(`incompatible_parameter_range`, `replica_id_conflict` or
+`incompatible_protocol_version`) and `message` carry
 the local reason for logging or display, as on `RequestFailed`; they are never
 sent. `process()` does not reject for it, and no channel is created. The
 requester's `process()` rejects with code `non_ok_status`, whose `status` and

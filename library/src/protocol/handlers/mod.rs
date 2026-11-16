@@ -42,6 +42,7 @@ use crate::derec_message::extract_inner_pairing_message;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::protocol::obligation;
+use crate::protocol_version::ProtocolVersion;
 use crate::utils::verify_timestamps;
 use crate::{
     Error, Result,
@@ -69,7 +70,8 @@ const NO_USABLE_KEY: &str = "the secret store holds no usable key for this chann
 /// Does only the part that is identical for every message: the
 /// envelope-vs-inner timestamp binding (a mismatch is
 /// [`IgnoreReason::TimestampMismatch`](crate::protocol::IgnoreReason::TimestampMismatch)),
-/// the peer-supplied endpoint policy check, the role gate for bodies that name exactly one
+/// the protocol version gate (see
+/// [`ProtocolVersion::accepts`]), the peer-supplied endpoint policy check, the role gate for bodies that name exactly one
 /// permitted sender (see [`MessageBodyExt::expected_sender_role`](crate::extensions::message_body::MessageBodyExt::expected_sender_role)),
 /// the member gate for bodies that name a group member (the member must be
 /// recorded on the channel the message arrived on), the hand-off, and the
@@ -155,7 +157,19 @@ pub(super) async fn handle<S: StoreSet>(
     // router at the bottom answers them alongside dispatch failures.
     let mut refused: Option<Error> = None;
 
+    // The version is checked first: a peer this device does not speak to has
+    // nothing else worth checking.
+    if !ProtocolVersion::accepts(message.protocol_version_major) {
+        refused = Some(Error::IncompatibleProtocolVersion {
+            peer_major: message.protocol_version_major,
+            peer_minor: message.protocol_version_minor,
+        });
+    }
+
     for endpoint in inner_message.peer_supplied_endpoints() {
+        if refused.is_some() {
+            break;
+        }
         if let Err(e) = local.policy.check_peer(endpoint) {
             refused = Some(e.into());
             break;
@@ -268,6 +282,10 @@ pub(in crate::protocol) async fn handle_pairing<S: StoreSet>(
         channel_id,
         pairing_secret,
         message.trace_id,
+        ProtocolVersion {
+            major: message.protocol_version_major,
+            minor: message.protocol_version_minor,
+        },
     )
     .await
 }
@@ -878,6 +896,227 @@ mod replica_channel_binding_tests {
                     .any(|e| matches!(e, DeRecEvent::ReplicaSecretReceived { .. })),
                 "{events:?}"
             );
+        });
+    }
+}
+
+/// A peer whose protocol major version this device does not accept is
+/// refused after its message is authenticated, before any flow runs.
+#[cfg(test)]
+mod protocol_version_tests {
+    use crate::Error;
+    use crate::derec_message::{DeRecMessageBuilder, current_timestamp};
+    use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore,
+        InMemUserSecretStore, RecordingTransport, run_async,
+    };
+    use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel, SecretValue};
+    use crate::protocol::{
+        AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
+    };
+    use crate::protocol_version::CURRENT;
+    use crate::types::{ChannelId, ChannelKey, SharedKey};
+    use crate::utils::now_secs;
+    use derec_proto::{
+        DeRecMessage, DeRecResult, MessageBody, Protocol, SenderKind, StatusEnum,
+        TransportProtocol, UpdateChannelInfoRequestMessage, UpdateChannelInfoResponseMessage,
+    };
+    use prost::Message as _;
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0x7E55;
+    const CHANNEL: ChannelId = ChannelId(4343);
+    const SHARED_KEY: SharedKey = SharedKey::new([6u8; 32]);
+    const ORIGINAL_URI: &str = "https://peer.example.com/derec";
+    const MOVED_URI: &str = "https://moved.example.com/derec";
+
+    type Protocol_ = DeRecProtocol<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemStateStore,
+        RecordingTransport,
+    >;
+
+    fn endpoint(uri: &str) -> TransportProtocol {
+        TransportProtocol {
+            uri: uri.to_owned(),
+            protocol: Protocol::Https as i32,
+        }
+    }
+
+    async fn rig() -> (Protocol_, InMemChannelStore, RecordingTransport) {
+        let mut channels = InMemChannelStore::default();
+        let mut secrets = InMemSecretStore::default();
+        channels
+            .save(
+                SECRET_ID,
+                ChannelRecord::Helper(HelperChannel {
+                    channel_id: CHANNEL,
+                    transports: vec![endpoint(ORIGINAL_URI)],
+                    communication_info: HashMap::new(),
+                    status: ChannelStatus::Paired,
+                    created_at: now_secs(),
+                    peer_role: SenderKind::Helper,
+                    weight: 1,
+                }),
+            )
+            .await
+            .expect("seed channel");
+        secrets
+            .save(SECRET_ID, CHANNEL, SecretValue::SharedKey(SHARED_KEY))
+            .await
+            .expect("seed shared key");
+        let transport = RecordingTransport::default();
+        let protocol = DeRecProtocolBuilder::new(SECRET_ID)
+            .with_channel_store(channels.clone())
+            .with_share_store(InMemShareStore::default())
+            .with_secret_store(secrets)
+            .with_user_secret_store(InMemUserSecretStore::default())
+            .with_transport(transport.clone())
+            .with_state_store(InMemStateStore)
+            .with_own_transports(["https://helper.example.com"])
+            .with_threshold(2)
+            .with_auto_accept(AutoAcceptPolicy::all())
+            .with_auto_respond_on_failure(true)
+            .build()
+            .expect("test protocol builds");
+        (protocol, channels, transport)
+    }
+
+    /// `body` sealed on the channel, stamped as a peer speaking
+    /// `major.minor` would stamp it. The version is outside the encrypted
+    /// payload, so the message still authenticates.
+    fn envelope(body: MessageBody, major: u32, minor: u32) -> Vec<u8> {
+        let built = DeRecMessageBuilder::channel()
+            .channel_id(CHANNEL)
+            .timestamp(body_timestamp(&body))
+            .message_body(body)
+            .encrypt(&ChannelKey::new(0, SHARED_KEY.clone()))
+            .expect("encrypt")
+            .build()
+            .expect("build")
+            .encode_to_vec();
+        let mut message = DeRecMessage::decode(built.as_slice()).expect("decode");
+        message.protocol_version_major = major;
+        message.protocol_version_minor = minor;
+        message.encode_to_vec()
+    }
+
+    fn body_timestamp(body: &MessageBody) -> prost_types::Timestamp {
+        match body {
+            MessageBody::UpdateChannelInfoRequest(r) => r.timestamp.unwrap(),
+            MessageBody::UpdateChannelInfoResponse(r) => r.timestamp.unwrap(),
+            _ => unreachable!("only update-channel-info bodies are used here"),
+        }
+    }
+
+    fn update_request() -> MessageBody {
+        MessageBody::UpdateChannelInfoRequest(UpdateChannelInfoRequestMessage {
+            communication_info: None,
+            supported_transports: vec![endpoint(MOVED_URI)],
+            timestamp: Some(current_timestamp()),
+        })
+    }
+
+    fn stored_uris(channels: &InMemChannelStore) -> Vec<String> {
+        channels
+            .helper_rows
+            .lock()
+            .unwrap()
+            .get(&(SECRET_ID, CHANNEL.0))
+            .expect("channel row")
+            .transports
+            .iter()
+            .map(|t| t.uri.clone())
+            .collect()
+    }
+
+    /// A request from an older major is answered with
+    /// `INCOMPATIBLE_PROTOCOL_VERSION` and is not acted on.
+    #[test]
+    fn a_request_from_an_older_major_is_refused_with_its_status() {
+        run_async(async {
+            let (mut protocol, channels, transport) = rig().await;
+            let older = CURRENT.major - 1;
+
+            let events = protocol
+                .process(&envelope(update_request(), older, 0))
+                .await
+                .expect("a refused request is reported, not raised");
+
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [DeRecEvent::RequestFailed { channel_id: CHANNEL, responded: true, status, .. }]
+                        if *status == StatusEnum::IncompatibleProtocolVersion as i32
+                ),
+                "got {events:?}"
+            );
+            assert_eq!(transport.sent_envelopes().len(), 1, "the refusal is sent");
+            assert_eq!(stored_uris(&channels), vec![ORIGINAL_URI.to_owned()]);
+        });
+    }
+
+    /// A newer minor of the same major is compatible.
+    #[test]
+    fn a_request_from_a_newer_minor_is_processed() {
+        run_async(async {
+            let (mut protocol, channels, _transport) = rig().await;
+
+            let events = protocol
+                .process(&envelope(
+                    update_request(),
+                    CURRENT.major,
+                    CURRENT.minor + 7,
+                ))
+                .await
+                .expect("processed");
+
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, DeRecEvent::ChannelInfoUpdated { channel_id } if *channel_id == CHANNEL)),
+                "got {events:?}"
+            );
+            assert_eq!(stored_uris(&channels), vec![MOVED_URI.to_owned()]);
+        });
+    }
+
+    /// A response from an older major is not answered: it fails `process`
+    /// with `IncompatibleProtocolVersion`.
+    #[test]
+    fn a_response_from_an_older_major_is_an_error() {
+        run_async(async {
+            let (mut protocol, _channels, transport) = rig().await;
+            let response =
+                MessageBody::UpdateChannelInfoResponse(UpdateChannelInfoResponseMessage {
+                    result: Some(DeRecResult {
+                        status: StatusEnum::Ok as i32,
+                        memo: String::new(),
+                    }),
+                    timestamp: Some(current_timestamp()),
+                });
+
+            let error = protocol
+                .process(&envelope(response, CURRENT.major - 1, 0))
+                .await
+                .expect_err("an incompatible response is refused");
+
+            assert!(
+                matches!(
+                    error.source,
+                    Error::IncompatibleProtocolVersion {
+                        peer_major: 0,
+                        peer_minor: 0
+                    }
+                ),
+                "got {:?}",
+                error.source
+            );
+            assert!(transport.sent_envelopes().is_empty(), "nothing is sent");
         });
     }
 }

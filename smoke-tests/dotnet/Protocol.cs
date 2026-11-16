@@ -4052,6 +4052,16 @@ internal static class Protocol
             throw new InvalidOperationException($"PairingRefused mismatch: {pr}");
         Console.WriteLine("  PairingRefused(ReplicaIdConflict) decodes channel, status, memo, error_code, message  ✓");
 
+        var versionRefused = """{ "type": "PairingRefused", "channel_id": "8", "status": 15, "memo": "the sender's protocol version is not supported", "error_code": "incompatible_protocol_version", "message": "the peer speaks protocol version 0.9, which this device does not accept" }""";
+        var vr = JsonSerializer.Deserialize<DeRecEvent>(versionRefused) as PairingRefusedEvent
+            ?? throw new InvalidOperationException($"must parse as PairingRefusedEvent: {versionRefused}");
+        if (vr.ChannelId != 8 || vr.Status != Org.Derecalliance.Derec.Protobuf.StatusEnum.IncompatibleProtocolVersion
+            || vr.Memo != "the sender's protocol version is not supported"
+            || vr.ErrorCode != "incompatible_protocol_version"
+            || vr.Message != "the peer speaks protocol version 0.9, which this device does not accept")
+            throw new InvalidOperationException($"PairingRefused mismatch: {vr}");
+        Console.WriteLine("  PairingRefused(IncompatibleProtocolVersion) decodes channel, status, memo, error_code, message  ✓");
+
         Console.WriteLine("Response guarantee event parse test passed.\n");
     }
 
@@ -7221,6 +7231,7 @@ internal static class Protocol
         // means an application branching on a code takes the wrong branch,
         // which no other test would catch.
         if (DeRecCode.ReplicaIdConflict != 16
+            || DeRecCode.IncompatibleProtocolVersion != 18
             || DeRecCode.NoUsableEndpoint != 121
             || DeRecCode.RoleMismatch != 11
             || DeRecCode.MalformedRecoveredSecret != 86

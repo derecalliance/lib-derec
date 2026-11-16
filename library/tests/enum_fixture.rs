@@ -338,6 +338,7 @@ fn protobuf_enum_fixtures_are_complete() {
         StatusEnum::UnsupportedTransportProtocol,
         StatusEnum::VersionConflict,
         StatusEnum::ReplicaIdConflict,
+        StatusEnum::IncompatibleProtocolVersion,
         StatusEnum::RequestToClose,
     ]
     .iter()
@@ -357,6 +358,7 @@ fn protobuf_enum_fixtures_are_complete() {
         StatusEnum::UnsupportedTransportProtocol => "UnsupportedTransportProtocol",
         StatusEnum::VersionConflict => "VersionConflict",
         StatusEnum::ReplicaIdConflict => "ReplicaIdConflict",
+        StatusEnum::IncompatibleProtocolVersion => "IncompatibleProtocolVersion",
         StatusEnum::RequestToClose => "RequestToClose",
     })
     .collect();
@@ -416,6 +418,10 @@ fn numeric_discriminants_match_the_fixture() {
     assert_eq!(
         wire("StatusEnum", "ReplicaIdConflict"),
         StatusEnum::ReplicaIdConflict as i64
+    );
+    assert_eq!(
+        wire("StatusEnum", "IncompatibleProtocolVersion"),
+        StatusEnum::IncompatibleProtocolVersion as i64
     );
 }
 

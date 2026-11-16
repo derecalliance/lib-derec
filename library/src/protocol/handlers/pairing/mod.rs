@@ -60,6 +60,7 @@ use crate::protocol::context::{Local, PairingConfig};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter, ReplicaRole};
 use crate::protocol::{PendingActionKind, obligation};
+use crate::protocol_version::ProtocolVersion;
 use crate::types::ReplicaId;
 use crate::{
     Error, Result, primitives::pairing::PairingError, protocol::utils::reserved_keys,
@@ -69,7 +70,7 @@ use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_proto::communication_info_key_value::Value;
 use derec_proto::{
     CommunicationInfo, CommunicationInfoKeyValue, ContactMessage, MessageBody, PairRequestMessage,
-    SenderKind, StatusEnum, TransportProtocol,
+    PrePairRequestMessage, SenderKind, StatusEnum, TransportProtocol,
 };
 use prost_types::Timestamp;
 use std::collections::HashMap;
@@ -84,6 +85,7 @@ mod tests;
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = inbound_trace_id, channel_id = channel_id.0))
 )]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::protocol) async fn handle<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
@@ -92,7 +94,14 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
     channel_id: ChannelId,
     pairing_secret: &PairingSecretKeyMaterial,
     inbound_trace_id: u64,
+    peer_version: ProtocolVersion,
 ) -> Result<Vec<DeRecEvent>> {
+    let incompatible = (!ProtocolVersion::accepts(peer_version.major)).then_some(
+        Error::IncompatibleProtocolVersion {
+            peer_major: peer_version.major,
+            peer_minor: peer_version.minor,
+        },
+    );
     match message {
         MessageBody::PairRequest(request) => {
             if let Some(events) = ignored_if_expired(
@@ -106,6 +115,19 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             .await?
             {
                 return Ok(events);
+            }
+            if let Some(error) = &incompatible {
+                return refuse(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    StatusEnum::IncompatibleProtocolVersion,
+                    obligation::INCOMPATIBLE_VERSION_MEMO,
+                    error,
+                    inbound_trace_id,
+                )
+                .await;
             }
             if let Err(err) = check_parameter_range(request, pairing.parameter_range) {
                 let memo = parameter_range_memo(&err);
@@ -149,6 +171,9 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             pair::on_request(local, channel_id, request, inbound_trace_id)
         }
         MessageBody::PairResponse(response) => {
+            if let Some(error) = incompatible {
+                return Err(error);
+            }
             pair::on_response(stores, local, pairing, channel_id, response, pairing_secret).await
         }
         MessageBody::PrePairRequest(request) => {
@@ -163,6 +188,17 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             .await?
             {
                 return Ok(events);
+            }
+            if let Some(error) = &incompatible {
+                return refuse_pre_pair(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    error,
+                    inbound_trace_id,
+                )
+                .await;
             }
             pre_pair::on_request(channel_id, request, inbound_trace_id)
         }
@@ -311,6 +347,30 @@ async fn refuse<S: StoreSet>(
         ));
     }
     Ok(events)
+}
+
+/// Refuse a `PrePairRequest` from a peer whose protocol version this device
+/// does not accept: answer it with a `PrePairResponse` carrying
+/// `INCOMPATIBLE_PROTOCOL_VERSION` and report it as
+/// [`DeRecEvent::PairingRefused`].
+pub(in crate::protocol) async fn refuse_pre_pair<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    channel_id: ChannelId,
+    request: &PrePairRequestMessage,
+    error: &Error,
+    trace_id: u64,
+) -> Result<Vec<DeRecEvent>> {
+    let status = StatusEnum::IncompatibleProtocolVersion;
+    let memo = obligation::INCOMPATIBLE_VERSION_MEMO;
+    pre_pair::reject(stores, local, channel_id, request, status, memo, trace_id).await?;
+    Ok(vec![DeRecEvent::PairingRefused {
+        channel_id,
+        status: status as i32,
+        memo: memo.to_owned(),
+        error_code: classify(error).1.name().to_owned(),
+        message: error.to_string(),
+    }])
 }
 
 #[cfg_attr(

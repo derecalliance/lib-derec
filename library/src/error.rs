@@ -155,6 +155,21 @@ pub enum Error {
     #[error("replica id {replica_id} is already in use by another member of the group")]
     ReplicaIdConflict { replica_id: u64 },
 
+    /// The peer's protocol major version is outside the range this device
+    /// accepts; see
+    /// [`ProtocolVersion::accepts`](crate::protocol_version::ProtocolVersion::accepts).
+    ///
+    /// Raised for a message that authenticated. A request from such a peer
+    /// is answered with `INCOMPATIBLE_PROTOCOL_VERSION` and reported as
+    /// [`DeRecEvent::RequestFailed`](crate::protocol::DeRecEvent::RequestFailed)
+    /// or, for a pairing request,
+    /// [`DeRecEvent::PairingRefused`](crate::protocol::DeRecEvent::PairingRefused);
+    /// a response fails `process` with this error and is not answered.
+    #[error(
+        "the peer speaks protocol version {peer_major}.{peer_minor}, which this device does not accept"
+    )]
+    IncompatibleProtocolVersion { peer_major: u32, peer_minor: u32 },
+
     /// The fingerprint compared out of band does not match the one derived
     /// from the channel key.
     ///

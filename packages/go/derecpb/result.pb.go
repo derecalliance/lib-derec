@@ -144,6 +144,14 @@ const (
 	// Reported before fingerprint verification: there is no point asking a user
 	// to confirm a pairing that cannot be completed.
 	StatusEnum_REPLICA_ID_CONFLICT StatusEnum = 14
+	// The sender's protocol major version, from `DeRecMessage`
+	// `protocolVersionMajor`, is one the recipient does not accept.
+	//
+	// Sent in place of the requested response, of that response's type, once
+	// the request is authenticated; no part of the request is acted on. A
+	// response from such a peer is not answered. Minor versions are never a
+	// reason to refuse: within one major they only add.
+	StatusEnum_INCOMPATIBLE_PROTOCOL_VERSION StatusEnum = 15
 	// The Helper is requesting that the Owner terminate the relationship.
 	//
 	// The Owner SHOULD respond by sending an UnpairRequestMessage and
@@ -169,6 +177,7 @@ var (
 		12: "UNSUPPORTED_TRANSPORT_PROTOCOL",
 		13: "VERSION_CONFLICT",
 		14: "REPLICA_ID_CONFLICT",
+		15: "INCOMPATIBLE_PROTOCOL_VERSION",
 		99: "REQUEST_TO_CLOSE",
 	}
 	StatusEnum_value = map[string]int32{
@@ -187,6 +196,7 @@ var (
 		"UNSUPPORTED_TRANSPORT_PROTOCOL": 12,
 		"VERSION_CONFLICT":               13,
 		"REPLICA_ID_CONFLICT":            14,
+		"INCOMPATIBLE_PROTOCOL_VERSION":  15,
 		"REQUEST_TO_CLOSE":               99,
 	}
 )
@@ -317,7 +327,7 @@ const file_result_proto_rawDesc = "" +
 	"\fresult.proto\x12 org.derecalliance.derec.protobuf\"g\n" +
 	"\vDeRecResult\x12D\n" +
 	"\x06status\x18\x01 \x01(\x0e2,.org.derecalliance.derec.protobuf.StatusEnumR\x06status\x12\x12\n" +
-	"\x04memo\x18\x02 \x01(\tR\x04memo*\xe3\x02\n" +
+	"\x04memo\x18\x02 \x01(\tR\x04memo*\x86\x03\n" +
 	"\n" +
 	"StatusEnum\x12\x06\n" +
 	"\x02OK\x10\x00\x12\v\n" +
@@ -335,7 +345,8 @@ const file_result_proto_rawDesc = "" +
 	"\x1cINCOMPATIBLE_PARAMETER_RANGE\x10\v\x12\"\n" +
 	"\x1eUNSUPPORTED_TRANSPORT_PROTOCOL\x10\f\x12\x14\n" +
 	"\x10VERSION_CONFLICT\x10\r\x12\x17\n" +
-	"\x13REPLICA_ID_CONFLICT\x10\x0e\x12\x14\n" +
+	"\x13REPLICA_ID_CONFLICT\x10\x0e\x12!\n" +
+	"\x1dINCOMPATIBLE_PROTOCOL_VERSION\x10\x0f\x12\x14\n" +
 	"\x10REQUEST_TO_CLOSE\x10cb\x06proto3"
 
 var (

@@ -122,6 +122,7 @@ var fixtureErrorCodes = map[string]int32{
 	"RestoreConflict":               derec.CodeRestoreConflict,
 	"ReplicaIdConflict":             derec.CodeReplicaIDConflict,
 	"FingerprintMismatch":           derec.CodeFingerprintMismatch,
+	"IncompatibleProtocolVersion":   derec.CodeIncompatibleProtocolVersion,
 	"Encryption":                    derec.CodeEncryption,
 	"Keygen":                        derec.CodeKeygen,
 	"FinishPairingInitiator":        derec.CodeFinishPairingInitiator,

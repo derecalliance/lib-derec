@@ -27,6 +27,7 @@ use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::interop::wasm::now_secs;
 use crate::protocol::IgnoreReason;
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
+use crate::protocol_version::ProtocolVersion;
 use crate::types::{ChannelId, ChannelKey};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
@@ -430,6 +431,12 @@ impl<
                         .await;
                 }
                 MessageBody::PrePairResponse(response) => {
+                    if !ProtocolVersion::accepts(message.protocol_version_major) {
+                        return Err(Error::IncompatibleProtocolVersion {
+                            peer_major: message.protocol_version_major,
+                            peer_minor: message.protocol_version_minor,
+                        });
+                    }
                     return self.process_pre_pair_response(channel_id, &response).await;
                 }
                 _ => {} // Fall through to the encrypted Pair path.
@@ -490,6 +497,22 @@ impl<
         )
         .await?
         {
+            return Ok(Some(events));
+        }
+        if !ProtocolVersion::accepts(message.protocol_version_major) {
+            let error = Error::IncompatibleProtocolVersion {
+                peer_major: message.protocol_version_major,
+                peer_minor: message.protocol_version_minor,
+            };
+            let events = handlers::pairing::refuse_pre_pair(
+                &mut borrow_stores!(self),
+                &local!(self),
+                channel_id,
+                request,
+                &error,
+                message.trace_id,
+            )
+            .await?;
             return Ok(Some(events));
         }
         let events =

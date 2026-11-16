@@ -654,6 +654,10 @@ fn failure_body(
     }
 }
 
+/// The memo a request from a peer whose protocol version this device does
+/// not accept is answered with.
+pub(crate) const INCOMPATIBLE_VERSION_MEMO: &str = "the sender's protocol version is not supported";
+
 /// The status and memo a failure is answered with.
 ///
 /// A failure with a protocol meaning keeps its own status and memo. Anything
@@ -672,6 +676,10 @@ pub(crate) fn failure_status(error: &Error) -> (StatusEnum, &'static str) {
         Error::Transport(_) => (
             StatusEnum::UnsupportedTransportProtocol,
             "a transport endpoint in the request was refused",
+        ),
+        Error::IncompatibleProtocolVersion { .. } => (
+            StatusEnum::IncompatibleProtocolVersion,
+            INCOMPATIBLE_VERSION_MEMO,
         ),
         _ => (StatusEnum::Fail, GENERIC_FAILURE_MEMO),
     }

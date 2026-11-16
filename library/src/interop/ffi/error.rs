@@ -124,6 +124,12 @@ pub const DEREC_CODE_REPLICA_ID_CONFLICT: i32 = 16;
 /// pairing has been revoked; pair again. `DEREC_CATEGORY_PAIRING`.
 pub const DEREC_CODE_FINGERPRINT_MISMATCH: i32 = 17;
 
+/// The peer's protocol major version is outside the range this device
+/// accepts. A request from it was answered with
+/// `INCOMPATIBLE_PROTOCOL_VERSION`; a response from it is not answered.
+/// `DEREC_CATEGORY_INVALID_INPUT`.
+pub const DEREC_CODE_INCOMPATIBLE_PROTOCOL_VERSION: i32 = 18;
+
 pub const DEREC_CODE_ENCRYPTION: i32 = 20;
 pub const DEREC_CODE_KEYGEN: i32 = 21;
 pub const DEREC_CODE_FINISH_PAIRING_INITIATOR: i32 = 22;

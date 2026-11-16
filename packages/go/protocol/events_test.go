@@ -637,6 +637,18 @@ func TestDecodeEvents_PairingRefused(t *testing.T) {
 	}
 }
 
+func TestDecodeEvents_PairingRefused_IncompatibleProtocolVersion(t *testing.T) {
+	ev := decodeOne(t, `{"type": "PairingRefused", "channel_id": "8", "status": 15, "memo": "the sender's protocol version is not supported",
+		"error_code": "incompatible_protocol_version", "message": "the peer speaks protocol version 0.9, which this device does not accept"}`)
+	if ev.Type != EventTypePairingRefused || ev.ChannelID != 8 ||
+		ev.Status != derecpb.StatusEnum_INCOMPATIBLE_PROTOCOL_VERSION ||
+		ev.Memo != "the sender's protocol version is not supported" ||
+		ev.ErrorCode != "incompatible_protocol_version" ||
+		ev.Message != "the peer speaks protocol version 0.9, which this device does not accept" {
+		t.Fatalf("got %+v", ev)
+	}
+}
+
 // An unanswered RequestFailed carries the token in `action` as the same
 // opaque bytes ActionRequired uses, and its request kind in `action_kind`.
 func TestDecodeEvents_RequestFailed_Unanswered(t *testing.T) {

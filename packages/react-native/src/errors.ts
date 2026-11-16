@@ -64,6 +64,7 @@ export const DEREC_ERROR_CODES = [
   "restore_conflict",
   "replica_id_conflict",
   "fingerprint_mismatch",
+  "incompatible_protocol_version",
   "encryption",
   "keygen",
   "finish_pairing_initiator",

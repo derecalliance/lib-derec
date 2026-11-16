@@ -2156,8 +2156,11 @@ pub enum DeRecEvent {
     /// and `memo`. No channel was created.
     ///
     /// The rules are a parameter range that does not overlap this device's
-    /// (`INCOMPATIBLE_PARAMETER_RANGE`) and a replica id already held by a
-    /// member of the group (`REPLICA_ID_CONFLICT`). The refusal is the
+    /// (`INCOMPATIBLE_PARAMETER_RANGE`), a replica id already held by a
+    /// member of the group (`REPLICA_ID_CONFLICT`), and a protocol major
+    /// version this device does not accept (`INCOMPATIBLE_PROTOCOL_VERSION`),
+    /// which also refuses a `PrePairRequest`, answered with a
+    /// `PrePairResponse`. The refusal is the
     /// result of [`super::DeRecProtocol::process`], not an error; a refusal
     /// that could not be sent fails `process` instead.
     ///
@@ -2171,7 +2174,8 @@ pub enum DeRecEvent {
         /// Human-readable reason sent to the requester.
         memo: String,
         /// The refusal's error code name, as the SDKs surface it:
-        /// `incompatible_parameter_range` or `replica_id_conflict`.
+        /// `incompatible_parameter_range`, `replica_id_conflict` or
+        /// `incompatible_protocol_version`.
         error_code: String,
         /// Local description of the refusal. Never sent to the peer.
         message: String,

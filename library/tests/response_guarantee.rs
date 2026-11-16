@@ -30,6 +30,7 @@ use derec_library::protocol::{
     DeRecProtocolBuilder, DeRecSecretStore as _, DeRecShareStore as _, IgnoreReason, PendingAction,
     PendingActionKind, SecretKind,
 };
+use derec_library::protocol_version::ProtocolVersion;
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{
     ContactMode, DeRecMessage, DeRecResult, ErrorResponseMessage,
@@ -1210,6 +1211,8 @@ fn exempt_messages_are_never_answered() {
                 .await
                 .expect("contact");
             let pre_pair = DeRecMessage {
+                protocol_version_major: ProtocolVersion::current().major,
+                protocol_version_minor: ProtocolVersion::current().minor,
                 channel_id: contact.channel_id,
                 timestamp: Some(current_timestamp()),
                 message: MessageBody::PrePairRequest(PrePairRequestMessage {
@@ -1827,6 +1830,161 @@ async fn refused_pairing(
         .await
         .expect("a pairing refusal is reported, not an error");
     (events, responder.sends(), ChannelId(9393))
+}
+
+/// A pair request from a peer whose protocol major version this device does
+/// not accept is refused with a `PairResponse` carrying
+/// `INCOMPATIBLE_PROTOCOL_VERSION`, and reported as `PairingRefused`.
+#[test]
+fn a_pair_request_from_an_older_major_is_refused() {
+    run_async(async {
+        let responder = Rig::default();
+        let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+        let joiner = Rig::default();
+        let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+        let contact = responder_protocol
+            .create_contact(Some(ChannelId(9494)), ContactMode::InlineKeys, None)
+            .await
+            .expect("contact");
+        joiner_protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("pairing starts");
+        let mut request = DeRecMessage::decode(joiner.sends().pop().expect("request").as_slice())
+            .expect("decode");
+        request.protocol_version_major = 0;
+
+        let events = responder_protocol
+            .process(&request.encode_to_vec())
+            .await
+            .expect("a pairing refusal is reported, not an error");
+
+        let [
+            DeRecEvent::PairingRefused {
+                status, error_code, ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("expected PairingRefused, got {events:?}");
+        };
+        assert_eq!(*status, StatusEnum::IncompatibleProtocolVersion as i32);
+        assert_eq!(error_code, "incompatible_protocol_version");
+        let sent = responder.sends();
+        assert_eq!(sent.len(), 1, "the refusal is sent");
+
+        let err = joiner_protocol
+            .process(&sent[0])
+            .await
+            .expect_err("the joiner reads the refusal");
+        assert_eq!(
+            err.source.as_non_ok_status().map(|(status, _)| status),
+            Some(StatusEnum::IncompatibleProtocolVersion as i32),
+            "{err:?}"
+        );
+    });
+}
+
+/// `bytes` re-stamped as a peer on protocol major 0 would send it. The
+/// version is outside any encryption, so the message still opens.
+fn from_major_zero(bytes: &[u8]) -> Vec<u8> {
+    let mut message = DeRecMessage::decode(bytes).expect("decode");
+    message.protocol_version_major = 0;
+    message.encode_to_vec()
+}
+
+/// A pre-pair request from a peer on an older major is answered with a
+/// `PrePairResponse` carrying `INCOMPATIBLE_PROTOCOL_VERSION` and reported as
+/// `PairingRefused`; nothing reaches the application to decide.
+#[test]
+fn a_pre_pair_request_from_an_older_major_is_refused() {
+    run_async(async {
+        let responder = Rig::default();
+        let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+        let joiner = Rig::default();
+        let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+        let contact = responder_protocol
+            .create_contact(Some(ChannelId(9595)), ContactMode::HashedKeys, None)
+            .await
+            .expect("contact");
+        joiner_protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("pairing starts");
+        let request = joiner.sends().pop().expect("the pre-pair request");
+
+        let events = responder_protocol
+            .process(&from_major_zero(&request))
+            .await
+            .expect("a pairing refusal is reported, not an error");
+
+        assert!(
+            matches!(
+                events.as_slice(),
+                [DeRecEvent::PairingRefused { status, .. }]
+                    if *status == StatusEnum::IncompatibleProtocolVersion as i32
+            ),
+            "got {events:?}"
+        );
+        assert_eq!(responder.sends().len(), 1, "the refusal is sent");
+    });
+}
+
+/// A pair response from a peer on an older major is not acted on: the
+/// pairing does not complete, and `process` fails with
+/// `IncompatibleProtocolVersion`.
+#[test]
+fn a_pair_response_from_an_older_major_is_an_error() {
+    run_async(async {
+        let responder = Rig::default();
+        let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+        let joiner = Rig::default();
+        let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+        let contact = responder_protocol
+            .create_contact(Some(ChannelId(9696)), ContactMode::InlineKeys, None)
+            .await
+            .expect("contact");
+        joiner_protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("pairing starts");
+        let request = joiner.sends().pop().expect("the pair request");
+        responder_protocol
+            .process(&request)
+            .await
+            .expect("the responder pairs");
+        let response = responder.sends().pop().expect("the pair response");
+        let sent_before = joiner.sends().len();
+
+        let err = joiner_protocol
+            .process(&from_major_zero(&response))
+            .await
+            .expect_err("an incompatible response is refused");
+
+        assert!(
+            matches!(
+                err.source,
+                Error::IncompatibleProtocolVersion { peer_major: 0, .. }
+            ),
+            "got {:?}",
+            err.source
+        );
+        assert_eq!(joiner.sends().len(), sent_before, "nothing is answered");
+    });
 }
 
 /// A pair request whose parameter range does not overlap this device's is

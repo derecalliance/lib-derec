@@ -23,8 +23,19 @@ use std::fmt;
 ///
 /// # Compatibility
 ///
-/// The compatibility policy associated with protocol major/minor versions is
-/// defined by the DeRec protocol specification, not by this helper type.
+/// A peer is accepted when its major version is between [`MIN_SUPPORTED`]
+/// and [`CURRENT`], both included; see [`ProtocolVersion::accepts`]. The
+/// minor version is never a reason to refuse: within one major it only adds.
+/// The range is protocol identity, not an application setting.
+///
+/// An authenticated request from a peer outside it is answered with
+/// `INCOMPATIBLE_PROTOCOL_VERSION` in a response of the requested type and
+/// is not acted on; such a peer's response is not answered and fails
+/// [`process`](crate::protocol::DeRecProtocol::process) with
+/// [`Error::IncompatibleProtocolVersion`](crate::Error::IncompatibleProtocolVersion).
+/// Raising [`MIN_SUPPORTED`] therefore also decides which older peers can
+/// still read the refusal: a peer that cannot decode the response learns
+/// nothing from it.
 ///
 /// # Example
 ///
@@ -68,6 +79,19 @@ impl ProtocolVersion {
     pub const fn current() -> Self {
         CURRENT
     }
+
+    /// Whether a peer speaking major version `peer_major` is accepted:
+    /// between [`MIN_SUPPORTED`] and [`CURRENT`], both included.
+    ///
+    /// ```rust
+    /// use derec_library::protocol_version::{CURRENT, ProtocolVersion};
+    ///
+    /// assert!(ProtocolVersion::accepts(CURRENT.major));
+    /// assert!(!ProtocolVersion::accepts(CURRENT.major + 1));
+    /// ```
+    pub const fn accepts(peer_major: u32) -> bool {
+        MIN_SUPPORTED.major <= peer_major && peer_major <= CURRENT.major
+    }
 }
 
 impl fmt::Display for ProtocolVersion {
@@ -89,3 +113,7 @@ impl fmt::Display for ProtocolVersion {
 /// assert_eq!(CURRENT, ProtocolVersion::current());
 /// ```
 pub const CURRENT: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+
+/// The oldest DeRec protocol version this SDK accepts from a peer. Only its
+/// major version is compared; see [`ProtocolVersion::accepts`].
+pub const MIN_SUPPORTED: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
