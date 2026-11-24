@@ -154,6 +154,7 @@ impl Rig {
                     role,
                     status,
                     created_at: now_secs(),
+                    handover_channel: None,
                 }),
             )
             .await
@@ -1309,6 +1310,7 @@ async fn failing_handover(rig: &Rig, respond: bool) -> Vec<DeRecEvent> {
                 role: ReplicaRole::Source,
                 status: ChannelStatus::Paired,
                 created_at: now_secs(),
+                handover_channel: None,
             }),
         )
         .await
@@ -1832,11 +1834,11 @@ async fn refused_pairing(
     (events, responder.sends(), ChannelId(9393))
 }
 
-/// A pair request from a peer whose protocol major version this device does
-/// not accept is refused with a `PairResponse` carrying
-/// `INCOMPATIBLE_PROTOCOL_VERSION`, and reported as `PairingRefused`.
+/// A pair request relabelled to another protocol version still carries the
+/// sender's version in its encrypted payload: it is ignored as a mismatch,
+/// unanswered, before any version is judged.
 #[test]
-fn a_pair_request_from_an_older_major_is_refused() {
+fn a_pair_request_relabelled_to_an_older_major_is_ignored() {
     run_async(async {
         let responder = Rig::default();
         let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
@@ -1862,38 +1864,33 @@ fn a_pair_request_from_an_older_major_is_refused() {
         let events = responder_protocol
             .process(&request.encode_to_vec())
             .await
-            .expect("a pairing refusal is reported, not an error");
+            .expect("an ignored message is an outcome");
 
-        let [
-            DeRecEvent::PairingRefused {
-                status, error_code, ..
-            },
-        ] = events.as_slice()
-        else {
-            panic!("expected PairingRefused, got {events:?}");
-        };
-        assert_eq!(*status, StatusEnum::IncompatibleProtocolVersion as i32);
-        assert_eq!(error_code, "incompatible_protocol_version");
-        let sent = responder.sends();
-        assert_eq!(sent.len(), 1, "the refusal is sent");
-
-        let err = joiner_protocol
-            .process(&sent[0])
-            .await
-            .expect_err("the joiner reads the refusal");
-        assert_eq!(
-            err.source.as_non_ok_status().map(|(status, _)| status),
-            Some(StatusEnum::IncompatibleProtocolVersion as i32),
-            "{err:?}"
-        );
+        assert!(ignored_as_mismatch(&events), "got {events:?}");
+        assert!(responder.sends().is_empty(), "nothing is answered");
     });
 }
 
-/// `bytes` re-stamped as a peer on protocol major 0 would send it. The
-/// version is outside any encryption, so the message still opens.
+fn ignored_as_mismatch(events: &[DeRecEvent]) -> bool {
+    matches!(
+        events,
+        [DeRecEvent::MessageIgnored {
+            reason: IgnoreReason::ProtocolVersionMismatch,
+            ..
+        }]
+    )
+}
+
+/// `bytes` re-stamped as a peer on protocol major 0 would send it: the
+/// envelope relabelled, and the payload's version copy too when the payload
+/// is plaintext. An encrypted payload keeps the sender's copy.
 fn from_major_zero(bytes: &[u8]) -> Vec<u8> {
     let mut message = DeRecMessage::decode(bytes).expect("decode");
     message.protocol_version_major = 0;
+    message.protocol_version_minor = 0;
+    if let Ok((body, _)) = MessageBody::decode_versioned(&message.message) {
+        message.message = body.encode_versioned(0, 0);
+    }
     message.encode_to_vec()
 }
 
@@ -1939,11 +1936,11 @@ fn a_pre_pair_request_from_an_older_major_is_refused() {
     });
 }
 
-/// A pair response from a peer on an older major is not acted on: the
-/// pairing does not complete, and `process` fails with
-/// `IncompatibleProtocolVersion`.
+/// A pair response relabelled to an older major still carries the sender's
+/// version in its encrypted payload: it is ignored as a mismatch, and the
+/// pairing does not complete.
 #[test]
-fn a_pair_response_from_an_older_major_is_an_error() {
+fn a_pair_response_relabelled_to_an_older_major_is_ignored() {
     run_async(async {
         let responder = Rig::default();
         let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
@@ -1970,19 +1967,12 @@ fn a_pair_response_from_an_older_major_is_an_error() {
         let response = responder.sends().pop().expect("the pair response");
         let sent_before = joiner.sends().len();
 
-        let err = joiner_protocol
+        let events = joiner_protocol
             .process(&from_major_zero(&response))
             .await
-            .expect_err("an incompatible response is refused");
+            .expect("an ignored message is an outcome");
 
-        assert!(
-            matches!(
-                err.source,
-                Error::IncompatibleProtocolVersion { peer_major: 0, .. }
-            ),
-            "got {:?}",
-            err.source
-        );
+        assert!(ignored_as_mismatch(&events), "got {events:?}");
         assert_eq!(joiner.sends().len(), sent_before, "nothing is answered");
     });
 }

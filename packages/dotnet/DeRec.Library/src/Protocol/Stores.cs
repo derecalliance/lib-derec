@@ -139,6 +139,12 @@ public sealed record HelperChannel(
 /// <param name="Role">This member's role (<see cref="ReplicaRole"/>).</param>
 /// <param name="Status">Lifecycle state (<see cref="ChannelStatus"/>).</param>
 /// <param name="CreatedAt">Unix timestamp (seconds) when the row was created.</param>
+/// <param name="HandoverChannel">
+/// The channel this member handed the group over to this device on, while it
+/// is still in use: set on the device that joined through this member, and
+/// cleared once the member reaches it on the group channel. <c>null</c> on
+/// every other row.
+/// </param>
 public sealed record ReplicaMember(
     ulong ChannelId,
     ulong ReplicaId,
@@ -146,7 +152,8 @@ public sealed record ReplicaMember(
     Dictionary<string, string> CommunicationInfo,
     ReplicaRole Role,
     ChannelStatus Status,
-    ulong CreatedAt);
+    ulong CreatedAt,
+    ulong? HandoverChannel = null);
 
 /// <summary>
 /// A record held by <see cref="IChannelStore"/>: either a helper channel or

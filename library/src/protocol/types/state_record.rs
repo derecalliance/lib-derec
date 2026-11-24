@@ -171,8 +171,8 @@ pub struct StateItemRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u32>,
     /// PendingUnpair only: `true` when the channel is dropped whatever the
-    /// Helper answers. Absent when `false`, and on rows written before
-    /// 1.0.0, which decode as `false`.
+    /// Helper answers. Absent when `false`, and on rows written before 0.1.0,
+    /// which decode as `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_on_rejection: Option<bool>,
 }
@@ -846,6 +846,41 @@ mod tests {
         ))))
         .expect("encodes");
         assert!(json.get("threshold").is_none(), "{json}");
+    }
+
+    #[test]
+    fn a_pending_unpair_row_round_trips_drop_on_rejection() {
+        for drop_on_rejection in [false, true] {
+            let item = StateItem::PendingUnpair {
+                channel_id: ChannelId(u64::MAX),
+                started_at: 100,
+                drop_on_rejection,
+            };
+            let json = serde_json::to_value(StateItemRecord::from(&item)).expect("encodes");
+            assert_eq!(
+                json.get("drop_on_rejection").is_some(),
+                drop_on_rejection,
+                "written only when set: {json}"
+            );
+            let back: StateItemRecord = serde_json::from_value(json).expect("decodes");
+            assert!(matches!(
+                back.into_item(),
+                Ok(StateItem::PendingUnpair { drop_on_rejection: d, .. }) if d == drop_on_rejection
+            ));
+        }
+    }
+
+    #[test]
+    fn a_pending_unpair_row_without_the_flag_keeps_the_channel_on_rejection() {
+        let json = r#"{"kind":2,"channel_id":"9","started_at":"100"}"#;
+        let row: StateItemRecord = serde_json::from_str(json).expect("decodes");
+        assert!(matches!(
+            row.into_item(),
+            Ok(StateItem::PendingUnpair {
+                drop_on_rejection: false,
+                ..
+            })
+        ));
     }
 
     /// Bindings forward state rows verbatim, so every per-kind requirement

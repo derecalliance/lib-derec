@@ -115,6 +115,7 @@ async fn seed_member(
                 role: ReplicaRole::Destination,
                 status,
                 created_at: now_secs().saturating_sub(age_secs),
+                handover_channel: None,
             }),
         )
         .await
@@ -348,6 +349,7 @@ async fn seed_member_on(
                 role: ReplicaRole::Destination,
                 status,
                 created_at: now_secs().saturating_sub(age_secs),
+                handover_channel: None,
             }),
         )
         .await

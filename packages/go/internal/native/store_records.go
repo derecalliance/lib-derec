@@ -70,7 +70,7 @@ func (b *JSONByteArray) UnmarshalJSON(data []byte) error {
 // refuses a release where they disagree — so a build of this package knows
 // exactly the field set of the core it will call. The marker therefore
 // describes the shape being written, which is the shape of these structs.
-const ChannelRecordSchemaVersion uint8 = 3
+const ChannelRecordSchemaVersion uint8 = 4
 
 // Field order matters: these are compared byte-for-byte against the Rust
 // serializer's output, and encoding/json emits struct fields in declaration
@@ -96,6 +96,7 @@ type replicaMemberWire struct {
 	Role              ReplicaRole       `json:"role"`
 	Status            ChannelStatus     `json:"status"`
 	CreatedAt         uint64            `json:"created_at"`
+	HandoverChannel   *uint64           `json:"handover_channel,omitempty"`
 }
 
 type channelRecordWire struct {
@@ -141,6 +142,7 @@ func memberToWire(m ReplicaMember) replicaMemberWire {
 		Role:              m.Role,
 		Status:            m.Status,
 		CreatedAt:         m.CreatedAt,
+		HandoverChannel:   m.HandoverChannel,
 	}
 }
 
@@ -165,6 +167,7 @@ func memberFromWire(w replicaMemberWire) ReplicaMember {
 		Role:              w.Role,
 		Status:            w.Status,
 		CreatedAt:         w.CreatedAt,
+		HandoverChannel:   w.HandoverChannel,
 	}
 }
 
