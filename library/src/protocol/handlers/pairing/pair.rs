@@ -76,7 +76,11 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     };
     let pairing_secret = pairing_secret.to_secret()?;
 
-    let comm_info = super::build_communication_info(local.communication_info, replica_id_to_inject);
+    let comm_info = Some(super::build_communication_info(
+        local.communication_info,
+        replica_id_to_inject,
+        local.advertisement(),
+    ));
     let resp = response::produce(
         channel_id,
         request,
@@ -443,7 +447,11 @@ pub(super) async fn start<S: StoreSet>(
 ) -> Result<u64> {
     super::reject_start_on_channel_in_use(stores, local, channel_id).await?;
 
-    let comm_info = super::build_communication_info(local.communication_info, replica_id_to_inject);
+    let comm_info = Some(super::build_communication_info(
+        local.communication_info,
+        replica_id_to_inject,
+        local.advertisement(),
+    ));
     let result = request::produce(
         kind,
         local.own_transports.to_vec(),

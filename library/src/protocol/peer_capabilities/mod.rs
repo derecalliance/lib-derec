@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), allow(dead_code))]
-
 //! The protocol capabilities a peer advertises in its pairing
 //! `communication_info`, and this device's own advertisement.
 //!
@@ -17,6 +15,9 @@ use crate::protocol::utils::reserved_keys::{
     DEREC_PROTOCOL_VERSION_KEY,
 };
 use crate::protocol_version::{CURRENT, DEPRECATED_BELOW, ProtocolVersion};
+use derec_proto::communication_info_key_value::Value;
+use derec_proto::{CommunicationInfo, CommunicationInfoKeyValue};
+use std::array;
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
@@ -95,6 +96,19 @@ pub(crate) struct PeerCapabilities {
     pub(crate) key_rotation: PeerKeyRotation,
 }
 
+/// What a peer that advertises nothing reads as: version 0.0, minimum 0.0,
+/// no deprecation threshold, rotation unsupported.
+impl Default for PeerCapabilities {
+    fn default() -> Self {
+        Self {
+            min_version: ProtocolVersion::ZERO,
+            version: ProtocolVersion::ZERO,
+            deprecated_below: None,
+            key_rotation: PeerKeyRotation::default(),
+        }
+    }
+}
+
 /// Reads the four reserved keys from a peer's `communication_info`.
 impl From<&HashMap<String, String>> for PeerCapabilities {
     fn from(info: &HashMap<String, String>) -> Self {
@@ -113,12 +127,14 @@ impl From<&HashMap<String, String>> for PeerCapabilities {
 }
 
 impl PeerCapabilities {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_1_0_or_later(&self) -> bool {
         self.version.major >= 1
     }
 
     /// Whether the peer rotates keys with this device: it says so, and
     /// speaks a version that defines rotation.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn follows_rotation(&self) -> bool {
         self.key_rotation == PeerKeyRotation::Enabled && self.is_1_0_or_later()
     }
@@ -129,28 +145,38 @@ impl PeerCapabilities {
 /// Exactly the four reserved keys, never any free-form entry. An absent
 /// `deprecated_below` is written as `0.0`, so every stored record states all
 /// four; `0.0` reads back as `Some(0.0)`, which deprecates nothing.
-impl From<PeerCapabilities> for HashMap<String, String> {
-    fn from(caps: PeerCapabilities) -> Self {
-        Self::from([
+impl IntoIterator for PeerCapabilities {
+    type Item = (String, String);
+    type IntoIter = array::IntoIter<(String, String), 4>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        [
             (
                 DEREC_MIN_PROTOCOL_VERSION_KEY.to_owned(),
-                caps.min_version.to_string(),
+                self.min_version.to_string(),
             ),
             (
                 DEREC_PROTOCOL_VERSION_KEY.to_owned(),
-                caps.version.to_string(),
+                self.version.to_string(),
             ),
             (
                 DEREC_DEPRECATED_BELOW_KEY.to_owned(),
-                caps.deprecated_below
+                self.deprecated_below
                     .unwrap_or(ProtocolVersion::ZERO)
                     .to_string(),
             ),
             (
                 DEREC_KEY_ROTATION_KEY.to_owned(),
-                caps.key_rotation.to_string(),
+                self.key_rotation.to_string(),
             ),
-        ])
+        ]
+        .into_iter()
+    }
+}
+
+impl From<PeerCapabilities> for HashMap<String, String> {
+    fn from(caps: PeerCapabilities) -> Self {
+        caps.into_iter().collect()
     }
 }
 
@@ -190,6 +216,22 @@ impl From<Advertisement> for PeerCapabilities {
 impl From<Advertisement> for HashMap<String, String> {
     fn from(advertisement: Advertisement) -> Self {
         PeerCapabilities::from(advertisement).into()
+    }
+}
+
+/// The four reserved entries this device writes into its `communication_info`,
+/// in wire form.
+impl From<Advertisement> for CommunicationInfo {
+    fn from(advertisement: Advertisement) -> Self {
+        Self {
+            communication_info_entries: PeerCapabilities::from(advertisement)
+                .into_iter()
+                .map(|(key, value)| CommunicationInfoKeyValue {
+                    key,
+                    value: Some(Value::StringValue(value)),
+                })
+                .collect(),
+        }
     }
 }
 

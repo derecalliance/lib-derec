@@ -23,6 +23,7 @@ use crate::protocol::types::{
     ChannelRecord, ChannelShare, ChannelStatus, HelperFilter, ReplicaFilter, ReplicaInfo,
     ReplicaMember, ReplicaSecretPayload, Replicas, UserSecrets,
 };
+use crate::protocol::utils::reserved_keys::strip_reserved;
 use crate::protocol::{ChannelKey, DeRecUserSecretStore, KeyRing};
 use crate::types::ReplicaId;
 use crate::{
@@ -1146,7 +1147,7 @@ pub(in crate::protocol) fn build_secret(
             channel_id: channel.channel_id.0,
             transports: channel.transports.clone(),
             shared_key: ring.current().key.as_bytes().to_vec(),
-            communication_info: channel.communication_info.clone(),
+            communication_info: strip_reserved(&channel.communication_info),
             weight: channel.weight,
             key_epoch: ring.epoch(),
         })
@@ -1225,7 +1226,7 @@ fn build_replicas(
             replica_id: member.replica_id.0,
             transports: member.transports.clone(),
             role: member.role as i32,
-            communication_info: member.communication_info.clone(),
+            communication_info: strip_reserved(&member.communication_info),
         })
         .collect();
 
@@ -3928,11 +3929,12 @@ mod group_conformance_tests {
     use crate::protocol::tests::StoreRig;
     use crate::protocol::tests::{InMemChannelStore, InMemSecretStore, run_async};
     use crate::protocol::types::{
-        ChannelRecord, ChannelShare, ChannelStatus, HelperInfo, ReplicaFilter, ReplicaInfo,
-        ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret, SecretValue,
+        ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperInfo, ReplicaFilter,
+        ReplicaInfo, ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret,
+        SecretValue,
     };
-    use crate::protocol::{DeRecChannelStore, DeRecEvent};
-    use crate::types::{ChannelId, ReplicaId};
+    use crate::protocol::{DeRecChannelStore, DeRecEvent, KeyRing};
+    use crate::types::{ChannelId, ChannelKey, ReplicaId, SharedKey};
     use derec_proto::{Protocol, SenderKind, TransportProtocol};
     use prost::Message;
     use std::collections::{HashMap, HashSet};
@@ -4585,6 +4587,59 @@ mod group_conformance_tests {
                 .map(|m| m.replica_id)
                 .collect();
             assert_eq!(listed, vec![1002]);
+        });
+    }
+
+    /// The roster is what every recipient installs, so the capability entries
+    /// stored for a peer never leave this device in it.
+    #[test]
+    fn the_roster_carries_no_reserved_keys() {
+        run_async(async {
+            let stored = |name: &str| {
+                HashMap::from([
+                    ("name".to_owned(), name.to_owned()),
+                    ("derec.min_protocol_version".to_owned(), "0.0".to_owned()),
+                    ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+                    ("derec.deprecated_below".to_owned(), "0.0".to_owned()),
+                    ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                ])
+            };
+            let helper = HelperChannel {
+                channel_id: ChannelId(77),
+                transports: vec![endpoint("https://helper")],
+                communication_info: stored("Helper"),
+                peer_role: SenderKind::Helper,
+                status: ChannelStatus::Paired,
+                created_at: 0,
+                weight: 1,
+            };
+            let member = ReplicaMember {
+                channel_id: GROUP_CHANNEL,
+                replica_id: ReplicaId(1002),
+                transports: vec![endpoint("https://alice-2")],
+                communication_info: stored("Alice-2"),
+                role: ReplicaRole::Source,
+                status: ChannelStatus::Paired,
+                created_at: 0,
+                handover_channel: None,
+            };
+
+            let secret = super::build_secret(
+                &[(helper, KeyRing::fresh(SharedKey::new([0x11; 32])))],
+                &[member],
+                Vec::new(),
+                Some(GROUP_CHANNEL),
+                Some(&ChannelKey::new(0, SharedKey::new([0x42; 32]))),
+                None,
+            )
+            .expect("secret builds");
+
+            let only_name = |who: &str| HashMap::from([("name".to_owned(), who.to_owned())]);
+            assert_eq!(secret.helpers[0].communication_info, only_name("Helper"));
+            assert_eq!(
+                secret.replicas.expect("roster").members[0].communication_info,
+                only_name("Alice-2")
+            );
         });
     }
 

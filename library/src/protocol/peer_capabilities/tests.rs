@@ -280,3 +280,55 @@ fn capabilities_write_exactly_the_four_reserved_entries() {
     .into();
     assert_eq!(unstated[DEREC_DEPRECATED_BELOW_KEY], "0.0");
 }
+
+#[test]
+fn a_peer_that_advertised_nothing_reads_as_the_default() {
+    assert_eq!(
+        PeerCapabilities::default(),
+        PeerCapabilities {
+            min_version: v(0, 0),
+            version: v(0, 0),
+            deprecated_below: None,
+            key_rotation: PeerKeyRotation::Unsupported,
+        }
+    );
+    assert_eq!(
+        PeerCapabilities::from(&HashMap::new()),
+        PeerCapabilities::default()
+    );
+}
+
+#[test]
+fn capabilities_iterate_as_their_four_stored_entries() {
+    let caps = PeerCapabilities {
+        min_version: v(0, 1),
+        version: v(1, 0),
+        deprecated_below: None,
+        key_rotation: PeerKeyRotation::Enabled,
+    };
+    let entries: Vec<_> = caps.into_iter().collect();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(
+        entries.into_iter().collect::<HashMap<_, _>>(),
+        HashMap::from(caps)
+    );
+}
+
+#[test]
+fn an_advertisement_in_wire_form_holds_the_same_four_entries() {
+    let advertisement = Advertisement {
+        min_version: v(0, 1),
+        key_rotation: KeyRotation::Preferred,
+    };
+    let wire = CommunicationInfo::from(advertisement);
+    let entries: HashMap<String, String> = wire
+        .communication_info_entries
+        .into_iter()
+        .map(|e| match e.value {
+            Some(Value::StringValue(value)) => (e.key, value),
+            other => panic!("{} carries {other:?}", e.key),
+        })
+        .collect();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries, HashMap::from(advertisement));
+}

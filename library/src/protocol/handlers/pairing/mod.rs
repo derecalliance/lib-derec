@@ -42,6 +42,13 @@
 //!   [`PairingError::UnexpectedReplicaId`] otherwise. A non-replica
 //!   pairing has no business carrying replica identity.
 //!
+//! Every outbound `PairRequest` / `PairResponse` also carries the four
+//! capability keys (`derec.min_protocol_version`, `derec.protocol_version`,
+//! `derec.deprecated_below`, `derec.key_rotation`). Inbound, the peer's four
+//! keys are kept on the channel record in normalised form, with defaults for
+//! any it omitted, so a peer that sent none reads as a 0.x peer. Every other
+//! `derec.*` entry is dropped.
+//!
 //! Absent `CommunicationInfo` implies no reserved entries; replica
 //! pairings are refused up-front by the missing-id check.
 
@@ -57,6 +64,7 @@ use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::sender_kind::SenderKindExt as _;
 use crate::primitives::pairing::request::check_parameter_range;
 use crate::protocol::context::{Local, PairingConfig};
+use crate::protocol::peer_capabilities::{Advertisement, PeerCapabilities};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter, ReplicaRole};
 use crate::protocol::{PendingActionKind, obligation};
@@ -65,7 +73,7 @@ use crate::types::ReplicaId;
 use crate::{
     Error, Result,
     primitives::pairing::PairingError,
-    protocol::utils::reserved_keys::{self, is_reserved_key},
+    protocol::utils::reserved_keys::{self, is_reserved_key, strip_reserved},
     types::ChannelId,
 };
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
@@ -435,7 +443,8 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
 fn build_communication_info(
     info: &HashMap<String, String>,
     replica_id_to_inject: Option<u64>,
-) -> Option<CommunicationInfo> {
+    advertisement: Advertisement,
+) -> CommunicationInfo {
     let mut entries: Vec<_> = info
         .iter()
         .filter(|(k, _)| !is_reserved_key(k))
@@ -453,13 +462,11 @@ fn build_communication_info(
         });
     }
 
-    if entries.is_empty() {
-        return None;
-    }
+    entries.extend(CommunicationInfo::from(advertisement).communication_info_entries);
 
-    Some(CommunicationInfo {
+    CommunicationInfo {
         communication_info_entries: entries,
-    })
+    }
 }
 
 fn extract_communication_info(
@@ -473,10 +480,11 @@ fn extract_communication_info(
             }
             .into());
         }
-        return Ok((HashMap::new(), None));
+        return Ok((PeerCapabilities::default().into(), None));
     };
 
     let mut free_form: HashMap<String, String> = HashMap::new();
+    let mut capabilities: HashMap<String, String> = HashMap::new();
     let mut peer_replica_id: Option<u64> = None;
 
     for e in &info.communication_info_entries {
@@ -493,10 +501,15 @@ fn extract_communication_info(
             continue;
         }
         if is_reserved_key(&e.key) {
+            capabilities.insert(e.key.to_owned(), trimmed.to_owned());
             continue;
         }
         free_form.insert(e.key.to_owned(), trimmed.to_owned());
     }
+
+    // The peer's four capability entries are kept in normalised form, with
+    // defaults for whatever it did not state or stated unreadably.
+    free_form.extend(PeerCapabilities::from(&capabilities));
 
     match (peer_kind.is_replica(), peer_replica_id.is_some()) {
         (true, false) => Err(PairingError::MissingReplicaId {
@@ -550,7 +563,7 @@ async fn persist_start_record<S: StoreSet>(
             ChannelRecord::Helper(HelperChannel {
                 channel_id,
                 transports: peer_endpoints,
-                communication_info: peer_communication_info,
+                communication_info: strip_reserved(&peer_communication_info),
                 peer_role: own_kind.counterparty(),
                 status: ChannelStatus::Pending,
                 created_at: now_secs(),

@@ -22,10 +22,15 @@ mod handshake_tests {
         let mut info = HashMap::new();
         info.insert("name".to_owned(), "Alice".to_owned());
 
-        let built = build_communication_info(&info, None).expect("entries present");
+        let built = build_communication_info(&info, None, advertisement());
         let pairs = entries_of(&built);
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0], ("name".to_owned(), "Alice".to_owned()));
+        assert_eq!(pairs.len(), 5);
+        assert!(pairs.contains(&("name".to_owned(), "Alice".to_owned())));
+        assert!(
+            !pairs
+                .iter()
+                .any(|(k, _)| k == reserved_keys::DEREC_REPLICA_ID_KEY)
+        );
     }
 
     #[test]
@@ -33,7 +38,7 @@ mod handshake_tests {
         let mut info = HashMap::new();
         info.insert("name".to_owned(), "Alice".to_owned());
 
-        let built = build_communication_info(&info, Some(0xDEAD_BEEFu64)).expect("entries present");
+        let built = build_communication_info(&info, Some(0xDEAD_BEEFu64), advertisement());
         let pairs = entries_of(&built);
 
         let replica_entry = pairs
@@ -55,10 +60,10 @@ mod handshake_tests {
         );
         info.insert("derec.foo".to_owned(), "bar".to_owned());
 
-        let built = build_communication_info(&info, Some(1)).expect("entries present");
+        let built = build_communication_info(&info, Some(1), advertisement());
         let pairs = entries_of(&built);
 
-        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs.len(), 6);
         let replica_entry = pairs
             .iter()
             .find(|(k, _)| k == reserved_keys::DEREC_REPLICA_ID_KEY)
@@ -85,7 +90,7 @@ mod handshake_tests {
         let (map, replica_id) =
             extract_communication_info(&info, SenderKind::ReplicaSource).unwrap();
 
-        assert_eq!(map.len(), 1);
+        assert_eq!(map.len(), 5);
         assert_eq!(map.get("name").map(String::as_str), Some("Bob"));
         assert!(!map.contains_key(reserved_keys::DEREC_REPLICA_ID_KEY));
         assert_eq!(replica_id, Some(0xCAFE_BABEu64));
@@ -145,8 +150,95 @@ mod handshake_tests {
     #[test]
     fn extract_accepts_non_replica_pairing_with_no_communication_info() {
         let (map, id) = extract_communication_info(&None, SenderKind::Helper).unwrap();
-        assert!(map.is_empty());
+        assert_eq!(map, default_capabilities());
         assert_eq!(id, None);
+    }
+
+    fn advertisement() -> Advertisement {
+        LocalFixture::new(1).local().advertisement()
+    }
+
+    fn default_capabilities() -> HashMap<String, String> {
+        HashMap::from([
+            (reserved_keys::DEREC_MIN_PROTOCOL_VERSION_KEY, "0.0"),
+            (reserved_keys::DEREC_PROTOCOL_VERSION_KEY, "0.0"),
+            (reserved_keys::DEREC_DEPRECATED_BELOW_KEY, "0.0"),
+            (reserved_keys::DEREC_KEY_ROTATION_KEY, "unsupported"),
+        ])
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+    }
+
+    fn info_of(entries: &[(&str, &str)]) -> Option<CommunicationInfo> {
+        Some(CommunicationInfo {
+            communication_info_entries: entries
+                .iter()
+                .map(|(k, v)| CommunicationInfoKeyValue {
+                    key: (*k).to_owned(),
+                    value: Some(Value::StringValue((*v).to_owned())),
+                })
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn pair_messages_advertise_the_four_keys() {
+        let built = build_communication_info(&HashMap::new(), None, advertisement());
+        let stored: HashMap<String, String> = entries_of(&built).into_iter().collect();
+        assert_eq!(
+            stored,
+            HashMap::from([
+                (
+                    reserved_keys::DEREC_MIN_PROTOCOL_VERSION_KEY.to_owned(),
+                    "0.0".to_owned()
+                ),
+                (
+                    reserved_keys::DEREC_PROTOCOL_VERSION_KEY.to_owned(),
+                    "1.0".to_owned()
+                ),
+                (
+                    reserved_keys::DEREC_DEPRECATED_BELOW_KEY.to_owned(),
+                    "0.0".to_owned()
+                ),
+                (
+                    reserved_keys::DEREC_KEY_ROTATION_KEY.to_owned(),
+                    "disabled".to_owned()
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_peer_without_keys_is_stored_with_the_defaults() {
+        let info = info_of(&[("name", "Bob")]);
+        let (map, _) = extract_communication_info(&info, SenderKind::Helper).unwrap();
+        let mut expected = default_capabilities();
+        expected.insert("name".to_owned(), "Bob".to_owned());
+        assert_eq!(map, expected);
+    }
+
+    #[test]
+    fn the_peers_keys_are_stored_normalised() {
+        let info = info_of(&[
+            (reserved_keys::DEREC_PROTOCOL_VERSION_KEY, "1.0"),
+            (reserved_keys::DEREC_KEY_ROTATION_KEY, "enabled"),
+            (reserved_keys::DEREC_MIN_PROTOCOL_VERSION_KEY, "garbage"),
+        ]);
+        let (map, _) = extract_communication_info(&info, SenderKind::Helper).unwrap();
+        assert_eq!(map[reserved_keys::DEREC_PROTOCOL_VERSION_KEY], "1.0");
+        assert_eq!(map[reserved_keys::DEREC_KEY_ROTATION_KEY], "enabled");
+        assert_eq!(map[reserved_keys::DEREC_MIN_PROTOCOL_VERSION_KEY], "0.0");
+        assert_eq!(map[reserved_keys::DEREC_DEPRECATED_BELOW_KEY], "0.0");
+    }
+
+    #[test]
+    fn other_reserved_keys_are_still_dropped() {
+        let info = info_of(&[("derec.future", "z"), ("name", "Bob")]);
+        let (map, _) = extract_communication_info(&info, SenderKind::Helper).unwrap();
+        assert!(!map.contains_key("derec.future"));
+        assert_eq!(map["name"], "Bob");
+        assert_eq!(map.len(), 5);
     }
 
     #[test]
@@ -1108,7 +1200,11 @@ mod own_member_channel_tests {
             contact_channel,
             &pair_request,
             &joiner_secret,
-            build_communication_info(&HashMap::new(), Some(joiner_id)),
+            Some(build_communication_info(
+                &HashMap::new(),
+                Some(joiner_id),
+                lf.local().advertisement(),
+            )),
             None,
             lf.policy,
         )
@@ -1840,6 +1936,149 @@ mod pairing_expiry_tests {
                     .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
                 "got {events:?}"
             );
+        });
+    }
+}
+
+/// Each side of a pairing keeps the other's four capability entries beside its
+/// free-form ones.
+#[cfg(test)]
+mod capability_storage_tests {
+    use crate::extensions::channel_store::ChannelStoreExt as _;
+    use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
+        InMemUserSecretStore, RecordingTransport, run_async,
+    };
+    use crate::protocol::types::HelperFilter;
+    use crate::protocol::utils::reserved_keys::{
+        DEREC_DEPRECATED_BELOW_KEY, DEREC_KEY_ROTATION_KEY, DEREC_MIN_PROTOCOL_VERSION_KEY,
+        DEREC_PROTOCOL_VERSION_KEY,
+    };
+    use crate::protocol::{AutoAcceptPolicy, DeRecFlow, DeRecProtocol, KeyRotation};
+    use crate::types::ChannelId;
+    use derec_proto::{ContactMode, SenderKind};
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0x19;
+    const CONTACT_CHANNEL: ChannelId = ChannelId(0x1919);
+
+    type Device = DeRecProtocol<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemPersistedStateStore,
+        RecordingTransport,
+    >;
+
+    fn device(uri: &str, name: &str, rotation: KeyRotation) -> Device {
+        DeRecProtocolBuilder::new(SECRET_ID)
+            .with_channel_store(InMemChannelStore::default())
+            .with_share_store(InMemShareStore::default())
+            .with_secret_store(InMemSecretStore::default())
+            .with_user_secret_store(InMemUserSecretStore::default())
+            .with_transport(RecordingTransport::default())
+            .with_state_store(InMemPersistedStateStore::default())
+            .with_own_transports([uri])
+            .with_communication_info(HashMap::from([("name".to_owned(), name.to_owned())]))
+            .with_key_rotation(rotation)
+            .with_auto_accept(AutoAcceptPolicy {
+                pairing: true,
+                pre_pair: true,
+                ..Default::default()
+            })
+            .build()
+            .expect("device builds")
+    }
+
+    async fn stored_peer_info(device: &Device) -> HashMap<String, String> {
+        device
+            .channel_store
+            .helpers_matching(SECRET_ID, HelperFilter::default())
+            .await
+            .expect("helpers")
+            .into_iter()
+            .next()
+            .expect("a paired channel")
+            .communication_info
+    }
+
+    #[test]
+    fn a_stored_channel_holds_the_peers_capabilities() {
+        run_async(async {
+            let mut creator = device("https://helper.example", "Helper", KeyRotation::Preferred);
+            let mut scanner = device("https://owner.example", "Owner", KeyRotation::Off);
+            let contact = creator
+                .create_contact(Some(CONTACT_CHANNEL), ContactMode::InlineKeys, Some(7))
+                .await
+                .expect("contact");
+            scanner
+                .start(DeRecFlow::Pairing {
+                    kind: SenderKind::Owner,
+                    contact,
+                    peer_communication_info: HashMap::new(),
+                })
+                .await
+                .expect("scan");
+            let request = scanner.transport.sent_envelopes().pop().expect("request");
+            creator.process(&request).await.expect("creator pairs");
+            let response = creator.transport.sent_envelopes().pop().expect("response");
+            scanner.process(&response).await.expect("scanner pairs");
+
+            let held_by_creator = stored_peer_info(&creator).await;
+            assert_eq!(held_by_creator["name"], "Owner");
+            assert_eq!(held_by_creator[DEREC_PROTOCOL_VERSION_KEY], "1.0");
+            assert_eq!(held_by_creator[DEREC_MIN_PROTOCOL_VERSION_KEY], "0.0");
+            assert_eq!(held_by_creator[DEREC_DEPRECATED_BELOW_KEY], "0.0");
+            assert_eq!(held_by_creator[DEREC_KEY_ROTATION_KEY], "disabled");
+
+            let held_by_scanner = stored_peer_info(&scanner).await;
+            assert_eq!(held_by_scanner["name"], "Helper");
+            assert_eq!(held_by_scanner[DEREC_PROTOCOL_VERSION_KEY], "1.0");
+            assert_eq!(held_by_scanner[DEREC_MIN_PROTOCOL_VERSION_KEY], "0.0");
+            assert_eq!(held_by_scanner[DEREC_DEPRECATED_BELOW_KEY], "0.0");
+            assert_eq!(held_by_scanner[DEREC_KEY_ROTATION_KEY], "enabled");
+        });
+    }
+
+    #[test]
+    fn app_supplied_reserved_keys_never_reach_the_stored_peer_record() {
+        run_async(async {
+            let mut creator = device("https://helper.example", "Helper", KeyRotation::Preferred);
+            let mut scanner = device("https://owner.example", "Owner", KeyRotation::Off);
+            let contact = creator
+                .create_contact(Some(CONTACT_CHANNEL), ContactMode::InlineKeys, Some(7))
+                .await
+                .expect("contact");
+            scanner
+                .start(DeRecFlow::Pairing {
+                    kind: SenderKind::Owner,
+                    contact,
+                    peer_communication_info: HashMap::from([
+                        ("note".to_owned(), "x".to_owned()),
+                        ("derec.future".to_owned(), "z".to_owned()),
+                        (DEREC_KEY_ROTATION_KEY.to_owned(), "bogus".to_owned()),
+                    ]),
+                })
+                .await
+                .expect("scan");
+
+            let placeholder = stored_peer_info(&scanner).await;
+            assert_eq!(
+                placeholder,
+                HashMap::from([("note".to_owned(), "x".to_owned())])
+            );
+
+            let request = scanner.transport.sent_envelopes().pop().expect("request");
+            creator.process(&request).await.expect("creator pairs");
+            let response = creator.transport.sent_envelopes().pop().expect("response");
+            scanner.process(&response).await.expect("scanner pairs");
+
+            let held = stored_peer_info(&scanner).await;
+            assert!(!held.contains_key("derec.future"));
+            assert_eq!(held["note"], "x");
+            assert_eq!(held[DEREC_KEY_ROTATION_KEY], "enabled");
         });
     }
 }
