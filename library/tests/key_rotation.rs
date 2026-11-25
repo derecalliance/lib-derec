@@ -15,8 +15,8 @@ mod protocol_doubles;
 
 use derec_library::protocol::types::{HelperInfo, ReplicaRole, Secret, Target, UserSecret};
 use derec_library::protocol::{
-    Action, AutoAcceptPolicy, ChannelRequest, DeRecEvent, DeRecFlow, IgnoreReason, PendingAction,
-    SecretKind, VerifyFailureReason,
+    Action, AutoAcceptPolicy, ChannelRequest, DeRecEvent, DeRecFlow, IgnoreReason, KeyRotation,
+    PendingAction, SecretKind, VerifyFailureReason,
 };
 use derec_library::types::ChannelId;
 use derec_proto::SenderKind;
@@ -137,7 +137,7 @@ fn turning_rotation_off_keeps_the_current_key_not_k0() {
         round(&owner, &helpers).await;
         round(&owner, &helpers).await;
 
-        owner.rotation = false;
+        owner.rotation = KeyRotation::Off;
         owner.protect().await;
         for (channel_id, helper) in &helpers {
             let ring = owner.ring(*channel_id);

@@ -84,6 +84,7 @@ pub(crate) mod flows;
 mod handlers;
 pub(crate) mod keychain;
 pub(crate) mod obligation;
+pub(crate) mod peer_capabilities;
 pub(crate) mod process;
 pub(crate) mod protocol_config;
 pub(crate) mod stores;
@@ -98,6 +99,7 @@ pub(crate) mod tests;
 
 pub(crate) use crate::types::ChannelKey;
 pub use builder::{DEFAULT_THRESHOLD, DeRecProtocolBuilder, DeRecStores};
+pub use config::KeyRotation;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 pub use error::{
@@ -226,7 +228,7 @@ pub struct DeRecProtocol<
     /// publish to replicas.
     ///
     /// Configured via [`DeRecProtocolBuilder::with_key_rotation`](crate::protocol::DeRecProtocolBuilder::with_key_rotation).
-    pub(crate) key_rotation: bool,
+    pub(crate) key_rotation: KeyRotation,
     /// Configured via [`DeRecProtocolBuilder::with_sharing_after_pairing`](crate::protocol::DeRecProtocolBuilder::with_sharing_after_pairing).
     pub(crate) sharing_after_pairing: bool,
     /// Configured via [`DeRecProtocolBuilder::with_discovery_after_pairing`](crate::protocol::DeRecProtocolBuilder::with_discovery_after_pairing).

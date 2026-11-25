@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::protocol::types::Timeouts;
-use crate::protocol::{AutoAcceptPolicy, ExpiredChannelCleanup, UnpairAck};
+use crate::protocol::{AutoAcceptPolicy, ExpiredChannelCleanup, KeyRotation, UnpairAck};
 use crate::protocol_version::ProtocolVersion;
 use crate::transport::TransportProtocol;
 use derec_proto::ParameterRange;
@@ -50,7 +50,7 @@ use derec_proto::ParameterRange;
 ///   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
 ///   "auto_accept": { "pairing": true, "store_share": true },
 ///   "auto_respond_on_failure": false,
-///   "key_rotation": false,
+///   "key_rotation": "off",
 ///   "sharing_after_pairing": true,
 ///   "discovery_after_pairing": false,
 ///   "auto_reply_to": false,
@@ -106,7 +106,7 @@ pub struct DeRecProtocolConfig {
     /// See [`with_auto_respond_on_failure`](crate::protocol::DeRecProtocolBuilder::with_auto_respond_on_failure).
     pub auto_respond_on_failure: Option<bool>,
     /// See [`with_key_rotation`](crate::protocol::DeRecProtocolBuilder::with_key_rotation).
-    pub key_rotation: Option<bool>,
+    pub key_rotation: Option<KeyRotation>,
     /// See [`with_sharing_after_pairing`](crate::protocol::DeRecProtocolBuilder::with_sharing_after_pairing).
     pub sharing_after_pairing: Option<bool>,
     /// See [`with_discovery_after_pairing`](crate::protocol::DeRecProtocolBuilder::with_discovery_after_pairing).
@@ -393,7 +393,7 @@ mod wire {
 
     use super::{DeRecProtocolConfig, TimeoutsConfig};
     use crate::interop::protocol_names;
-    use crate::protocol::{AutoAcceptPolicy, UnpairAck};
+    use crate::protocol::{AutoAcceptPolicy, KeyRotation, UnpairAck};
     use crate::protocol_version::ProtocolVersion;
     use crate::transport::TransportProtocol;
 
@@ -413,7 +413,7 @@ mod wire {
         #[serde(skip_serializing_if = "Option::is_none")]
         auto_respond_on_failure: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        key_rotation: Option<bool>,
+        key_rotation: Option<KeyRotation>,
         #[serde(skip_serializing_if = "Option::is_none")]
         sharing_after_pairing: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -722,7 +722,7 @@ mod wire {
 #[cfg(all(test, any(feature = "serde", target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::protocol::{AutoAcceptPolicy, UnpairAck};
+    use crate::protocol::{AutoAcceptPolicy, KeyRotation, UnpairAck};
     use derec_proto::Protocol;
 
     const CANONICAL: &str = r#"{
@@ -759,7 +759,7 @@ mod tests {
             "update_channel_info": false
         },
         "auto_respond_on_failure": true,
-        "key_rotation": true,
+        "key_rotation": "preferred",
         "sharing_after_pairing": false,
         "discovery_after_pairing": true,
         "auto_reply_to": true,
@@ -813,7 +813,7 @@ mod tests {
             })
         );
         assert_eq!(c.auto_respond_on_failure, Some(true));
-        assert_eq!(c.key_rotation, Some(true));
+        assert_eq!(c.key_rotation, Some(KeyRotation::Preferred));
         assert_eq!(c.sharing_after_pairing, Some(false));
         assert_eq!(c.discovery_after_pairing, Some(true));
         assert_eq!(c.auto_reply_to, Some(true));
@@ -847,19 +847,28 @@ mod tests {
 
     #[test]
     fn key_rotation_parses_and_layers() {
-        let on = parse(r#"{ "key_rotation": true }"#).expect("parses");
-        assert_eq!(on.key_rotation, Some(true));
+        let on = parse(r#"{ "key_rotation": "preferred" }"#).expect("parses");
+        assert_eq!(on.key_rotation, Some(KeyRotation::Preferred));
         assert_eq!(
             serde_json::to_value(&on).expect("serializes"),
-            serde_json::json!({ "key_rotation": true })
+            serde_json::json!({ "key_rotation": "preferred" })
         );
         assert_eq!(parse("{}").expect("parses").key_rotation, None);
+        assert_eq!(
+            parse(r#"{ "key_rotation": "required" }"#)
+                .expect("parses")
+                .key_rotation,
+            Some(KeyRotation::Required)
+        );
 
         let mut held = on.clone();
         held.layer(DeRecProtocolConfig::default());
-        assert_eq!(held.key_rotation, Some(true));
-        held.layer(parse(r#"{ "key_rotation": false }"#).expect("parses"));
-        assert_eq!(held.key_rotation, Some(false));
+        assert_eq!(held.key_rotation, Some(KeyRotation::Preferred));
+        held.layer(parse(r#"{ "key_rotation": "off" }"#).expect("parses"));
+        assert_eq!(held.key_rotation, Some(KeyRotation::Off));
+
+        assert!(parse(r#"{ "key_rotation": true }"#).is_err());
+        assert!(parse(r#"{ "key_rotation": "sometimes" }"#).is_err());
     }
 
     #[test]

@@ -242,6 +242,12 @@ const UNEXPORTED: &[Allow] = &[
         "secret_id",
         "each FFI SDK keeps the secret_id it passed to derec_protocol_new; WASM exports it",
     ),
+    (
+        "rust",
+        "DeRecProtocol",
+        "effective_min_protocol_version",
+        "the advertised minimum protocol version is a Rust-only accessor until the SDKs expose it",
+    ),
 ];
 
 /// FFI and WASM exports that back no fixture entry.

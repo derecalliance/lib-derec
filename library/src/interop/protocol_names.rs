@@ -6,6 +6,8 @@
 use derec_proto::Protocol;
 use serde::de::Error;
 
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::protocol::KeyRotation;
 use crate::protocol::UnpairAck;
 
 /// Maps a transport protocol *name* to its wire discriminant.
@@ -94,6 +96,13 @@ pub(crate) fn unpair_ack_to_name(ack: UnpairAck) -> &'static str {
     }
 }
 
+/// Accepts exactly `"off"`, `"preferred"` and `"required"`, the names the
+/// serde form of [`KeyRotation`] writes.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn key_rotation_from_name(name: &str) -> Option<KeyRotation> {
+    serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,5 +152,21 @@ mod tests {
     #[test]
     fn an_undefined_discriminant_has_no_name() {
         assert_eq!(protocol_discriminant_to_name(99), None);
+    }
+
+    #[test]
+    fn key_rotation_names_are_the_three_modes_and_nothing_else() {
+        assert_eq!(key_rotation_from_name("off"), Some(KeyRotation::Off));
+        assert_eq!(
+            key_rotation_from_name("preferred"),
+            Some(KeyRotation::Preferred)
+        );
+        assert_eq!(
+            key_rotation_from_name("required"),
+            Some(KeyRotation::Required)
+        );
+        for bad in ["", "Off", "true", "sometimes"] {
+            assert_eq!(key_rotation_from_name(bad), None, "{bad:?}");
+        }
     }
 }

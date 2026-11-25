@@ -63,7 +63,9 @@ use crate::protocol::{PendingActionKind, obligation};
 use crate::protocol_version::ProtocolVersion;
 use crate::types::ReplicaId;
 use crate::{
-    Error, Result, primitives::pairing::PairingError, protocol::utils::reserved_keys,
+    Error, Result,
+    primitives::pairing::PairingError,
+    protocol::utils::reserved_keys::{self, is_reserved_key},
     types::ChannelId,
 };
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
@@ -507,10 +509,6 @@ fn extract_communication_info(
         .into()),
         _ => Ok((free_form, peer_replica_id)),
     }
-}
-
-fn is_reserved_key(key: &str) -> bool {
-    key.starts_with("derec.")
 }
 
 /// This device's `communication_info` as its own roster row carries it.

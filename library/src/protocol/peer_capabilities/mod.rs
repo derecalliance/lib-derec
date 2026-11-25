@@ -1,0 +1,203 @@
+#![cfg_attr(not(test), allow(dead_code))]
+
+//! The protocol capabilities a peer advertises in its pairing
+//! `communication_info`, and this device's own advertisement.
+//!
+//! Four reserved keys carry them: the lowest version the sender accepts, the
+//! version it speaks, the version below which it deprecates peers, and its
+//! key-rotation stance. A peer that predates them advertises none, and reads
+//! as the defaults: version 0.0, no deprecation, rotation unsupported.
+//! Malformed values read as the default too, never as an error.
+
+use crate::Error;
+use crate::protocol::KeyRotation;
+use crate::protocol::context::Local;
+use crate::protocol::utils::reserved_keys::{
+    DEREC_DEPRECATED_BELOW_KEY, DEREC_KEY_ROTATION_KEY, DEREC_MIN_PROTOCOL_VERSION_KEY,
+    DEREC_PROTOCOL_VERSION_KEY,
+};
+use crate::protocol_version::{CURRENT, DEPRECATED_BELOW, ProtocolVersion};
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+
+/// A peer's key-rotation stance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PeerKeyRotation {
+    /// The peer does not know key rotation; also what an absent or
+    /// unrecognised value reads as.
+    #[default]
+    Unsupported,
+    /// The peer knows key rotation and has it off.
+    Disabled,
+    /// The peer rotates keys.
+    Enabled,
+}
+
+impl PeerKeyRotation {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsupported => "unsupported",
+            Self::Disabled => "disabled",
+            Self::Enabled => "enabled",
+        }
+    }
+}
+
+impl FromStr for PeerKeyRotation {
+    type Err = Error;
+
+    /// Parses the wire form, case-sensitively and without surrounding
+    /// whitespace.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "unsupported" => Ok(Self::Unsupported),
+            "disabled" => Ok(Self::Disabled),
+            "enabled" => Ok(Self::Enabled),
+            _ => Err(Error::InvalidInput(
+                "key rotation must be \"unsupported\", \"disabled\" or \"enabled\"",
+            )),
+        }
+    }
+}
+
+impl fmt::Display for PeerKeyRotation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<PeerKeyRotation> for &'static str {
+    fn from(rotation: PeerKeyRotation) -> Self {
+        rotation.as_str()
+    }
+}
+
+/// The stance a device with this setting advertises: `disabled` when off,
+/// `enabled` otherwise.
+impl From<KeyRotation> for PeerKeyRotation {
+    fn from(setting: KeyRotation) -> Self {
+        match setting {
+            KeyRotation::Off => Self::Disabled,
+            KeyRotation::Preferred | KeyRotation::Required => Self::Enabled,
+        }
+    }
+}
+
+/// What a peer advertised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PeerCapabilities {
+    pub(crate) min_version: ProtocolVersion,
+    pub(crate) version: ProtocolVersion,
+    /// `None` when the peer did not state a threshold. A stated `0.0` is
+    /// `Some(0.0)`, which deprecates nothing.
+    pub(crate) deprecated_below: Option<ProtocolVersion>,
+    pub(crate) key_rotation: PeerKeyRotation,
+}
+
+/// Reads the four reserved keys from a peer's `communication_info`.
+impl From<&HashMap<String, String>> for PeerCapabilities {
+    fn from(info: &HashMap<String, String>) -> Self {
+        Self {
+            min_version: version_or_default(info, DEREC_MIN_PROTOCOL_VERSION_KEY),
+            version: version_or_default(info, DEREC_PROTOCOL_VERSION_KEY),
+            deprecated_below: info
+                .get(DEREC_DEPRECATED_BELOW_KEY)
+                .and_then(|v| ProtocolVersion::from_str(v).ok()),
+            key_rotation: info
+                .get(DEREC_KEY_ROTATION_KEY)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl PeerCapabilities {
+    pub(crate) fn is_1_0_or_later(&self) -> bool {
+        self.version.major >= 1
+    }
+
+    /// Whether the peer rotates keys with this device: it says so, and
+    /// speaks a version that defines rotation.
+    pub(crate) fn follows_rotation(&self) -> bool {
+        self.key_rotation == PeerKeyRotation::Enabled && self.is_1_0_or_later()
+    }
+}
+
+/// The four reserved entries, as stored on a channel record.
+///
+/// Exactly the four reserved keys, never any free-form entry. An absent
+/// `deprecated_below` is written as `0.0`, so every stored record states all
+/// four; `0.0` reads back as `Some(0.0)`, which deprecates nothing.
+impl From<PeerCapabilities> for HashMap<String, String> {
+    fn from(caps: PeerCapabilities) -> Self {
+        Self::from([
+            (
+                DEREC_MIN_PROTOCOL_VERSION_KEY.to_owned(),
+                caps.min_version.to_string(),
+            ),
+            (
+                DEREC_PROTOCOL_VERSION_KEY.to_owned(),
+                caps.version.to_string(),
+            ),
+            (
+                DEREC_DEPRECATED_BELOW_KEY.to_owned(),
+                caps.deprecated_below
+                    .unwrap_or(ProtocolVersion::ZERO)
+                    .to_string(),
+            ),
+            (
+                DEREC_KEY_ROTATION_KEY.to_owned(),
+                caps.key_rotation.to_string(),
+            ),
+        ])
+    }
+}
+
+impl Local<'_> {
+    /// What this device tells a peer about its protocol version and key
+    /// rotation.
+    pub(crate) fn advertisement(&self) -> Advertisement {
+        Advertisement {
+            min_version: self.min_protocol_version,
+            key_rotation: self.key_rotation,
+        }
+    }
+}
+
+/// What this device advertises to a peer at pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Advertisement {
+    pub(crate) min_version: ProtocolVersion,
+    pub(crate) key_rotation: KeyRotation,
+}
+
+/// The capabilities a peer reads from this advertisement: this device's
+/// minimum, the current version, its deprecation threshold, and `disabled`
+/// rotation when off and `enabled` otherwise.
+impl From<Advertisement> for PeerCapabilities {
+    fn from(advertisement: Advertisement) -> Self {
+        Self {
+            min_version: advertisement.min_version,
+            version: CURRENT,
+            deprecated_below: Some(DEPRECATED_BELOW),
+            key_rotation: advertisement.key_rotation.into(),
+        }
+    }
+}
+
+/// The four reserved entries this device writes into its `communication_info`.
+impl From<Advertisement> for HashMap<String, String> {
+    fn from(advertisement: Advertisement) -> Self {
+        PeerCapabilities::from(advertisement).into()
+    }
+}
+
+fn version_or_default(info: &HashMap<String, String>, key: &str) -> ProtocolVersion {
+    info.get(key)
+        .and_then(|v| ProtocolVersion::from_str(v).ok())
+        .unwrap_or(ProtocolVersion::ZERO)
+}
+
+#[cfg(test)]
+mod tests;

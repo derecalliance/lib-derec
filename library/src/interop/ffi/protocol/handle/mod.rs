@@ -223,7 +223,7 @@ fn unpair_ack_out_of_range(value: Option<&Value>) -> Option<DeRecError> {
 ///   "own_transports": [{ "uri": "https://example.com/derec", "protocol": "https" }],
 ///   "threshold": 3,
 ///   "auto_respond_on_failure": false,
-///   "key_rotation": false,
+///   "key_rotation": "off",
 ///   "sharing_after_pairing": true,
 ///   "discovery_after_pairing": false,
 ///   "unpair_ack": 0,
@@ -279,9 +279,10 @@ fn unpair_ack_out_of_range(value: Option<&Value>) -> Option<DeRecError> {
 ///   NotRequired; omitted means Required.
 ///   Any other value is rejected with `DEREC_CODE_FFI_INVALID_ENUM`.
 /// - `auto_respond_on_failure` / `auto_reply_to`: omitted means `false`.
-/// - `key_rotation`: whether each helper channel advances one key epoch in
-///   every sharing round that reaches the threshold, and the replica group
-///   channel on every publish to replicas; omitted means `false`.
+/// - `key_rotation`: `"off"`, `"preferred"` or `"required"`. Unless `"off"`,
+///   each helper channel advances one key epoch in every sharing round that
+///   reaches the threshold, and the replica group channel on every publish
+///   to replicas; omitted means `"off"`.
 /// - `sharing_after_pairing`: whether a completed pairing with a helper
 ///   starts a sharing round on its own; omitted means `true`.
 /// - `discovery_after_pairing`: whether a completed pairing with a helper
@@ -547,11 +548,11 @@ unsafe fn construct_protocol(
 mod tests {
     use super::*;
     use crate::interop::ffi::error::{DEREC_CODE_TRANSPORT_INVALID, derec_free_error};
-    use crate::protocol::UnpairAck;
     use crate::protocol::tests::{
         InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore,
         InMemUserSecretStore, NoopTransport,
     };
+    use crate::protocol::{KeyRotation, UnpairAck};
     use std::ffi::CStr;
 
     /// The error's code and message, with the error released.
@@ -787,7 +788,7 @@ mod tests {
                 "own_transports": [{ "uri": "https://example.com/derec", "protocol": "https" }],
                 "threshold": 3,
                 "auto_respond_on_failure": false,
-                "key_rotation": true,
+                "key_rotation": "preferred",
                 "unpair_ack": 0,
                 "auto_reply_to": false,
                 "auto_accept": {
@@ -820,7 +821,7 @@ mod tests {
         assert_eq!(protocol.secret_id(), 12_345_678_901_234_567_890);
         assert_eq!(protocol.replica_id, None);
         assert_eq!(protocol.max_subshares, None);
-        assert!(protocol.key_rotation);
+        assert_eq!(protocol.key_rotation, KeyRotation::Preferred);
         assert_eq!(
             protocol.own_transports[0].uri,
             "https://example.com/derec".to_owned()

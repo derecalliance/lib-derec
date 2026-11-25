@@ -28,6 +28,31 @@ use derec_proto::{ContactMessage, ContactMode, TransportProtocol};
 use std::collections::HashMap;
 use std::result;
 
+/// Whether this device advances channel keys, and whether it requires the
+/// peer to follow.
+///
+/// Set with
+/// [`DeRecProtocolBuilder::with_key_rotation`](crate::protocol::DeRecProtocolBuilder::with_key_rotation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    any(feature = "serde", target_arch = "wasm32"),
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+pub enum KeyRotation {
+    /// The channel stays on its current key. Peers that rotate still reach
+    /// this device: it follows a newer epoch the first time a message under
+    /// it decrypts.
+    #[default]
+    Off,
+    /// The device advances channel keys with every peer able to follow, and
+    /// keeps the current key with the rest.
+    Preferred,
+    /// The device advances channel keys and pairs only with peers able to
+    /// follow.
+    Required,
+}
+
 impl<
     Ch: DeRecChannelStore,
     Sh: DeRecShareStore,
@@ -90,7 +115,7 @@ impl<
             communication_info: HashMap::new(),
             auto_respond_on_failure: false,
             min_protocol_version: ProtocolVersion { major: 0, minor: 0 },
-            key_rotation: false,
+            key_rotation: KeyRotation::default(),
             sharing_after_pairing: true,
             discovery_after_pairing: false,
             auto_reply_to: false,
@@ -100,6 +125,13 @@ impl<
             max_subshares: None,
             secret_id,
         })
+    }
+
+    /// The lowest protocol version this device advertises as its minimum: the
+    /// higher of [`MIN_SUPPORTED`] and the application's floor set with
+    /// [`DeRecProtocolBuilder::with_min_protocol_version`](crate::protocol::DeRecProtocolBuilder::with_min_protocol_version).
+    pub fn effective_min_protocol_version(&self) -> ProtocolVersion {
+        self.min_protocol_version.at_least_min_supported()
     }
 
     /// Returns the secret identifier this protocol instance was configured with.

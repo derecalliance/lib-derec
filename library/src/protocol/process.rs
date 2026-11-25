@@ -1245,6 +1245,35 @@ mod tests {
             .encode_to_vec()
         }
 
+        /// The request [`failing_request`] builds, as a release on a newer
+        /// major writes it.
+        fn from_a_newer_release() -> Vec<u8> {
+            let major = CURRENT.major + 1;
+            let timestamp = derec_message::current_timestamp();
+            let body = MessageBody::VerifyShareRequest(derec_proto::VerifyShareRequestMessage {
+                secret_id: SECRET_ID,
+                version: 1,
+                nonce: 7,
+                timestamp: Some(timestamp),
+                reply_to_transports: Vec::new(),
+            });
+            DeRecMessage {
+                protocol_version_major: major,
+                protocol_version_minor: 0,
+                sequence: 0,
+                channel_id: CHANNEL.0,
+                timestamp: Some(timestamp),
+                message: derec_cryptography::channel::encrypt_message(
+                    &body.encode_versioned(major, 0),
+                    SHARED_KEY.as_bytes(),
+                    &[1u8; 32],
+                )
+                .expect("encrypt"),
+                trace_id: 0,
+            }
+            .encode_to_vec()
+        }
+
         fn ignored_as_mismatch(events: &[DeRecEvent]) -> bool {
             matches!(
                 events,
@@ -1292,14 +1321,31 @@ mod tests {
             });
         }
 
-        /// Below the floor's default, an earlier release is still outside
-        /// the supported range: it is refused, not ignored.
+        /// An earlier release is inside the supported range by default: its
+        /// request is processed, here as far as the role gate.
         #[test]
-        fn a_message_from_an_earlier_major_is_refused_by_default() {
+        fn a_message_from_an_earlier_major_is_processed_by_default() {
             run_async(async {
                 let events = run(OLDEST, &from_an_earlier_release())
                     .await
-                    .expect("refused");
+                    .expect("processed");
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [DeRecEvent::RequestFailed { status, .. }]
+                            if *status != StatusEnum::IncompatibleProtocolVersion as i32
+                    ),
+                    "{events:?}"
+                );
+            });
+        }
+
+        /// A release on a newer major is outside the supported range: it is
+        /// refused, not ignored.
+        #[test]
+        fn a_message_from_a_newer_major_is_refused() {
+            run_async(async {
+                let events = run(OLDEST, &from_a_newer_release()).await.expect("refused");
                 assert!(
                     matches!(
                         events.as_slice(),

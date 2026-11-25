@@ -1881,24 +1881,28 @@ fn ignored_as_mismatch(events: &[DeRecEvent]) -> bool {
     )
 }
 
-/// `bytes` re-stamped as a peer on protocol major 0 would send it: the
+/// `bytes` re-stamped as a peer on protocol `major` would send it: the
 /// envelope relabelled, and the payload's version copy too when the payload
 /// is plaintext. An encrypted payload keeps the sender's copy.
-fn from_major_zero(bytes: &[u8]) -> Vec<u8> {
+fn from_major(bytes: &[u8], major: u32) -> Vec<u8> {
     let mut message = DeRecMessage::decode(bytes).expect("decode");
-    message.protocol_version_major = 0;
+    message.protocol_version_major = major;
     message.protocol_version_minor = 0;
     if let Ok((body, _)) = MessageBody::decode_versioned(&message.message) {
-        message.message = body.encode_versioned(0, 0);
+        message.message = body.encode_versioned(major, 0);
     }
     message.encode_to_vec()
 }
 
-/// A pre-pair request from a peer on an older major is answered with a
+fn from_major_zero(bytes: &[u8]) -> Vec<u8> {
+    from_major(bytes, 0)
+}
+
+/// A pre-pair request from a peer on a newer major is answered with a
 /// `PrePairResponse` carrying `INCOMPATIBLE_PROTOCOL_VERSION` and reported as
 /// `PairingRefused`; nothing reaches the application to decide.
 #[test]
-fn a_pre_pair_request_from_an_older_major_is_refused() {
+fn a_pre_pair_request_from_a_newer_major_is_refused() {
     run_async(async {
         let responder = Rig::default();
         let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
@@ -1920,7 +1924,7 @@ fn a_pre_pair_request_from_an_older_major_is_refused() {
         let request = joiner.sends().pop().expect("the pre-pair request");
 
         let events = responder_protocol
-            .process(&from_major_zero(&request))
+            .process(&from_major(&request, ProtocolVersion::current().major + 1))
             .await
             .expect("a pairing refusal is reported, not an error");
 
@@ -1933,6 +1937,55 @@ fn a_pre_pair_request_from_an_older_major_is_refused() {
             "got {events:?}"
         );
         assert_eq!(responder.sends().len(), 1, "the refusal is sent");
+    });
+}
+
+/// The events a responder reports for the pre-pair request of a joiner, after
+/// `restamp` has relabelled it.
+async fn pre_pair_events(channel: u64, restamp: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<DeRecEvent> {
+    let responder = Rig::default();
+    let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+    let joiner = Rig::default();
+    let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+    let contact = responder_protocol
+        .create_contact(Some(ChannelId(channel)), ContactMode::HashedKeys, None)
+        .await
+        .expect("contact");
+    joiner_protocol
+        .start(DeRecFlow::Pairing {
+            kind: SenderKind::Helper,
+            contact,
+            peer_communication_info: HashMap::new(),
+        })
+        .await
+        .expect("pairing starts");
+    let request = joiner.sends().pop().expect("the pre-pair request");
+
+    let events = responder_protocol
+        .process(&restamp(&request))
+        .await
+        .expect("processed");
+    assert_eq!(responder.sends().len(), 1, "the pre-pair response is sent");
+    events
+}
+
+/// A pre-pair request from a peer on major 0 is processed exactly as a
+/// current-version one is: the same events, none of them a refusal.
+#[test]
+fn a_pre_pair_request_from_a_0x_peer_is_processed_like_a_current_one() {
+    run_async(async {
+        let current = pre_pair_events(9597, |bytes| bytes.to_vec()).await;
+        let from_0x = pre_pair_events(9597, from_major_zero).await;
+
+        assert!(!current.is_empty(), "got {current:?}");
+        assert!(
+            !from_0x
+                .iter()
+                .any(|e| matches!(e, DeRecEvent::PairingRefused { .. })),
+            "got {from_0x:?}"
+        );
+        assert_eq!(format!("{from_0x:?}"), format!("{current:?}"));
     });
 }
 

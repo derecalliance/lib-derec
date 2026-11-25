@@ -23,10 +23,10 @@ use derec_library::protocol::{
     AutoAcceptPolicy, ChannelStoreFuture, CorruptionReason, DeRecChannelStore, DeRecEvent,
     DeRecFlow, DeRecProtocol, DeRecProtocolBuilder, DeRecSecretStore, DeRecShareStore,
     DeRecStateStore, DeRecStores, DeRecTransport, DeRecUserSecretStore, ExpiredChannelCleanup,
-    IgnoreReason, MissingPolicy, NotRestoredReason, PendingActionKind, RecoverFailureReason,
-    RecoveryHelper, Refusal, RestoreError, SecretKind, SecretStoreError, SecretStoreFuture,
-    SecretValue, Share, ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateStoreFuture,
-    TransportFuture, VerifyFailureReason,
+    IgnoreReason, KeyRotation, MissingPolicy, NotRestoredReason, PendingActionKind,
+    RecoverFailureReason, RecoveryHelper, Refusal, RestoreError, SecretKind, SecretStoreError,
+    SecretStoreFuture, SecretValue, Share, ShareStoreError, ShareStoreFuture, StateItem, StateKey,
+    StateStoreFuture, TransportFuture, VerifyFailureReason,
 };
 use derec_library::protocol_version::ProtocolVersion;
 use derec_library::transport::TransportValidationError;
@@ -1007,7 +1007,7 @@ impl Peer {
             .with_state_store(InMemoryStateStore::default())
             .with_own_transports([uri])
             .with_threshold(2)
-            .with_key_rotation(true)
+            .with_key_rotation(KeyRotation::Preferred)
             .build()
             .expect("test fixture: builder.build() should succeed");
         Self {

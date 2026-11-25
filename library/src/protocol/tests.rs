@@ -9,6 +9,7 @@
 //! trait), and inspect the persisted state afterwards.
 
 use crate::Error;
+use crate::protocol::KeyRotation;
 use crate::protocol::Refusal;
 use crate::protocol::SecretStoreError;
 use crate::protocol::ShareStoreError;
@@ -24,6 +25,7 @@ use crate::protocol::types::{
     ReplicaMember, SecretKind, SecretValue, Share, UserSecrets,
 };
 use crate::protocol::{DeRecStateStore, StateItem, StateKey, StateKind, StateStoreFuture};
+use crate::protocol_version::MIN_SUPPORTED;
 use crate::transport::TransportPolicy;
 use crate::types::ChannelId;
 use derec_proto::ParameterRange;
@@ -1013,7 +1015,8 @@ impl LocalFixture {
             policy: self.policy,
             communication_info: &self.communication_info,
             parameter_range: self.parameter_range.as_ref(),
-            key_rotation: false,
+            key_rotation: KeyRotation::Off,
+            min_protocol_version: MIN_SUPPORTED,
         }
     }
 }

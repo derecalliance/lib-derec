@@ -55,7 +55,7 @@ mod stores;
 
 use std::collections::HashMap;
 
-use crate::interop::protocol_names::unpair_ack_from_name;
+use crate::interop::protocol_names::{key_rotation_from_name, unpair_ack_from_name};
 use crate::interop::recovered_secret;
 use crate::interop::strict_json::object_into;
 use crate::interop::wasm::primitives::pairing::ContactMessage as PairingContactMessage;
@@ -395,13 +395,22 @@ impl DeRecProtocolBuilderWasm {
         self
     }
 
-    /// Whether the owner advances channel keys: each helper channel one epoch
-    /// in every sharing round that reaches the threshold, and the replica
-    /// group channel one epoch on every publish to replicas. Default: false.
+    /// `mode` is exactly `"off"` (default), `"preferred"` or `"required"`,
+    /// naming the variants of [`crate::protocol::KeyRotation`]. Unless
+    /// `"off"`, the owner advances each helper channel one epoch in every
+    /// sharing round that reaches the threshold, and the replica group
+    /// channel one epoch on every publish to replicas.
     #[wasm_bindgen(js_name = withKeyRotation)]
-    pub fn with_key_rotation(mut self, enabled: bool) -> DeRecProtocolBuilderWasm {
-        self.config.key_rotation = Some(enabled);
-        self
+    pub fn with_key_rotation(mut self, mode: String) -> Result<DeRecProtocolBuilderWasm, JsValue> {
+        self.config.key_rotation = Some(key_rotation_from_name(&mode).ok_or_else(|| {
+            js_error(
+                "invalid_key_rotation",
+                format!(
+                    "unknown key_rotation value: {mode:?}; expected \"off\", \"preferred\" or \"required\""
+                ),
+            )
+        })?);
+        Ok(self)
     }
 
     /// Whether a completed pairing with a Helper starts a sharing round on

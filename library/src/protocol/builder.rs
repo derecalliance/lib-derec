@@ -33,6 +33,7 @@ use crate::Error;
 use crate::primitives::pairing::parameter_range;
 use crate::protocol::AutoAcceptPolicy;
 use crate::protocol::ExpiredChannelCleanup;
+use crate::protocol::KeyRotation;
 use crate::protocol::types::Timeouts;
 use crate::protocol_version::ProtocolVersion;
 use crate::transport;
@@ -122,7 +123,7 @@ pub struct DeRecProtocolBuilder<
     communication_info: HashMap<String, String>,
     auto_respond_on_failure: bool,
     min_protocol_version: ProtocolVersion,
-    key_rotation: bool,
+    key_rotation: KeyRotation,
     sharing_after_pairing: bool,
     discovery_after_pairing: bool,
     unpair_ack: UnpairAck,
@@ -164,7 +165,7 @@ impl
             communication_info: HashMap::new(),
             auto_respond_on_failure: false,
             min_protocol_version: ProtocolVersion { major: 0, minor: 0 },
-            key_rotation: false,
+            key_rotation: KeyRotation::default(),
             sharing_after_pairing: true,
             discovery_after_pairing: false,
             unpair_ack: UnpairAck::Required,
@@ -432,13 +433,17 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
     /// the first time a message under a newer epoch decrypts, whatever their
     /// own setting.
     ///
-    /// Turning it off stops the advance: the channel stays on its current
-    /// key, never the one pairing established. Turning it on again continues
-    /// from that key.
+    /// - [`Off`](KeyRotation::Off): the advance stops and the channel stays
+    ///   on its current key, never the one pairing established. Switching
+    ///   rotation on again continues from that key.
+    /// - [`Preferred`](KeyRotation::Preferred): the key advances on every
+    ///   channel whose peer follows.
+    /// - [`Required`](KeyRotation::Required): as `Preferred`, and a pairing
+    ///   with a peer that cannot or will not follow is refused.
     ///
-    /// Default: `false`.
-    pub fn with_key_rotation(mut self, enabled: bool) -> Self {
-        self.key_rotation = enabled;
+    /// Default: [`KeyRotation::Off`].
+    pub fn with_key_rotation(mut self, mode: KeyRotation) -> Self {
+        self.key_rotation = mode;
         self
     }
 
@@ -754,8 +759,8 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
         if let Some(enabled) = auto_respond_on_failure {
             self = self.with_auto_respond_on_failure(enabled);
         }
-        if let Some(enabled) = key_rotation {
-            self = self.with_key_rotation(enabled);
+        if let Some(mode) = key_rotation {
+            self = self.with_key_rotation(mode);
         }
         if let Some(enabled) = sharing_after_pairing {
             self = self.with_sharing_after_pairing(enabled);
@@ -1311,6 +1316,7 @@ mod tests {
     use crate::protocol::ExpiredChannelsConfig;
     use crate::protocol::StateItem;
     use crate::protocol::StateKey;
+    use crate::protocol::context::local;
 
     use crate::protocol::StateStoreFuture;
     use crate::protocol::TimeoutsConfig;
@@ -2972,7 +2978,7 @@ mod tests {
         communication_info: HashMap<String, String>,
         auto_respond_on_failure: bool,
         min_protocol_version: ProtocolVersion,
-        key_rotation: bool,
+        key_rotation: KeyRotation,
         sharing_after_pairing: bool,
         discovery_after_pairing: bool,
         unpair_ack: UnpairAck,
@@ -3033,7 +3039,7 @@ mod tests {
                 ..Default::default()
             }),
             auto_respond_on_failure: Some(true),
-            key_rotation: Some(true),
+            key_rotation: Some(KeyRotation::Preferred),
             sharing_after_pairing: Some(false),
             discovery_after_pairing: Some(true),
             auto_reply_to: Some(true),
@@ -3056,6 +3062,36 @@ mod tests {
         let b = DeRecProtocolBuilder::new(0);
         assert!(b.sharing_after_pairing);
         assert!(!b.discovery_after_pairing);
+    }
+
+    #[test]
+    fn key_rotation_defaults_off() {
+        assert_eq!(DeRecProtocolBuilder::new(0).key_rotation, KeyRotation::Off);
+    }
+
+    /// The minimum a device advertises is the higher of the supported floor
+    /// and the application's floor.
+    #[test]
+    fn effective_min_is_the_higher_of_floor_and_min_supported() {
+        let build = |floor: Option<ProtocolVersion>| {
+            let mut b = in_mem_builder().with_own_transports(["https://me.example.com"]);
+            if let Some(v) = floor {
+                b = b.with_min_protocol_version(v);
+            }
+            b.build().expect("builds")
+        };
+        let floor = ProtocolVersion { major: 0, minor: 1 };
+        for built in [build(Some(floor)), build(None)] {
+            assert_eq!(
+                local!(built).min_protocol_version,
+                built.effective_min_protocol_version()
+            );
+        }
+        assert_eq!(build(Some(floor)).effective_min_protocol_version(), floor);
+        assert_eq!(
+            build(None).effective_min_protocol_version(),
+            ProtocolVersion { major: 0, minor: 0 }
+        );
     }
 
     /// An empty config is a no-op: every setting an earlier call made, and
@@ -3108,7 +3144,7 @@ mod tests {
             })
             .with_auto_respond_on_failure(true)
             .with_min_protocol_version(ProtocolVersion { major: 0, minor: 1 })
-            .with_key_rotation(true)
+            .with_key_rotation(KeyRotation::Preferred)
             .with_sharing_after_pairing(false)
             .with_discovery_after_pairing(true)
             .with_auto_reply_to(true)

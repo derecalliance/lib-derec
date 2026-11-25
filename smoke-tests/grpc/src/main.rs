@@ -28,8 +28,8 @@ use derec_library::protocol::types::{
 use derec_library::protocol::{
     ChannelStoreFuture, DeRecChannelStore, DeRecEvent, DeRecFlow, DeRecProtocol,
     DeRecProtocolBuilder, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecUserSecretStore,
-    IgnoreReason, MissingPolicy, SecretKind, SecretStoreError, SecretStoreFuture, SecretValue,
-    Share, ShareStoreFuture, StateItem, StateKey, StateKind, StateStoreFuture,
+    IgnoreReason, KeyRotation, MissingPolicy, SecretKind, SecretStoreError, SecretStoreFuture,
+    SecretValue, Share, ShareStoreFuture, StateItem, StateKey, StateKind, StateStoreFuture,
 };
 use derec_library::transport::TransportProtocol;
 use derec_library::types::ChannelId;
@@ -697,7 +697,11 @@ fn build_protocol(
     builder
         .with_threshold(threshold)
         .with_unsafe_connection(true)
-        .with_key_rotation(key_rotation)
+        .with_key_rotation(if key_rotation {
+            KeyRotation::Preferred
+        } else {
+            KeyRotation::Off
+        })
         .build()
         .unwrap_or_else(|e| panic!("[{label}] builder.build() failed: {e}"))
 }

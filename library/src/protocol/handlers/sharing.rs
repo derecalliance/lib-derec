@@ -3,7 +3,7 @@
 
 use super::super::{
     ChannelRequest, DeRecChannelStore, DeRecEvent, DeRecShareStore, DeRecTransport, IgnoreReason,
-    MissingPolicy, PendingAction, Share, ShareRejectReason, ShareStoreError,
+    KeyRotation, MissingPolicy, PendingAction, Share, ShareRejectReason, ShareStoreError,
 };
 use super::pairing::own_communication_info;
 use super::replicas::sharing as replica;
@@ -258,7 +258,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     // previous epoch stays decryptable, because the pin of the previous
     // version keeps that key.
     let mut moved_rings: Vec<(ChannelId, KeyRing)> = Vec::new();
-    if local.key_rotation && splits {
+    if local.key_rotation != KeyRotation::Off && splits {
         for (channel, ring) in helpers.iter_mut() {
             if let Some(advanced) = ring.advanced() {
                 *ring = advanced.pinned(version, &advanced.current());
@@ -275,7 +275,10 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
             let ring = if replicas.is_empty() {
                 ring
             } else {
-                let moved = match ring.advanced().filter(|_| local.key_rotation) {
+                let moved = match ring
+                    .advanced()
+                    .filter(|_| local.key_rotation != KeyRotation::Off)
+                {
                     Some(advanced) => advanced,
                     None => ring.clone(),
                 };
@@ -5042,6 +5045,7 @@ pub(in crate::protocol) async fn hydrate_catch_up<S: StoreSet>(
 #[cfg(test)]
 mod weighted_round_tests {
     use crate::primitives::sharing::SharingError;
+    use crate::protocol::KeyRotation;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::context::Round;
     use crate::protocol::tests::{
@@ -5197,7 +5201,7 @@ mod weighted_round_tests {
             }
             let lf = LocalFixture::new(SECRET_ID);
             let local = crate::protocol::context::Local {
-                key_rotation: true,
+                key_rotation: KeyRotation::Preferred,
                 ..lf.local()
             };
             let singles = *rig.secrets.save_calls.lock().unwrap();

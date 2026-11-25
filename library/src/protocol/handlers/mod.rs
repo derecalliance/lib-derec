@@ -1210,16 +1210,37 @@ mod protocol_version_tests {
             .collect()
     }
 
-    /// A request from an older major is answered with
-    /// `INCOMPATIBLE_PROTOCOL_VERSION` and is not acted on.
+    /// A request from a 0.x peer is processed.
     #[test]
-    fn a_request_from_an_older_major_is_refused_with_its_status() {
+    fn a_request_from_a_0x_peer_is_processed() {
         run_async(async {
-            let (mut protocol, channels, transport) = rig().await;
-            let older = CURRENT.major - 1;
+            let (mut protocol, channels, _transport) = rig().await;
 
             let events = protocol
-                .process(&envelope(update_request(), older, 0))
+                .process(&envelope(update_request(), 0, 0))
+                .await
+                .expect("processed");
+
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, DeRecEvent::ChannelInfoUpdated { channel_id } if *channel_id == CHANNEL)),
+                "got {events:?}"
+            );
+            assert_eq!(stored_uris(&channels), vec![MOVED_URI.to_owned()]);
+        });
+    }
+
+    /// A request from a newer major is answered with
+    /// `INCOMPATIBLE_PROTOCOL_VERSION` and is not acted on.
+    #[test]
+    fn a_request_from_a_newer_major_is_refused_with_its_status() {
+        run_async(async {
+            let (mut protocol, channels, transport) = rig().await;
+            let newer = CURRENT.major + 1;
+
+            let events = protocol
+                .process(&envelope(update_request(), newer, 0))
                 .await
                 .expect("a refused request is reported, not raised");
 
@@ -1261,10 +1282,10 @@ mod protocol_version_tests {
         });
     }
 
-    /// A response from an older major is not answered: it fails `process`
+    /// A response from a newer major is not answered: it fails `process`
     /// with `IncompatibleProtocolVersion`.
     #[test]
-    fn a_response_from_an_older_major_is_an_error() {
+    fn a_response_from_a_newer_major_is_an_error() {
         run_async(async {
             let (mut protocol, _channels, transport) = rig().await;
             let response =
@@ -1277,7 +1298,7 @@ mod protocol_version_tests {
                 });
 
             let error = protocol
-                .process(&envelope(response, CURRENT.major - 1, 0))
+                .process(&envelope(response, CURRENT.major + 1, 0))
                 .await
                 .expect_err("an incompatible response is refused");
 
@@ -1285,9 +1306,9 @@ mod protocol_version_tests {
                 matches!(
                     error.source,
                     Error::IncompatibleProtocolVersion {
-                        peer_major: 0,
+                        peer_major,
                         peer_minor: 0
-                    }
+                    } if peer_major == CURRENT.major + 1
                 ),
                 "got {:?}",
                 error.source

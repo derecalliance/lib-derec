@@ -156,7 +156,9 @@ pub enum Error {
     ReplicaIdConflict { replica_id: u64 },
 
     /// The peer's protocol major version is outside the range this device
-    /// accepts; see
+    /// accepts: newer than [`CURRENT`](crate::protocol_version::CURRENT), since
+    /// 0.x peers are accepted and only the application floor
+    /// (`with_min_protocol_version`) cuts them off; see
     /// [`ProtocolVersion::accepts`](crate::protocol_version::ProtocolVersion::accepts).
     ///
     /// Raised for a message that authenticated. A request from such a peer

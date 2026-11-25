@@ -18,7 +18,7 @@ use derec_library::protocol::types::{
 };
 use derec_library::protocol::{
     AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecFlow, DeRecProtocol,
-    DeRecProtocolBuilder, DeRecSecretStore as _, SecretKind,
+    DeRecProtocolBuilder, DeRecSecretStore as _, KeyRotation, SecretKind,
 };
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{SenderKind, TransportProtocol};
@@ -146,7 +146,7 @@ pub struct Party {
     pub uri: &'static str,
     pub replica_id: Option<u64>,
     /// Whether this party advances a channel's key on each new version.
-    pub rotation: bool,
+    pub rotation: KeyRotation,
     /// The actions this party accepts without the application; `None`
     /// accepts StoreShare and VerifyShare.
     pub auto_accept: Option<AutoAcceptPolicy>,
@@ -165,7 +165,7 @@ impl Party {
     pub fn rotating(uri: &'static str) -> Self {
         Self {
             uri,
-            rotation: true,
+            rotation: KeyRotation::Preferred,
             ..Default::default()
         }
     }
