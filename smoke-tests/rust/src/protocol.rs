@@ -7,7 +7,7 @@ use std::future;
 use std::mem;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use derec_cryptography::channel::{decrypt_message, encrypt_message};
 use derec_library::Error;
@@ -10280,7 +10280,14 @@ async fn run_fingerprint_mismatch_flow() {
     println!("=== Protocol fingerprint mismatch flow test ===");
 
     let mut node = Peer::new("owner", "https://owner.example.com");
-    seed_channel(&mut node, seeded_member(5151, 0xcafe)).await;
+    let ChannelRecord::Replica(mut member) = seeded_member(5151, 0xcafe) else {
+        unreachable!("seeded_member builds a replica row")
+    };
+    member.created_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    seed_channel(&mut node, ChannelRecord::Replica(member)).await;
 
     let err = node
         .protocol

@@ -153,6 +153,30 @@ const (
 	// response from such a peer is not answered. Minor versions are never a
 	// reason to refuse: within one major they only add.
 	StatusEnum_INCOMPATIBLE_PROTOCOL_VERSION StatusEnum = 15
+	// The recipient requires peers to follow key rotation, and the sender
+	// does not: it advertises no key rotation, has it disabled, or speaks a
+	// version that does not define it.
+	//
+	// Sent in place of a `PairResponseMessage` to a pairing request, before
+	// any channel is created.
+	//
+	// A requester that requires key rotation cannot know the responder's
+	// stance until the `PairResponseMessage`. It then abandons the pairing,
+	// and what the responder keeps depends on the requester's role.
+	//
+	// An owner closes the new channel with an ordinary
+	// `UnpairRequestMessage`, which the responder may hold for approval.
+	//
+	// A helper sends nothing, since the protocol has no helper-initiated
+	// close. An owner responder keeps a `Paired` channel: expiry does not
+	// remove `Paired` channels, and the owner application sees failures on
+	// it.
+	//
+	// A replica sends nothing, since its responder holds the pairing
+	// `Pending` and ignores messages on it. The responder keeps a `Pending`
+	// member that pending expiry clears; the application should decline its
+	// fingerprint rather than confirm it.
+	StatusEnum_INCOMPATIBLE_KEY_ROTATION StatusEnum = 16
 	// The Helper is requesting that the Owner terminate the relationship.
 	//
 	// The Owner SHOULD respond by sending an UnpairRequestMessage and
@@ -179,6 +203,7 @@ var (
 		13: "VERSION_CONFLICT",
 		14: "REPLICA_ID_CONFLICT",
 		15: "INCOMPATIBLE_PROTOCOL_VERSION",
+		16: "INCOMPATIBLE_KEY_ROTATION",
 		99: "REQUEST_TO_CLOSE",
 	}
 	StatusEnum_value = map[string]int32{
@@ -198,6 +223,7 @@ var (
 		"VERSION_CONFLICT":               13,
 		"REPLICA_ID_CONFLICT":            14,
 		"INCOMPATIBLE_PROTOCOL_VERSION":  15,
+		"INCOMPATIBLE_KEY_ROTATION":      16,
 		"REQUEST_TO_CLOSE":               99,
 	}
 )
@@ -328,7 +354,7 @@ const file_result_proto_rawDesc = "" +
 	"\fresult.proto\x12 org.derecalliance.derec.protobuf\"g\n" +
 	"\vDeRecResult\x12D\n" +
 	"\x06status\x18\x01 \x01(\x0e2,.org.derecalliance.derec.protobuf.StatusEnumR\x06status\x12\x12\n" +
-	"\x04memo\x18\x02 \x01(\tR\x04memo*\x86\x03\n" +
+	"\x04memo\x18\x02 \x01(\tR\x04memo*\xa5\x03\n" +
 	"\n" +
 	"StatusEnum\x12\x06\n" +
 	"\x02OK\x10\x00\x12\v\n" +
@@ -347,7 +373,8 @@ const file_result_proto_rawDesc = "" +
 	"\x1eUNSUPPORTED_TRANSPORT_PROTOCOL\x10\f\x12\x14\n" +
 	"\x10VERSION_CONFLICT\x10\r\x12\x17\n" +
 	"\x13REPLICA_ID_CONFLICT\x10\x0e\x12!\n" +
-	"\x1dINCOMPATIBLE_PROTOCOL_VERSION\x10\x0f\x12\x14\n" +
+	"\x1dINCOMPATIBLE_PROTOCOL_VERSION\x10\x0f\x12\x1d\n" +
+	"\x19INCOMPATIBLE_KEY_ROTATION\x10\x10\x12\x14\n" +
 	"\x10REQUEST_TO_CLOSE\x10cb\x06proto3"
 
 var (

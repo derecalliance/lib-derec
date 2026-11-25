@@ -332,3 +332,56 @@ fn an_advertisement_in_wire_form_holds_the_same_four_entries() {
     assert_eq!(entries.len(), 4);
     assert_eq!(entries, HashMap::from(advertisement));
 }
+
+fn peer(key_rotation: PeerKeyRotation, version: ProtocolVersion) -> PeerCapabilities {
+    PeerCapabilities {
+        version,
+        key_rotation,
+        ..PeerCapabilities::default()
+    }
+}
+
+#[test]
+fn only_required_refuses_a_peer_that_cannot_follow_rotation() {
+    let cannot_follow = [
+        peer(PeerKeyRotation::Unsupported, v(1, 0)),
+        peer(PeerKeyRotation::Disabled, v(1, 0)),
+        peer(PeerKeyRotation::Enabled, v(0, 1)),
+        PeerCapabilities::default(),
+    ];
+    for capabilities in cannot_follow {
+        assert!(matches!(
+            rotation_refusal(KeyRotation::Required, &capabilities),
+            Some(PairingError::IncompatibleKeyRotation { .. })
+        ));
+        assert!(rotation_refusal(KeyRotation::Preferred, &capabilities).is_none());
+        assert!(rotation_refusal(KeyRotation::Off, &capabilities).is_none());
+    }
+}
+
+#[test]
+fn required_accepts_a_peer_that_follows_rotation() {
+    let capabilities = peer(PeerKeyRotation::Enabled, v(1, 0));
+    assert!(rotation_refusal(KeyRotation::Required, &capabilities).is_none());
+}
+
+#[test]
+fn a_peer_minimum_above_ours_is_a_version_refusal() {
+    let above = PeerCapabilities {
+        min_version: v(2, 0),
+        ..PeerCapabilities::default()
+    };
+    assert!(matches!(
+        version_refusal(&above),
+        Some(Error::IncompatibleProtocolVersion {
+            peer_major: 2,
+            peer_minor: 0
+        })
+    ));
+    let equal = PeerCapabilities {
+        min_version: CURRENT,
+        ..PeerCapabilities::default()
+    };
+    assert!(version_refusal(&equal).is_none());
+    assert!(version_refusal(&PeerCapabilities::default()).is_none());
+}

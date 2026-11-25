@@ -64,7 +64,9 @@ use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::sender_kind::SenderKindExt as _;
 use crate::primitives::pairing::request::check_parameter_range;
 use crate::protocol::context::{Local, PairingConfig};
-use crate::protocol::peer_capabilities::{Advertisement, PeerCapabilities};
+use crate::protocol::peer_capabilities::{
+    Advertisement, PeerCapabilities, rotation_refusal, version_refusal,
+};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter, ReplicaRole};
 use crate::protocol::{PendingActionKind, obligation};
@@ -153,30 +155,55 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
                 )
                 .await;
             }
+            let peer_kind = request_sender_kind(request)?;
+            let (peer_info, peer_replica_id) =
+                extract_communication_info(&request.communication_info, peer_kind)?;
+            let peer_capabilities = PeerCapabilities::from(&peer_info);
+            if let Some(error) = version_refusal(&peer_capabilities) {
+                return refuse(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    StatusEnum::IncompatibleProtocolVersion,
+                    obligation::INCOMPATIBLE_VERSION_MEMO,
+                    &error,
+                    inbound_trace_id,
+                )
+                .await;
+            }
+            if let Some(error) = rotation_refusal(local.key_rotation, &peer_capabilities) {
+                return refuse(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    StatusEnum::IncompatibleKeyRotation,
+                    obligation::INCOMPATIBLE_KEY_ROTATION_MEMO,
+                    &Error::from(error),
+                    inbound_trace_id,
+                )
+                .await;
+            }
             // A colliding id is refused before the application is asked to
             // confirm anything: the pairing cannot complete, so surfacing an
             // ActionRequired for it would only waste a user's decision.
-            let peer_kind = request_sender_kind(request)?;
-            if peer_kind.is_replica() {
-                let (_, peer_replica_id) =
-                    extract_communication_info(&request.communication_info, peer_kind)?;
-                if let Some(peer_replica_id) = peer_replica_id
-                    && replica_id_is_taken(stores, local, peer_replica_id).await?
-                {
-                    return refuse(
-                        stores,
-                        local,
-                        channel_id,
-                        request,
-                        StatusEnum::ReplicaIdConflict,
-                        "replica id already in use by a member of this group",
-                        &Error::ReplicaIdConflict {
-                            replica_id: peer_replica_id,
-                        },
-                        inbound_trace_id,
-                    )
-                    .await;
-                }
+            if let Some(peer_replica_id) = peer_replica_id
+                && replica_id_is_taken(stores, local, peer_replica_id).await?
+            {
+                return refuse(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    StatusEnum::ReplicaIdConflict,
+                    "replica id already in use by a member of this group",
+                    &Error::ReplicaIdConflict {
+                        replica_id: peer_replica_id,
+                    },
+                    inbound_trace_id,
+                )
+                .await;
             }
             pair::on_request(local, channel_id, request, inbound_trace_id)
         }
@@ -184,7 +211,16 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             if let Some(error) = incompatible {
                 return Err(error);
             }
-            pair::on_response(stores, local, pairing, channel_id, response, pairing_secret).await
+            pair::on_response(
+                stores,
+                local,
+                pairing,
+                channel_id,
+                response,
+                pairing_secret,
+                inbound_trace_id,
+            )
+            .await
         }
         MessageBody::PrePairRequest(request) => {
             if let Some(events) = ignored_if_expired(

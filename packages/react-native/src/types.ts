@@ -694,6 +694,7 @@ export enum StatusEnum {
   VersionConflict = 13,
   ReplicaIdConflict = 14,
   IncompatibleProtocolVersion = 15,
+  IncompatibleKeyRotation = 16,
   RequestToClose = 99,
 }
 

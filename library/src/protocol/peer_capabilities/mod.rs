@@ -8,6 +8,7 @@
 //! Malformed values read as the default too, never as an error.
 
 use crate::Error;
+use crate::primitives::pairing::PairingError;
 use crate::protocol::KeyRotation;
 use crate::protocol::context::Local;
 use crate::protocol::utils::reserved_keys::{
@@ -127,17 +128,37 @@ impl From<&HashMap<String, String>> for PeerCapabilities {
 }
 
 impl PeerCapabilities {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_1_0_or_later(&self) -> bool {
         self.version.major >= 1
     }
 
     /// Whether the peer rotates keys with this device: it says so, and
     /// speaks a version that defines rotation.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn follows_rotation(&self) -> bool {
         self.key_rotation == PeerKeyRotation::Enabled && self.is_1_0_or_later()
     }
+}
+
+/// Why a device set to `own` cannot pair with `peer`: it requires key
+/// rotation and the peer cannot follow it. `None` for every other setting.
+pub(crate) fn rotation_refusal(own: KeyRotation, peer: &PeerCapabilities) -> Option<PairingError> {
+    (own == KeyRotation::Required && !peer.follows_rotation()).then(|| {
+        let stance = if peer.key_rotation == PeerKeyRotation::Enabled {
+            format!("{} at version {}", peer.key_rotation, peer.version)
+        } else {
+            peer.key_rotation.to_string()
+        };
+        PairingError::IncompatibleKeyRotation { peer: stance }
+    })
+}
+
+/// Why this device cannot pair with `peer`: the peer's minimum protocol
+/// version is above the one this device speaks.
+pub(crate) fn version_refusal(peer: &PeerCapabilities) -> Option<Error> {
+    (peer.min_version > CURRENT).then_some(Error::IncompatibleProtocolVersion {
+        peer_major: peer.min_version.major,
+        peer_minor: peer.min_version.minor,
+    })
 }
 
 /// The four reserved entries, as stored on a channel record.

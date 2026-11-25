@@ -36,6 +36,7 @@ use crate::error_codes;
 use crate::extensions::channel_store;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
+use crate::primitives::pairing::PairingError;
 use crate::protocol::context::Local;
 use crate::protocol::events::{
     Action, DeRecEvent, FailedRequest, PendingAction, PendingActionKind, ReplyTarget,
@@ -658,6 +659,11 @@ fn failure_body(
 /// not accept is answered with.
 pub(crate) const INCOMPATIBLE_VERSION_MEMO: &str = "the sender's protocol version is not supported";
 
+/// The memo a pairing request from a peer that cannot follow key rotation is
+/// answered with when this device requires it.
+pub(crate) const INCOMPATIBLE_KEY_ROTATION_MEMO: &str =
+    "this device requires key rotation and the sender cannot follow it";
+
 /// The status and memo a failure is answered with.
 ///
 /// A failure with a protocol meaning keeps its own status and memo. Anything
@@ -680,6 +686,10 @@ pub(crate) fn failure_status(error: &Error) -> (StatusEnum, &'static str) {
         Error::IncompatibleProtocolVersion { .. } => (
             StatusEnum::IncompatibleProtocolVersion,
             INCOMPATIBLE_VERSION_MEMO,
+        ),
+        Error::Pairing(PairingError::IncompatibleKeyRotation { .. }) => (
+            StatusEnum::IncompatibleKeyRotation,
+            INCOMPATIBLE_KEY_ROTATION_MEMO,
         ),
         _ => (StatusEnum::Fail, GENERIC_FAILURE_MEMO),
     }

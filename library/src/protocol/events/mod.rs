@@ -2185,11 +2185,13 @@ pub enum DeRecEvent {
     ///
     /// The rules are a parameter range that does not overlap this device's
     /// (`INCOMPATIBLE_PARAMETER_RANGE`), a replica id already held by a
-    /// member of the group (`REPLICA_ID_CONFLICT`), and a protocol major
-    /// version this device does not accept (`INCOMPATIBLE_PROTOCOL_VERSION`),
-    /// which also refuses a `PrePairRequest`, answered with a
-    /// `PrePairResponse`. The refusal is the
-    /// result of [`super::DeRecProtocol::process`], not an error; a refusal
+    /// member of the group (`REPLICA_ID_CONFLICT`), a peer minimum protocol
+    /// version above this device's or a protocol major version this device
+    /// does not accept (`INCOMPATIBLE_PROTOCOL_VERSION`), and a peer that
+    /// cannot follow the key rotation this device requires
+    /// (`INCOMPATIBLE_KEY_ROTATION`). The protocol-version refusal also
+    /// refuses a `PrePairRequest`, answered with a `PrePairResponse`. The
+    /// refusal is the result of [`super::DeRecProtocol::process`], not an error; a refusal
     /// that could not be sent fails `process` instead.
     ///
     /// `memo` is what the requester reads, written from its side. The local
@@ -2202,8 +2204,8 @@ pub enum DeRecEvent {
         /// Human-readable reason sent to the requester.
         memo: String,
         /// The refusal's error code name, as the SDKs surface it:
-        /// `incompatible_parameter_range`, `replica_id_conflict` or
-        /// `incompatible_protocol_version`.
+        /// `incompatible_parameter_range`, `replica_id_conflict`,
+        /// `incompatible_protocol_version` or `incompatible_key_rotation`.
         error_code: String,
         /// Local description of the refusal. Never sent to the peer.
         message: String,

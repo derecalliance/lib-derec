@@ -161,6 +161,9 @@ pub enum Error {
     /// (`with_min_protocol_version`) cuts them off; see
     /// [`ProtocolVersion::accepts`](crate::protocol_version::ProtocolVersion::accepts).
     ///
+    /// For a pairing refused over the peer's advertised minimum version, the
+    /// fields are that minimum, not the version the peer speaks.
+    ///
     /// Raised for a message that authenticated. A request from such a peer
     /// is answered with `INCOMPATIBLE_PROTOCOL_VERSION` and reported as
     /// [`DeRecEvent::RequestFailed`](crate::protocol::DeRecEvent::RequestFailed)

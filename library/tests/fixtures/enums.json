@@ -638,6 +638,10 @@
           "wire": 15
         },
         {
+          "name": "IncompatibleKeyRotation",
+          "wire": 16
+        },
+        {
           "name": "RequestToClose",
           "wire": 99
         }
@@ -703,6 +707,7 @@
         { "name": "IncompatibleParameterRange", "wire": 47, "text": "incompatible_parameter_range" },
         { "name": "FingerprintCommitmentMismatch", "wire": 48, "text": "fingerprint_commitment_mismatch" },
         { "name": "PairingExpired", "wire": 49, "text": "pairing_expired" },
+        { "name": "IncompatibleKeyRotation", "wire": 50, "text": "incompatible_key_rotation" },
         { "name": "EmptyChannels", "wire": 60, "text": "empty_channels" },
         { "name": "DuplicateChannelId", "wire": 61, "text": "duplicate_channel_id" },
         { "name": "InvalidThreshold", "wire": 62, "text": "invalid_threshold" },

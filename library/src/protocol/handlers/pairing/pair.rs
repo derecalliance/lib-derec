@@ -15,12 +15,15 @@ use crate::extensions::advertised_endpoints::AdvertisedEndpoints as _;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::sender_kind::SenderKindExt as _;
+use crate::primitives::unpairing::request::produce as produce_unpair_request;
 use crate::protocol::context::{Local, PairingConfig};
+use crate::protocol::peer_capabilities::{PeerCapabilities, rotation_refusal, version_refusal};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
 use crate::protocol::{
-    DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecTransport, PairingKeyMaterial,
-    PendingAction, PendingActionKind, SecretKind, SecretValue, now_secs, obligation,
+    ChannelKey, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecTransport,
+    PairingKeyMaterial, PendingAction, PendingActionKind, SecretKind, SecretValue, now_secs,
+    obligation,
 };
 use crate::types::ReplicaId;
 use crate::{
@@ -36,6 +39,16 @@ use derec_proto::{
 };
 use prost::Message;
 use std::collections::HashMap;
+
+/// The memo of the unpair that closes a pairing refused because the sender's
+/// protocol minimum is above what the recipient speaks.
+const REFUSED_VERSION_MEMO: &str =
+    "the sender requires a newer protocol version than this device's";
+
+/// The memo of the unpair that closes a pairing refused because the sender
+/// requires key rotation and the recipient cannot follow it.
+const REFUSED_ROTATION_MEMO: &str =
+    "the sender requires key rotation, which this device cannot follow";
 
 #[cfg_attr(
     feature = "logging",
@@ -324,6 +337,7 @@ pub(super) async fn on_response<S: StoreSet>(
     channel_id: ChannelId,
     response: &PairResponseMessage,
     pairing_secret: &PairingSecretKeyMaterial,
+    trace_id: u64,
 ) -> Result<Vec<DeRecEvent>> {
     let replica_id = local.replica_id;
     let secret_id = local.secret_id;
@@ -365,6 +379,33 @@ pub(super) async fn on_response<S: StoreSet>(
     let _ = super::require_replica_id_for_kind(kind, replica_id)?;
     let (peer_communication_info, peer_replica_id) =
         super::extract_communication_info(&response.communication_info, peer_kind)?;
+
+    // The peer's advertisement arrives with this response, so its protocol
+    // minimum and key rotation can only be judged here, in the order the
+    // request leg judges them.
+    let peer_capabilities = PeerCapabilities::from(&peer_communication_info);
+    let refusal = version_refusal(&peer_capabilities)
+        .or_else(|| rotation_refusal(local.key_rotation, &peer_capabilities).map(Error::from));
+    if let Some(error) = refusal {
+        abandon_pairing(stores, local, channel_id).await?;
+        let closed = close_refused_pairing(
+            stores,
+            kind,
+            new_channel_id,
+            ChannelKey::new(0, result.shared_key),
+            &helper_placeholder.transports,
+            &error,
+            trace_id,
+        )
+        .await;
+        // The close is best effort: the refusal is what the application
+        // needs, and the local side is already gone.
+        if let Err(_close_error) = closed {
+            #[cfg(feature = "logging")]
+            tracing::warn!(error = %_close_error, "the refused pairing could not be closed");
+        }
+        return Err(error);
+    }
 
     // The responder announced its id only now, so this is the first chance to
     // see a collision. Unlike the responder, the initiator has no way to tell
@@ -494,6 +535,35 @@ pub(super) async fn start<S: StoreSet>(
     stores.transport.send(&endpoints, envelope).await?;
 
     Ok(channel_id.0)
+}
+
+/// Tell the responder of a pairing this device refused that the new channel
+/// is closed.
+///
+/// Only an owner sends one: an ordinary unpair of the new channel. A helper
+/// has no helper-initiated close in the protocol, and a replica's
+/// responder holds the pairing `Pending`, where it ignores messages, so both
+/// send nothing. The responder keeps its record until its own failure
+/// handling or expiry.
+async fn close_refused_pairing<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    own_kind: SenderKind,
+    channel_id: ChannelId,
+    key: ChannelKey,
+    peer_transports: &[TransportProtocol],
+    refusal: &Error,
+    trace_id: u64,
+) -> Result<()> {
+    let memo = match refusal {
+        Error::IncompatibleProtocolVersion { .. } => REFUSED_VERSION_MEMO,
+        _ => REFUSED_ROTATION_MEMO,
+    };
+    if own_kind != SenderKind::Owner {
+        return Ok(());
+    }
+    let unpair = produce_unpair_request(channel_id, memo, &key, &[], None, channel_id)?;
+    let envelope = apply_trace_id(&unpair.envelope, trace_id)?;
+    stores.transport.send(peer_transports, envelope).await
 }
 
 /// Drop everything this pairing created, leaving no trace of a handshake that

@@ -17,10 +17,16 @@ use super::traits::{
 };
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
-use crate::primitives::pairing;
+#[cfg(target_arch = "wasm32")]
+use crate::interop::wasm::now_secs;
+use crate::primitives::pairing::{self, PairingError};
 use crate::protocol::handlers::pairing::claim_own_member;
-use crate::protocol::types::{ChannelQuery, ChannelRecord, ChannelStatus, ReplicaFilter, Target};
+use crate::protocol::types::{
+    ChannelQuery, ChannelRecord, ChannelStatus, ExpiredChannelCleanup, ReplicaFilter, Target,
+};
 use crate::transport::TransportPolicy;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::utils::now_secs;
 use crate::{Error, Result, types::ChannelId};
 
 impl<
@@ -71,6 +77,14 @@ impl<
     /// revoked — its records, its channel key and its pairing material are
     /// deleted, and pairing again is the only way forward. A channel already
     /// `Paired` is left as it is; removing it is an unpair.
+    ///
+    /// A `Pending` pairing older than the expired-channel window
+    /// ([`Timeouts::expired_channels`](crate::protocol::types::Timeouts::expired_channels))
+    /// is not confirmed, even when no sweep has run yet: it fails with
+    /// [`PairingError::Expired`] and is cleared as the sweep would clear it.
+    /// With cleanup disabled the application owns the deadline. An expired
+    /// pairing reports `Expired` before any fingerprint comparison, so a
+    /// mismatched value on one is not reported as a mismatch.
     ///
     /// This is the confirmation step for both gated cases: every replica
     /// pairing, and every [`derec_proto::ContactMode::NoKeys`] pairing —
@@ -135,6 +149,7 @@ impl<
         fingerprint: &str,
     ) -> Result<()> {
         let local = self.get_fingerprint(channel_id).await?;
+        self.refuse_expired_pending_pairing(channel_id).await?;
         if local != fingerprint {
             self.revoke_pending_pairing(channel_id).await?;
             return Err(Error::FingerprintMismatch { channel_id });
@@ -213,6 +228,52 @@ impl<
         }
 
         Ok(())
+    }
+
+    /// Fail when a `Pending` pairing on `channel_id` has outlived the
+    /// expired-channel window, and clear it the way the sweep would.
+    ///
+    /// The window is [`Timeouts::expired_channels`](crate::protocol::types::Timeouts::expired_channels);
+    /// with cleanup disabled the application owns the deadline and nothing
+    /// is refused here. The sweep normally runs on `process` and `tick`, so
+    /// without this a confirmation between the deadline and the next sweep
+    /// would bring an expired pairing to `Paired`.
+    async fn refuse_expired_pending_pairing(&mut self, channel_id: ChannelId) -> Result<()> {
+        let ExpiredChannelCleanup::Enabled { timeout_in_secs } = self.timeouts.expired_channels
+        else {
+            return Ok(());
+        };
+        let now = now_secs();
+        let outlived = |created_at: u64| now.saturating_sub(created_at) > timeout_in_secs;
+
+        let helper_expired = self
+            .channel_store
+            .load_helper(self.secret_id, channel_id)
+            .await?
+            .is_some_and(|h| h.status == ChannelStatus::Pending && outlived(h.created_at));
+        let member_expired = self
+            .channel_store
+            .replicas_on_channel(
+                self.secret_id,
+                channel_id,
+                ReplicaFilter {
+                    status: vec![ChannelStatus::Pending],
+                    exclude: self.exclude_self(),
+                    ..Default::default()
+                },
+            )
+            .await?
+            .iter()
+            .any(|m| outlived(m.created_at));
+        if !(helper_expired || member_expired) {
+            return Ok(());
+        }
+
+        self.remove_expired_channels(timeout_in_secs).await?;
+        Err(PairingError::Expired(
+            "the pending pairing outlived its window before its fingerprint was confirmed",
+        )
+        .into())
     }
 
     /// Delete the unconfirmed pairing on `channel_id`: its `Pending` helper

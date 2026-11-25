@@ -676,6 +676,7 @@ export declare const StatusEnum: {
   readonly VersionConflict: 13;
   readonly ReplicaIdConflict: 14;
   readonly IncompatibleProtocolVersion: 15;
+  readonly IncompatibleKeyRotation: 16;
   readonly RequestToClose: 99;
 };
 export type StatusEnum = (typeof StatusEnum)[keyof typeof StatusEnum];
@@ -696,6 +697,7 @@ export declare namespace StatusEnum {
   type VersionConflict = typeof StatusEnum.VersionConflict;
   type ReplicaIdConflict = typeof StatusEnum.ReplicaIdConflict;
   type IncompatibleProtocolVersion = typeof StatusEnum.IncompatibleProtocolVersion;
+  type IncompatibleKeyRotation = typeof StatusEnum.IncompatibleKeyRotation;
   type RequestToClose = typeof StatusEnum.RequestToClose;
 }
 
@@ -2925,6 +2927,7 @@ export type DeRecErrorCode =
   | "incompatible_parameter_range"
   | "fingerprint_commitment_mismatch"
   | "pairing_expired"
+  | "incompatible_key_rotation"
   | "empty_channels"
   | "duplicate_channel_id"
   | "invalid_threshold"

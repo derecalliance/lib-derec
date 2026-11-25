@@ -79,6 +79,7 @@ export const DEREC_ERROR_CODES = [
   "incompatible_parameter_range",
   "fingerprint_commitment_mismatch",
   "pairing_expired",
+  "incompatible_key_rotation",
   "empty_channels",
   "duplicate_channel_id",
   "invalid_threshold",

@@ -196,6 +196,31 @@ enum StatusEnum {
   // reason to refuse: within one major they only add.
   INCOMPATIBLE_PROTOCOL_VERSION = 15;
 
+  // The recipient requires peers to follow key rotation, and the sender
+  // does not: it advertises no key rotation, has it disabled, or speaks a
+  // version that does not define it.
+  //
+  // Sent in place of a `PairResponseMessage` to a pairing request, before
+  // any channel is created.
+  //
+  // A requester that requires key rotation cannot know the responder's
+  // stance until the `PairResponseMessage`. It then abandons the pairing,
+  // and what the responder keeps depends on the requester's role.
+  //
+  // An owner closes the new channel with an ordinary
+  // `UnpairRequestMessage`, which the responder may hold for approval.
+  //
+  // A helper sends nothing, since the protocol has no helper-initiated
+  // close. An owner responder keeps a `Paired` channel: expiry does not
+  // remove `Paired` channels, and the owner application sees failures on
+  // it.
+  //
+  // A replica sends nothing, since its responder holds the pairing
+  // `Pending` and ignores messages on it. The responder keeps a `Pending`
+  // member that pending expiry clears; the application should decline its
+  // fingerprint rather than confirm it.
+  INCOMPATIBLE_KEY_ROTATION = 16;
+
   // The Helper is requesting that the Owner terminate the relationship.
   //
   // The Owner SHOULD respond by sending an UnpairRequestMessage and
