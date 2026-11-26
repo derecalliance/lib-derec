@@ -225,7 +225,7 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     let channel_id = exchange.channel_id;
     // The channel to drop: the arrival channel itself, or an older channel
     // linked to it, which `refusal` already checked before this was raised.
-    let unpaired = ChannelId(request.channel_id);
+    let unpaired = named_channel(request.channel_id, channel_id);
     let resp = unpairing_response::produce(channel_id, exchange.key, unpaired)?;
     let envelope = apply_trace_id(&resp.envelope, exchange.trace_id)?;
     let endpoint = stores
@@ -317,6 +317,16 @@ pub(in crate::protocol) fn failure_response(
     })
 }
 
+/// The channel an unpair message names. `0` is what a peer before 1.0 sends,
+/// since it has no such field: the channel the message arrived on.
+fn named_channel(named: u64, arrival: ChannelId) -> ChannelId {
+    if named == 0 {
+        arrival
+    } else {
+        ChannelId(named)
+    }
+}
+
 /// Why an inbound unpair request is refused before the application sees it,
 /// or `None` when it may go ahead.
 ///
@@ -338,16 +348,10 @@ async fn refusal<S: StoreSet>(
     request: &UnpairRequestMessage,
 ) -> Result<Option<(StatusEnum, &'static str)>> {
     let arrival = exchange.channel_id;
-    if request.channel_id == 0 {
-        return Ok(Some((
-            StatusEnum::FormatError,
-            "the unpair request names no channel",
-        )));
-    }
-    if request.channel_id == arrival.0 {
+    let target = named_channel(request.channel_id, arrival);
+    if target == arrival {
         return Ok(None);
     }
-    let target = ChannelId(request.channel_id);
     let linked = stores
         .channels
         .linked_channels(local.secret_id, arrival)
@@ -484,7 +488,7 @@ async fn on_response<S: StoreSet>(
     // names a channel this device no longer holds, so an answer naming a
     // held channel settles nothing unless it arrived on that channel:
     // another helper cannot complete or refuse it.
-    let unpaired = ChannelId(response.channel_id);
+    let unpaired = named_channel(response.channel_id, exchange.channel_id);
     if unpaired != exchange.channel_id
         && stores
             .channels

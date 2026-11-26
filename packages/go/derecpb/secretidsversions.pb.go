@@ -361,8 +361,8 @@ type GetSecretIdsVersionsResponseMessage_VersionList_VersionEntry struct {
 	//
 	// May be empty if no description was provided.
 	VersionDescription string `protobuf:"bytes,2,opt,name=versionDescription,proto3" json:"versionDescription,omitempty"`
-	// The channel this version's share is stored on. Always set; `0` is
-	// malformed.
+	// The channel this version's share is stored on. Set by every sender
+	// from 1.0; a peer before 1.0 has no such field, so `0` means unknown.
 	//
 	// A Helper answers across every channel linked to the one the request
 	// arrived on, so this may differ from the envelope's channel. It is

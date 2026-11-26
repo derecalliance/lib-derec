@@ -178,8 +178,7 @@ pub fn extract(envelope_bytes: &[u8], shared_key: &SharedKey) -> Result<ExtractR
 ///   success (`result.status == StatusEnum::Ok`).
 /// - `Err(UnpairingError::NonOkStatus { … })` — the responder rejected the
 ///   unpair; carries the peer's status code and memo.
-/// - `Err(crate::Error::Invariant(_))` — the response carried no result, or
-///   named channel `0`, which is never a channel id.
+/// - `Err(crate::Error::Invariant(_))` — the response carried no result.
 ///
 /// The initiator's [`crate::protocol`] orchestrator uses the outcome to
 /// decide whether to delete its own local state (success) or surface a
@@ -215,9 +214,6 @@ pub fn process(response: &UnpairResponseMessage) -> Result<ProcessResult, Error>
     let result = response.result.as_ref().ok_or(Error::Invariant(
         "UnpairResponseMessage is missing result field",
     ))?;
-    if response.channel_id == 0 {
-        return Err(Error::Invariant("UnpairResponseMessage names channel 0"));
-    }
 
     result.validate(|status, memo| UnpairingError::NonOkStatus { status, memo })?;
 

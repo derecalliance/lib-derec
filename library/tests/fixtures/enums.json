@@ -697,6 +697,7 @@
         { "name": "ReplicaIdConflict", "wire": 16, "text": "replica_id_conflict" },
         { "name": "FingerprintMismatch", "wire": 17, "text": "fingerprint_mismatch" },
         { "name": "IncompatibleProtocolVersion", "wire": 18, "text": "incompatible_protocol_version" },
+        { "name": "UnsupportedByPeer", "wire": 19, "text": "unsupported_by_peer" },
         { "name": "Encryption", "wire": 20, "text": "encryption" },
         { "name": "Keygen", "wire": 21, "text": "keygen" },
         { "name": "FinishPairingInitiator", "wire": 22, "text": "finish_pairing_initiator" },

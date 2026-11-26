@@ -175,10 +175,10 @@ fn test_process_unpair_response_accepts_ok() {
     assert!(outcome.acknowledged);
 }
 
-/// `0` is never a channel id, so a response naming it (or omitting the field,
-/// which decodes the same) cannot be matched to any request.
+/// A peer before 1.0 has no channel field, so `0` means the channel the
+/// response arrived on and the response is accepted.
 #[test]
-fn test_process_unpair_response_rejects_channel_zero() {
+fn a_response_naming_no_channel_is_accepted() {
     let response = UnpairResponseMessage {
         result: Some(DeRecResult {
             status: StatusEnum::Ok as i32,
@@ -188,8 +188,8 @@ fn test_process_unpair_response_rejects_channel_zero() {
         channel_id: 0,
     };
 
-    let result = process_unpair_response_message(&response);
-    assert!(matches!(result, Err(Error::Invariant(_))));
+    let outcome = process_unpair_response_message(&response).expect("process failed");
+    assert!(outcome.acknowledged);
 }
 
 /// The response echoes the channel the request named, which for a linked

@@ -454,10 +454,10 @@ fn test_owning_channel_survives_roundtrip() {
     assert_eq!(parsed[0].versions[0].channel_id, ChannelId(10));
 }
 
-/// `0` is never a channel id, so an entry carrying it (or omitting the field,
-/// which decodes the same) is malformed.
+/// A peer before 1.0 has no per-version channel field, so `0` reads as
+/// "unknown" and is surfaced as it arrived.
 #[test]
-fn test_process_discovery_response_rejects_channel_zero() {
+fn a_discovery_entry_without_channel_is_accepted() {
     let envelope = build_response_envelope(
         ChannelId(1),
         &make_shared_key(1),
@@ -474,9 +474,10 @@ fn test_process_discovery_response_rejects_channel_zero() {
     let ExtractResponseResult { response } =
         extract_discovery_response(&envelope, &make_shared_key(1)).expect("extract should succeed");
 
-    let result = process_discovery_response(&response);
+    let ProcessResult { secret_list } =
+        process_discovery_response(&response).expect("process should succeed");
 
-    assert!(matches!(result, Err(Error::Invariant(_))));
+    assert_eq!(secret_list[0].versions[0].channel_id, ChannelId(0));
 }
 
 #[test]

@@ -340,8 +340,6 @@ pub fn extract(envelope_bytes: &[u8], shared_key: &SharedKey) -> Result<ExtractR
 /// Returns [`crate::Error`] (specifically `Error::Discovery(...)`) in the following cases:
 ///
 /// - the response does not contain a `result` field (returned as `crate::Error::Invariant`)
-/// - a version entry names channel `0`, which is never a channel id (returned as
-///   `crate::Error::Invariant`)
 /// - [`DiscoveryError::NonOkStatus`] if `result.status != Ok`, carrying the Helper's
 ///   status code and memo string
 ///
@@ -385,17 +383,6 @@ pub fn process(response: &GetSecretIdsVersionsResponseMessage) -> Result<Process
     ))?;
 
     result.validate(|status, memo| DiscoveryError::NonOkStatus { status, memo })?;
-
-    if response
-        .secret_list
-        .iter()
-        .flat_map(|list| &list.versions)
-        .any(|entry| entry.channel_id == 0)
-    {
-        return Err(Error::Invariant(
-            "GetSecretIdsVersionsResponseMessage names channel 0 for a version",
-        ));
-    }
 
     let secret_list: Vec<SecretVersionEntry> = response
         .secret_list

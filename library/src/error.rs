@@ -175,6 +175,21 @@ pub enum Error {
     )]
     IncompatibleProtocolVersion { peer_major: u32, peer_minor: u32 },
 
+    /// The peer speaks a protocol version older than 1.0 and cannot carry the
+    /// named `feature`, so the operation is refused locally, before anything
+    /// is sent or stored. A linked unpair is one: the field naming the
+    /// channel to drop does not exist before 1.0, so such a peer would
+    /// unpair the channel the request travels on instead.
+    ///
+    /// A peer whose version this device has not yet learned reads as below
+    /// 1.0 until it sends a message. Every SDK reports `channel_id` as the
+    /// error's `channel_id`.
+    #[error("the peer on channel {channel_id:?} does not support {feature}")]
+    UnsupportedByPeer {
+        channel_id: ChannelId,
+        feature: &'static str,
+    },
+
     /// The fingerprint compared out of band does not match the one derived
     /// from the channel key.
     ///
@@ -223,14 +238,15 @@ pub enum Error {
 
 impl Error {
     /// The channel this error is about, for the variants that name one:
-    /// [`Error::ChannelAlreadyPaired`], [`Error::FingerprintMismatch`] and
-    /// [`Error::RoleMismatch`]. Every SDK reports it as the error's
-    /// `channel_id`.
+    /// [`Error::ChannelAlreadyPaired`], [`Error::FingerprintMismatch`],
+    /// [`Error::RoleMismatch`] and [`Error::UnsupportedByPeer`]. Every SDK
+    /// reports it as the error's `channel_id`.
     pub fn channel_id(&self) -> Option<ChannelId> {
         match self {
             Error::ChannelAlreadyPaired { channel_id }
             | Error::FingerprintMismatch { channel_id }
-            | Error::RoleMismatch { channel_id, .. } => Some(*channel_id),
+            | Error::RoleMismatch { channel_id, .. }
+            | Error::UnsupportedByPeer { channel_id, .. } => Some(*channel_id),
             _ => None,
         }
     }

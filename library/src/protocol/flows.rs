@@ -10,6 +10,7 @@
 
 use super::context::{Round, local, pairing_config};
 use super::events::{DeRecEvent, DeRecFlow, ReplicaSyncFailureReason};
+use super::peer_capabilities::PeerCapabilities;
 use super::stores::borrow_stores;
 use super::traits::{
     DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
@@ -612,11 +613,36 @@ impl<
         linked_channel_id: Option<ChannelId>,
         round: &Round<'_>,
     ) -> Result<Vec<DeRecEvent>> {
+        if let Some(target) = linked_channel_id
+            && (target == channel_id || target.0 == 0)
+        {
+            return Err(Error::InvalidInput(
+                "a linked unpair names a channel other than the one it travels on",
+            ));
+        }
+        // Owner-initiated teardown: the peer must be a Helper.
+        let peer = self
+            .channel_store
+            .load_helper(self.secret_id, channel_id)
+            .await?
+            .ok_or(Error::InvalidInput(
+                "channel id not present in channel store",
+            ))?;
+        if peer.peer_role != SenderKind::Helper {
+            return Err(Error::RoleMismatch {
+                channel_id,
+                expected: SenderKind::Helper,
+                actual: peer.peer_role,
+            });
+        }
         if let Some(target) = linked_channel_id {
-            if target == channel_id || target.0 == 0 {
-                return Err(Error::InvalidInput(
-                    "a linked unpair names a channel other than the one it travels on",
-                ));
+            // A peer before 1.0 has no field naming the channel to drop, so
+            // it would unpair the channel the request travels on instead.
+            if !PeerCapabilities::from(&peer.communication_info).is_1_0_or_later() {
+                return Err(Error::UnsupportedByPeer {
+                    channel_id,
+                    feature: "linked_unpair",
+                });
             }
             // It retires a channel this device no longer holds. Naming one
             // still in use would take that helper out of every flow on the
@@ -633,13 +659,6 @@ impl<
             }
         }
         let unpaired = linked_channel_id.unwrap_or(channel_id);
-        self.channel_store
-            .require_role(
-                self.secret_id,
-                &[channel_id], // Owner-initiated teardown: the peer must be a Helper.
-                SenderKind::Helper,
-            )
-            .await?;
         let share_holders = self.share_holders([unpaired]).await?;
         let mut events = handlers::unpairing::start(
             &mut borrow_stores!(self),

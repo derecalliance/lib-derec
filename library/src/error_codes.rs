@@ -113,6 +113,7 @@ vocabulary! {
         ReplicaIdConflict = 16 => "replica_id_conflict",
         FingerprintMismatch = 17 => "fingerprint_mismatch",
         IncompatibleProtocolVersion = 18 => "incompatible_protocol_version",
+        UnsupportedByPeer = 19 => "unsupported_by_peer",
         Encryption = 20 => "encryption",
         Keygen = 21 => "keygen",
         FinishPairingInitiator = 22 => "finish_pairing_initiator",
@@ -194,6 +195,7 @@ pub(crate) fn classify(err: &Error) -> (Category, Code) {
         E::IncompatibleProtocolVersion { .. } => {
             (Category::InvalidInput, Code::IncompatibleProtocolVersion)
         }
+        E::UnsupportedByPeer { .. } => (Category::InvalidInput, Code::UnsupportedByPeer),
         E::ChannelAlreadyPaired { .. } => (Category::InvalidInput, Code::ChannelAlreadyPaired),
         E::FingerprintMismatch { .. } => (Category::Pairing, Code::FingerprintMismatch),
         E::Restore(e) => {

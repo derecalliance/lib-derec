@@ -130,6 +130,11 @@ pub const DEREC_CODE_FINGERPRINT_MISMATCH: i32 = 17;
 /// `DEREC_CATEGORY_INVALID_INPUT`.
 pub const DEREC_CODE_INCOMPATIBLE_PROTOCOL_VERSION: i32 = 18;
 
+/// The peer speaks a protocol version older than 1.0 and cannot carry the
+/// requested operation (a linked unpair), so it was refused before anything
+/// was sent. The error names the channel. `DEREC_CATEGORY_INVALID_INPUT`.
+pub const DEREC_CODE_UNSUPPORTED_BY_PEER: i32 = 19;
+
 pub const DEREC_CODE_ENCRYPTION: i32 = 20;
 pub const DEREC_CODE_KEYGEN: i32 = 21;
 pub const DEREC_CODE_FINISH_PAIRING_INITIATOR: i32 = 22;

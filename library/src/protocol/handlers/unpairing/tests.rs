@@ -9,6 +9,7 @@ use crate::protocol::tests::{
     InMemUserSecretStore, RecordingTransport, run_async,
 };
 use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel, SecretValue, Share};
+use crate::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
 use crate::protocol::{
     AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecFlow, DeRecProtocol,
     DeRecSecretStore as _, DeRecShareStore as _, StateItem, StateKey, UnpairAck,
@@ -379,10 +380,10 @@ fn a_repeated_linked_unpair_is_answered_ok() {
     });
 }
 
-/// `0` is never a channel id, so an unpair naming it (or omitting the field,
-/// which decodes the same) is malformed and drops nothing.
+/// A peer before 1.0 has no channel field, so `0` means the channel the
+/// request travels on: the ordinary unpair of it.
 #[test]
-fn an_unpair_naming_channel_zero_is_malformed() {
+fn a_request_naming_no_channel_unpairs_the_arrival_channel() {
     run_async(async {
         let mut rig = helper_rig(true).await;
 
@@ -392,11 +393,12 @@ fn an_unpair_naming_channel_zero_is_malformed() {
             .await
             .expect("processed");
 
-        assert!(unpaired(&events).is_empty());
-        assert!(holds_channel(&rig, NEW));
+        assert_eq!(unpaired(&events), vec![NEW]);
+        assert!(!holds_channel(&rig, NEW));
         assert!(holds_channel(&rig, OLD));
-        let (_, response) = sent_response(&rig.transport, &NEW_KEY);
-        assert_eq!(status_of(&response), StatusEnum::FormatError as i32);
+        let (on, response) = sent_response(&rig.transport, &NEW_KEY);
+        assert_eq!(on, NEW.0);
+        assert_eq!(status_of(&response), StatusEnum::Ok as i32);
     });
 }
 
@@ -425,7 +427,10 @@ async fn seed_helper_channel(
             ChannelRecord::Helper(HelperChannel {
                 channel_id,
                 transports: vec![endpoint("https://helper.example")],
-                communication_info: HashMap::new(),
+                communication_info: HashMap::from([(
+                    DEREC_PROTOCOL_VERSION_KEY.to_owned(),
+                    "1.0".to_owned(),
+                )]),
                 peer_role,
                 status: ChannelStatus::Paired,
                 created_at: now_secs(),
@@ -746,6 +751,111 @@ fn a_linked_unpair_times_out_on_its_target() {
 /// asked for.
 const OTHER: ChannelId = ChannelId(40);
 const OTHER_KEY: SharedKey = SharedKey::new([4u8; 32]);
+
+/// A peer before 1.0 has no channel field in its answer, so `0` means the
+/// channel it arrived on and settles the unpair sent there.
+#[test]
+fn an_answer_naming_no_channel_settles_the_arrival_channel() {
+    run_async(async {
+        let mut rig = owner_rig(UnpairAck::Required).await;
+        rig.protocol
+            .start(DeRecFlow::Unpair {
+                channel_id: NEW,
+                memo: None,
+                linked_channel_id: None,
+            })
+            .await
+            .expect("started");
+
+        let events = rig
+            .protocol
+            .process(&unpair_response(
+                NEW,
+                &NEW_KEY,
+                ChannelId(0),
+                StatusEnum::Ok,
+            ))
+            .await
+            .expect("processed");
+
+        assert_eq!(unpaired(&events), vec![NEW]);
+        assert!(!pending_on(&rig, NEW));
+    });
+}
+
+/// A peer before 1.0 would unpair the channel the request travels on instead
+/// of the one named, so the request is refused before anything is sent.
+#[test]
+fn a_linked_unpair_toward_a_0x_peer_is_refused_locally() {
+    run_async(async {
+        let mut rig = owner_rig(UnpairAck::Required).await;
+        rig.channels
+            .helper_rows
+            .lock()
+            .unwrap()
+            .get_mut(&(SECRET_ID, NEW.0))
+            .expect("helper row")
+            .communication_info
+            .remove(DEREC_PROTOCOL_VERSION_KEY);
+
+        let outcome = rig.protocol.start(linked_unpair(NEW, OLD)).await;
+
+        assert!(matches!(
+            outcome,
+            Err(Error::UnsupportedByPeer { channel_id, feature: "linked_unpair" }) if channel_id == NEW
+        ));
+        assert!(rig.transport.sent_envelopes().is_empty());
+        assert!(!pending_on(&rig, OLD));
+        assert!(!pending_on(&rig, NEW));
+        assert_eq!(status_on(&rig, NEW), Some(ChannelStatus::Paired));
+    });
+}
+
+/// A peer that speaks 1.0 carries the field, so the linked unpair goes out.
+#[test]
+fn a_linked_unpair_toward_a_1_0_peer_still_works() {
+    run_async(async {
+        let mut rig = owner_rig(UnpairAck::Required).await;
+
+        let events = rig
+            .protocol
+            .start(linked_unpair(NEW, OLD))
+            .await
+            .expect("started");
+
+        assert_eq!(started(&events), vec![OLD]);
+        assert_eq!(rig.transport.sent_envelopes().len(), 1);
+    });
+}
+
+/// A `0` answer reads as the channel it arrived on. While only a linked
+/// unpair is in flight there is no pending unpair on that channel, so the
+/// answer settles nothing: the linked target stays pending.
+#[test]
+fn an_answer_naming_no_channel_does_not_settle_a_linked_unpair() {
+    run_async(async {
+        let mut rig = owner_rig(UnpairAck::Required).await;
+        rig.protocol
+            .start(linked_unpair(NEW, OLD))
+            .await
+            .expect("started");
+
+        let events = rig
+            .protocol
+            .process(&unpair_response(
+                NEW,
+                &NEW_KEY,
+                ChannelId(0),
+                StatusEnum::Ok,
+            ))
+            .await
+            .expect("processed");
+
+        assert!(unpaired(&events).is_empty());
+        assert!(pending_on(&rig, OLD));
+        assert_eq!(status_on(&rig, NEW), Some(ChannelStatus::Paired));
+    });
+}
 
 /// An answer naming a channel this device holds settles only the unpair sent
 /// on that channel: another helper cannot complete or refuse it.

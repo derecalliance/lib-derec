@@ -102,6 +102,14 @@ mod restore_plan;
 /// distributes, and `start(VerifyShares)` at that version behaves
 /// exactly as it does for an owner that never recovered.
 ///
+/// # Helpers a pre-1.0 Discovery cannot map
+///
+/// A helper that speaks a protocol older than 1.0 reports `0` as the channel
+/// of every version it holds, since it has no such field. Its recovery
+/// channel cannot be mapped to a roster channel, so the application leaves
+/// it out of `keep_recovery_channels`: restore then tears that recovery
+/// channel down and the old roster channel stays in use.
+///
 /// # The replica group is dropped
 ///
 /// Restore is for an owner that lost access to its other devices; one that

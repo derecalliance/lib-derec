@@ -379,6 +379,10 @@ async fn dispatch_one<S: StoreSet>(
 mod tests {
     use super::*;
     use crate::protocol::types::Share;
+    use crate::types::SharedKey;
+    use derec_proto::get_secret_ids_versions_response_message::{
+        VersionList, version_list::VersionEntry as ProtoVersionEntry,
+    };
 
     fn share(secret_id: u64, version: u32, description: &str) -> Share {
         Share {
@@ -488,5 +492,50 @@ mod tests {
 
         assert_eq!(catalog[0].versions.len(), 1);
         assert_eq!(catalog[0].versions[0].channel_id, ChannelId(10));
+    }
+
+    /// A helper before 1.0 reports `0` as the channel of every version, since
+    /// it has no such field. The owner is told the entry as it arrived, so it
+    /// can see the helper cannot be mapped.
+    #[test]
+    fn a_discovery_entry_without_channel_is_reported_as_channel_zero() {
+        let key = ChannelKey::new(0, SharedKey::new([5u8; 32]));
+        let exchange = Exchange {
+            channel_id: ChannelId(20),
+            key: &key,
+            trace_id: 0,
+            obligation: None,
+        };
+        let response = GetSecretIdsVersionsResponseMessage {
+            result: Some(DeRecResult {
+                status: StatusEnum::Ok as i32,
+                memo: String::new(),
+            }),
+            secret_list: vec![VersionList {
+                secret_id: 1,
+                versions: vec![ProtoVersionEntry {
+                    version: 2,
+                    version_description: String::new(),
+                    channel_id: 0,
+                }],
+            }],
+            timestamp: None,
+            replica_id: None,
+        };
+
+        let events = on_response(&exchange, &response).expect("response is accepted");
+
+        match events.as_slice() {
+            [
+                DeRecEvent::SecretsDiscovered {
+                    channel_id,
+                    secrets,
+                },
+            ] => {
+                assert_eq!(*channel_id, ChannelId(20));
+                assert_eq!(secrets[0].versions[0].channel_id, ChannelId(0));
+            }
+            other => panic!("expected SecretsDiscovered, got {other:?}"),
+        }
     }
 }

@@ -2913,6 +2913,7 @@ export type DeRecErrorCode =
   | "replica_id_conflict"
   | "fingerprint_mismatch"
   | "incompatible_protocol_version"
+  | "unsupported_by_peer"
   | "encryption"
   | "keygen"
   | "finish_pairing_initiator"
@@ -2994,9 +2995,9 @@ export interface DeRecError {
   got?: number;
   /**
    * The channel the error is about: the one named by
-   * `"channel_already_paired"`, `"fingerprint_mismatch"` and
-   * `"role_mismatch"`, or, on a failed `process()`, the channel the failing
-   * inbound message arrived on.
+   * `"channel_already_paired"`, `"fingerprint_mismatch"`,
+   * `"role_mismatch"` and `"unsupported_by_peer"`, or, on a failed
+   * `process()`, the channel the failing inbound message arrived on.
    */
   channel_id?: string;
   /**

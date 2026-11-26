@@ -101,8 +101,9 @@ type UnpairRequestMessage struct {
 	// the whole group — replica removal edits a member row instead, and this
 	// field says which row.
 	ReplicaId *uint64 `protobuf:"varint,4,opt,name=replicaId,proto3,oneof" json:"replicaId,omitempty"`
-	// The channel to unpair. Always set; `0` is never a channel id, so a
-	// request carrying it is malformed.
+	// The channel to unpair. Set by every sender from 1.0; a peer before 1.0
+	// has no such field, so `0` means the channel the request travels on and
+	// is an ordinary unpair of it.
 	//
 	// Equal to the channel the request travels on, it is an ordinary unpair of
 	// that channel. Different, it is a **linked unpair**: the Owner asks the
@@ -221,7 +222,9 @@ type UnpairResponseMessage struct {
 	// - replay detection (in combination with sequence numbers)
 	// - timeout handling
 	Timestamp *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	// The channel the request named, echoed. Always set; `0` is malformed.
+	// The channel the request named, echoed. Set by every sender from 1.0; a
+	// peer before 1.0 has no such field, so `0` means the channel the response
+	// arrived on.
 	//
 	// The response travels on the channel the request arrived on, which for a
 	// linked unpair is not the channel being unpaired. Echoing the named
