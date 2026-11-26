@@ -59,8 +59,10 @@ pub enum PairingError {
         peer_max: i64,
     },
 
-    /// This device requires key rotation and the peer cannot follow it.
-    /// `peer` is the stance the peer advertised.
+    /// This device requires key rotation and the peer cannot follow it, or
+    /// the peer is a replica that predates key rotation (below 1.0) and this
+    /// device holds a channel key past epoch 0, which the peer would be sent
+    /// at an epoch it drops. `peer` is the stance the peer advertised.
     ///
     /// A requester is refused with `INCOMPATIBLE_KEY_ROTATION`. A device that
     /// learns this from a `PairResponse` abandons the pairing, and what the
@@ -75,7 +77,7 @@ pub enum PairingError {
     ///   `Pending` and ignores messages on it. The responder keeps a
     ///   `Pending` member that pending expiry clears; the application should
     ///   decline its fingerprint rather than confirm it.
-    #[error("key rotation is required but the peer cannot follow it (peer={peer})")]
+    #[error("the peer cannot follow key rotation, which this pairing needs (peer={peer})")]
     IncompatibleKeyRotation { peer: String },
 
     #[error("internal invariant violated: {0}")]

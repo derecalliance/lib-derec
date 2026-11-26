@@ -384,8 +384,14 @@ pub(super) async fn on_response<S: StoreSet>(
     // minimum and key rotation can only be judged here, in the order the
     // request leg judges them.
     let peer_capabilities = PeerCapabilities::from(&peer_communication_info);
-    let refusal = version_refusal(&peer_capabilities)
-        .or_else(|| rotation_refusal(local.key_rotation, &peer_capabilities).map(Error::from));
+    let refusal = match version_refusal(&peer_capabilities) {
+        Some(error) => Some(error),
+        None => {
+            let group_rotated =
+                super::joins_rotated_group(stores, local, peer_kind, &peer_capabilities).await?;
+            rotation_refusal(local.key_rotation, &peer_capabilities, group_rotated).map(Error::from)
+        }
+    };
     if let Some(error) = refusal {
         abandon_pairing(stores, local, channel_id).await?;
         let closed = close_refused_pairing(

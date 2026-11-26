@@ -660,9 +660,10 @@ fn failure_body(
 pub(crate) const INCOMPATIBLE_VERSION_MEMO: &str = "the sender's protocol version is not supported";
 
 /// The memo a pairing request from a peer that cannot follow key rotation is
-/// answered with when this device requires it.
+/// answered with when this device requires it, or holds rotated keys and the
+/// sender predates key rotation.
 pub(crate) const INCOMPATIBLE_KEY_ROTATION_MEMO: &str =
-    "this device requires key rotation and the sender cannot follow it";
+    "this device requires key rotation, or holds rotated keys the sender cannot read";
 
 /// The status and memo a failure is answered with.
 ///

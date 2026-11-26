@@ -351,18 +351,41 @@ fn only_required_refuses_a_peer_that_cannot_follow_rotation() {
     ];
     for capabilities in cannot_follow {
         assert!(matches!(
-            rotation_refusal(KeyRotation::Required, &capabilities),
+            rotation_refusal(KeyRotation::Required, &capabilities, false),
             Some(PairingError::IncompatibleKeyRotation { .. })
         ));
-        assert!(rotation_refusal(KeyRotation::Preferred, &capabilities).is_none());
-        assert!(rotation_refusal(KeyRotation::Off, &capabilities).is_none());
+        assert!(rotation_refusal(KeyRotation::Preferred, &capabilities, false).is_none());
+        assert!(rotation_refusal(KeyRotation::Off, &capabilities, false).is_none());
+    }
+}
+
+#[test]
+fn a_rotated_group_refuses_a_peer_below_1_0_whatever_the_setting() {
+    let cannot_follow = peer(PeerKeyRotation::Unsupported, v(0, 0));
+    for own in [
+        KeyRotation::Off,
+        KeyRotation::Preferred,
+        KeyRotation::Required,
+    ] {
+        assert!(matches!(
+            rotation_refusal(own, &cannot_follow, true),
+            Some(PairingError::IncompatibleKeyRotation { .. })
+        ));
+        for stance in [PeerKeyRotation::Enabled, PeerKeyRotation::Disabled] {
+            let reads_epoch = peer(stance, v(1, 0));
+            let refused = rotation_refusal(own, &reads_epoch, true).is_some();
+            assert_eq!(
+                refused,
+                own == KeyRotation::Required && stance == PeerKeyRotation::Disabled
+            );
+        }
     }
 }
 
 #[test]
 fn required_accepts_a_peer_that_follows_rotation() {
     let capabilities = peer(PeerKeyRotation::Enabled, v(1, 0));
-    assert!(rotation_refusal(KeyRotation::Required, &capabilities).is_none());
+    assert!(rotation_refusal(KeyRotation::Required, &capabilities, false).is_none());
 }
 
 #[test]

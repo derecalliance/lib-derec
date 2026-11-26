@@ -20,6 +20,7 @@ use crate::protocol::DeRecUserSecretStore;
 use crate::protocol::context::{Exchange, Local};
 use crate::protocol::handlers::sharing::subshare_count;
 use crate::protocol::obligation::{Obligation, attempted, deliver, refused, reported};
+use crate::protocol::peer_capabilities::roster_communication_info;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{
     ChannelQuery, ChannelShare, ReplicaFilter, ReplicaMember, ReplicaRole, ReplicaSecretPayload,
@@ -489,7 +490,7 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
         records.push(ChannelRecord::Helper(HelperChannel {
             channel_id,
             transports: helper.transports.clone(),
-            communication_info: helper.communication_info.clone(),
+            communication_info: roster_communication_info(&helper.communication_info),
             peer_role: SenderKind::Helper,
             status: ChannelStatus::Paired,
             created_at: now_secs(),
@@ -518,7 +519,7 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
                 channel_id: group.channel_id,
                 replica_id: *replica_id,
                 transports: member.transports.clone(),
-                communication_info: member.communication_info.clone(),
+                communication_info: roster_communication_info(&member.communication_info),
                 // The roster is authoritative, including for this device's
                 // own row: a joiner's provisional role from pairing is
                 // corrected here.

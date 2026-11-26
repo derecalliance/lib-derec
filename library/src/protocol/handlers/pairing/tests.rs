@@ -2085,11 +2085,13 @@ mod capability_storage_tests {
     }
 }
 
-/// A pairing is refused when the peer's advertised minimum protocol version is
-/// above this device's, and when this device requires key rotation and the
-/// peer cannot follow it. The creator refuses a request before storing
-/// anything; the scanner, which only learns the creator's advertisement from
-/// the response, abandons the pairing and closes the new channel.
+/// A pairing is refused when the peer's advertised minimum protocol version
+/// is above this device's, when this device requires key rotation and the
+/// peer cannot follow it, and when a replica below 1.0 joins while a channel
+/// key of the secret has moved past epoch 0. The creator refuses a request
+/// before storing anything; the scanner, which only learns the creator's
+/// advertisement from the response, abandons the pairing, and only an owner
+/// scanner closes the new channel.
 #[cfg(test)]
 mod refusal_tests {
     use crate::Error;
@@ -2102,13 +2104,21 @@ mod refusal_tests {
         InMemUserSecretStore, RecordingTransport, run_async,
     };
     use crate::protocol::types::HelperFilter;
-    use crate::protocol::types::{ChannelStatus, ReplicaFilter, ReplicaMember};
+    use crate::protocol::types::{
+        ChannelRecord, HelperChannel, ReplicaMember, ReplicaRole, SecretValue,
+    };
+    use crate::protocol::types::{ChannelStatus, ReplicaFilter};
     use crate::protocol::{
         AutoAcceptPolicy, DeRecEvent, DeRecFlow, DeRecProtocol, DeRecTransport, KeyRotation,
     };
+    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, KeyRing};
     use crate::protocol_version::ProtocolVersion;
-    use crate::types::ChannelId;
-    use derec_proto::{ContactMessage, ContactMode, SenderKind, StatusEnum, TransportProtocol};
+    use crate::types::{ChannelId, ReplicaId, SharedKey};
+    use derec_proto::communication_info_key_value::Value;
+    use derec_proto::{
+        CommunicationInfo, CommunicationInfoKeyValue, ContactMessage, ContactMode, Protocol,
+        SenderKind, StatusEnum, TransportProtocol,
+    };
     use prost::Message as _;
     use std::collections::HashMap;
     use std::future;
@@ -2260,7 +2270,7 @@ mod refusal_tests {
                 SenderKind::Owner,
                 vec![TransportProtocol {
                     uri: "https://owner.example".to_owned(),
-                    protocol: derec_proto::Protocol::Https as i32,
+                    protocol: Protocol::Https as i32,
                 }],
                 &contact,
                 None,
@@ -2434,6 +2444,219 @@ mod refusal_tests {
                     .any(|m| m.replica_id.0 == 2 && m.status == ChannelStatus::Pending),
                 "the responder still holds the member, Pending: {held:?}"
             );
+        });
+    }
+
+    const HELD_CHANNEL: ChannelId = ChannelId(0x55);
+    const GROUP_CHANNEL: ChannelId = ChannelId(0x66);
+
+    /// Give `device` a helper channel whose key has moved `epochs` epochs.
+    async fn hold_channel_at_epoch(device: &mut Device, epochs: u32) {
+        let mut ring = KeyRing::fresh(SharedKey::new([7; 32]));
+        for _ in 0..epochs {
+            ring = ring.advanced().expect("a next epoch");
+        }
+        device
+            .channel_store
+            .save(
+                SECRET_ID,
+                ChannelRecord::Helper(HelperChannel {
+                    channel_id: HELD_CHANNEL,
+                    transports: Vec::new(),
+                    communication_info: HashMap::new(),
+                    status: ChannelStatus::Paired,
+                    created_at: 0,
+                    peer_role: SenderKind::Helper,
+                    weight: 1,
+                }),
+            )
+            .await
+            .expect("seed channel");
+        device
+            .secret_store
+            .save(
+                SECRET_ID,
+                HELD_CHANNEL,
+                SecretValue::SharedKey(ring.current().key),
+            )
+            .await
+            .expect("seed key");
+        device
+            .secret_store
+            .save(SECRET_ID, HELD_CHANNEL, SecretValue::KeyRing(ring))
+            .await
+            .expect("seed ring");
+    }
+
+    async fn replica_request(creator: &mut Device, scanner: &mut Device) {
+        let contact = contact(creator).await;
+        scan_as(scanner, contact, SenderKind::ReplicaSource).await;
+    }
+
+    /// A group member `epochs` epochs past its pairing key, on its own channel.
+    async fn hold_group_at_epoch(device: &mut Device, epochs: u32) {
+        let mut ring = KeyRing::fresh(SharedKey::new([8; 32]));
+        for _ in 0..epochs {
+            ring = ring.advanced().expect("a next epoch");
+        }
+        device
+            .channel_store
+            .save(
+                SECRET_ID,
+                ChannelRecord::Replica(ReplicaMember {
+                    channel_id: GROUP_CHANNEL,
+                    replica_id: ReplicaId(9),
+                    transports: Vec::new(),
+                    communication_info: HashMap::new(),
+                    role: ReplicaRole::Source,
+                    status: ChannelStatus::Paired,
+                    created_at: 0,
+                    handover_channel: None,
+                }),
+            )
+            .await
+            .expect("seed member");
+        device
+            .secret_store
+            .save(
+                SECRET_ID,
+                GROUP_CHANNEL,
+                SecretValue::SharedKey(ring.current().key),
+            )
+            .await
+            .expect("seed key");
+        device
+            .secret_store
+            .save(SECRET_ID, GROUP_CHANNEL, SecretValue::KeyRing(ring))
+            .await
+            .expect("seed ring");
+    }
+
+    /// A replica pairing request from a device that advertises nothing, as a
+    /// 0.x device sends it.
+    fn request_from_a_0x_replica(contact: &ContactMessage) -> Vec<u8> {
+        let info = CommunicationInfo {
+            communication_info_entries: vec![CommunicationInfoKeyValue {
+                key: "derec.replica_id".to_owned(),
+                value: Some(Value::StringValue("2".to_owned())),
+            }],
+        };
+        request::produce(
+            SenderKind::ReplicaSource,
+            vec![TransportProtocol {
+                uri: "https://owner.example".to_owned(),
+                protocol: Protocol::Https as i32,
+            }],
+            contact,
+            Some(info),
+            None,
+        )
+        .expect("a request without capability keys")
+        .envelope
+    }
+
+    fn is_refused(events: &[DeRecEvent]) -> bool {
+        events
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::PairingRefused { .. }))
+    }
+
+    #[test]
+    fn a_0x_replica_joins_while_no_channel_has_advanced() {
+        run_async(async {
+            let mut creator = device_with(
+                "https://helper.example",
+                KeyRotation::Preferred,
+                true,
+                Some(1),
+            );
+            hold_channel_at_epoch(&mut creator, 0).await;
+            let contact = contact(&mut creator).await;
+
+            let events = creator
+                .process(&request_from_a_0x_replica(&contact))
+                .await
+                .expect("the creator answers");
+            assert!(!is_refused(&events), "{events:?}");
+        });
+    }
+
+    #[test]
+    fn a_0x_replica_is_refused_once_a_channel_has_advanced() {
+        run_async(async {
+            for own in [KeyRotation::Off, KeyRotation::Preferred] {
+                for group in [false, true] {
+                    let mut creator = device_with("https://helper.example", own, true, Some(1));
+                    if group {
+                        hold_group_at_epoch(&mut creator, 1).await;
+                    } else {
+                        hold_channel_at_epoch(&mut creator, 1).await;
+                    }
+                    let contact = contact(&mut creator).await;
+
+                    let events = creator
+                        .process(&request_from_a_0x_replica(&contact))
+                        .await
+                        .expect("refusal is reported");
+
+                    refusal_status(&events, "incompatible_key_rotation");
+                    assert!(
+                        !roster(&creator)
+                            .await
+                            .expect("roster")
+                            .iter()
+                            .any(|m| m.replica_id.0 == 2),
+                        "{own:?}, group ring {group}: no member is kept"
+                    );
+                }
+            }
+        });
+    }
+
+    /// A 1.0 device takes on the epoch whatever its own setting, so it joins
+    /// a rotated group.
+    #[test]
+    fn a_1_0_replica_joins_a_rotated_group_whatever_its_setting() {
+        run_async(async {
+            for scanner_rotation in [
+                KeyRotation::Off,
+                KeyRotation::Preferred,
+                KeyRotation::Required,
+            ] {
+                let mut creator = device_with(
+                    "https://helper.example",
+                    KeyRotation::Preferred,
+                    true,
+                    Some(1),
+                );
+                let mut scanner =
+                    device_with("https://owner.example", scanner_rotation, true, Some(2));
+                hold_channel_at_epoch(&mut creator, 1).await;
+                replica_request(&mut creator, &mut scanner).await;
+
+                let events = creator
+                    .process(&last_sent(&scanner))
+                    .await
+                    .expect("the creator answers");
+                assert!(!is_refused(&events), "{scanner_rotation:?}: {events:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_helper_that_cannot_follow_joins_a_rotated_device() {
+        run_async(async {
+            let mut creator = device("https://helper.example", KeyRotation::Preferred, true);
+            let mut scanner = scanner(KeyRotation::Off);
+            hold_channel_at_epoch(&mut creator, 1).await;
+            let contact = contact(&mut creator).await;
+            scan(&mut scanner, contact).await;
+
+            let events = creator
+                .process(&last_sent(&scanner))
+                .await
+                .expect("the creator answers");
+            assert!(!is_refused(&events), "{events:?}");
         });
     }
 
@@ -2853,6 +3076,199 @@ mod fingerprint_expiry_tests {
 
             let held = peer_member(&creator).await.expect("member");
             assert_eq!(held.status, ChannelStatus::Paired);
+        });
+    }
+}
+
+/// The initiator's side of the rotated-group refusal: a replica peer that
+/// predates key rotation answers, and this device, which holds a key past
+/// epoch 0, abandons the pairing without sending anything.
+#[cfg(test)]
+mod rotated_group_response_tests {
+    use super::super::{build_communication_info, pair, start};
+    use crate::Error;
+    use crate::extensions::channel_store::ChannelStoreExt as _;
+    use crate::primitives::pairing::{PairingError, request, response};
+    use crate::protocol::context::PairingConfig;
+    use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
+    use crate::protocol::types::{
+        ChannelRecord, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter, SecretValue,
+        Timeouts,
+    };
+    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, KeyRing, KeyRotation, SecretKind};
+    use crate::types::{ChannelId, SharedKey};
+    use derec_proto::communication_info_key_value::Value;
+    use derec_proto::{
+        CommunicationInfo, CommunicationInfoKeyValue, ContactMode, Protocol, SenderKind,
+        TransportProtocol,
+    };
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0x0A11_CE01;
+    const CONTACT: ChannelId = ChannelId(0x7001);
+    const HELD: ChannelId = ChannelId(0x55);
+
+    async fn refuses(peer_advertises: bool, held_epochs: u32) -> Option<Error> {
+        let lf = LocalFixture::with_replica(SECRET_ID, 1001);
+        let mut local = lf.local();
+        local.key_rotation = KeyRotation::Preferred;
+        let mut rig = StoreRig::new();
+        let mut ring = KeyRing::fresh(SharedKey::new([7; 32]));
+        for _ in 0..held_epochs {
+            ring = ring.advanced().expect("a next epoch");
+        }
+        rig.channels
+            .save(
+                SECRET_ID,
+                ChannelRecord::Helper(HelperChannel {
+                    channel_id: HELD,
+                    transports: Vec::new(),
+                    communication_info: HashMap::new(),
+                    status: ChannelStatus::Paired,
+                    created_at: 0,
+                    peer_role: SenderKind::Helper,
+                    weight: 1,
+                }),
+            )
+            .await
+            .expect("seed channel");
+        rig.secrets
+            .save(SECRET_ID, HELD, SecretValue::SharedKey(ring.current().key))
+            .await
+            .expect("seed key");
+        rig.secrets
+            .save(SECRET_ID, HELD, SecretValue::KeyRing(ring))
+            .await
+            .expect("seed ring");
+
+        let pairing_cfg = PairingConfig {
+            parameter_range: None,
+            lifetime: Timeouts::default().pairing,
+        };
+        let request::CreateContactResult {
+            contact_message,
+            secret_key,
+        } = request::create_contact(
+            CONTACT,
+            ContactMode::InlineKeys,
+            vec![TransportProtocol {
+                uri: "https://joiner.example/derec".to_owned(),
+                protocol: Protocol::Https as i32,
+            }],
+            None,
+        )
+        .expect("create_contact");
+        let joiner_secret = secret_key.expect("InlineKeys returns key material");
+        let sent_before = rig.transport.sent_envelopes().len();
+        start(
+            &mut rig.stores(),
+            &local,
+            &pairing_cfg,
+            SenderKind::ReplicaSource,
+            contact_message,
+            HashMap::new(),
+            0,
+        )
+        .await
+        .expect("start");
+        let request_envelope = rig.transport.sent_envelopes()[sent_before].clone();
+        let sent_before = rig.transport.sent_envelopes().len();
+
+        let request::ExtractResult {
+            request: pair_request,
+        } = request::extract(&request_envelope, joiner_secret.ecies_secret_key(), None)
+            .expect("joiner extracts the request");
+        let info = if peer_advertises {
+            build_communication_info(&HashMap::new(), Some(2), local.advertisement())
+        } else {
+            CommunicationInfo {
+                communication_info_entries: vec![CommunicationInfoKeyValue {
+                    key: "derec.replica_id".to_owned(),
+                    value: Some(Value::StringValue("2".to_owned())),
+                }],
+            }
+        };
+        let produced = response::produce(
+            CONTACT,
+            &pair_request,
+            &joiner_secret,
+            Some(info),
+            None,
+            lf.policy,
+        )
+        .expect("joiner produces the response");
+        let Some(SecretValue::PairingSecret(own_secret)) = rig
+            .secrets
+            .load(SECRET_ID, CONTACT, SecretKind::PairingSecret)
+            .await
+            .expect("load pairing secret")
+        else {
+            panic!("start stores the initiator's pairing secret");
+        };
+        let own_secret = own_secret.to_secret().expect("pairing secret");
+        let response::ExtractResult {
+            response: pair_response,
+        } = response::extract(&produced.envelope, own_secret.ecies_secret_key())
+            .expect("initiator extracts the response");
+
+        let outcome = pair::on_response(
+            &mut rig.stores(),
+            &local,
+            &pairing_cfg,
+            CONTACT,
+            &pair_response,
+            &own_secret,
+            0,
+        )
+        .await;
+        if outcome.is_err() {
+            assert_eq!(
+                rig.transport.sent_envelopes().len(),
+                sent_before,
+                "nothing is sent"
+            );
+            assert!(
+                rig.channels
+                    .replicas_matching(SECRET_ID, ReplicaFilter::default())
+                    .await
+                    .expect("roster")
+                    .is_empty()
+            );
+            let helpers = rig
+                .channels
+                .helpers_matching(SECRET_ID, HelperFilter::default())
+                .await
+                .expect("helpers");
+            assert_eq!(helpers.len(), 1, "only the held channel remains");
+        }
+        outcome.err()
+    }
+
+    #[test]
+    fn a_0x_replica_answering_a_rotated_group_is_refused() {
+        run_async(async {
+            let error = refuses(false, 1).await.expect("the pairing is refused");
+            assert!(
+                matches!(
+                    error,
+                    Error::Pairing(PairingError::IncompatibleKeyRotation { .. })
+                ),
+                "got {error:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_0x_replica_answering_before_any_channel_advanced_pairs() {
+        run_async(async {
+            assert!(refuses(false, 0).await.is_none());
+        });
+    }
+
+    #[test]
+    fn a_1_0_replica_answering_a_rotated_group_pairs() {
+        run_async(async {
+            assert!(refuses(true, 1).await.is_none());
         });
     }
 }

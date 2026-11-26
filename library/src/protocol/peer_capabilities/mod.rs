@@ -13,7 +13,7 @@ use crate::protocol::KeyRotation;
 use crate::protocol::context::Local;
 use crate::protocol::utils::reserved_keys::{
     DEREC_DEPRECATED_BELOW_KEY, DEREC_KEY_ROTATION_KEY, DEREC_MIN_PROTOCOL_VERSION_KEY,
-    DEREC_PROTOCOL_VERSION_KEY,
+    DEREC_PROTOCOL_VERSION_KEY, strip_reserved,
 };
 use crate::protocol_version::{CURRENT, DEPRECATED_BELOW, ProtocolVersion};
 use derec_proto::communication_info_key_value::Value;
@@ -139,10 +139,19 @@ impl PeerCapabilities {
     }
 }
 
-/// Why a device set to `own` cannot pair with `peer`: it requires key
-/// rotation and the peer cannot follow it. `None` for every other setting.
-pub(crate) fn rotation_refusal(own: KeyRotation, peer: &PeerCapabilities) -> Option<PairingError> {
-    (own == KeyRotation::Required && !peer.follows_rotation()).then(|| {
+/// Why this device cannot pair with `peer` over key rotation: this device
+/// requires it and the peer cannot follow it, or `group_rotated` — a replica
+/// group member is joining while this device holds a channel past epoch 0 —
+/// and the peer predates key rotation (below 1.0), so it would drop the epoch
+/// of the key it is sent. `None` otherwise.
+pub(crate) fn rotation_refusal(
+    own: KeyRotation,
+    peer: &PeerCapabilities,
+    group_rotated: bool,
+) -> Option<PairingError> {
+    let cannot_read_epoch = group_rotated && !peer.is_1_0_or_later();
+    let required_but_cannot_follow = own == KeyRotation::Required && !peer.follows_rotation();
+    (required_but_cannot_follow || cannot_read_epoch).then(|| {
         let stance = if peer.key_rotation == PeerKeyRotation::Enabled {
             format!("{} at version {}", peer.key_rotation, peer.version)
         } else {
@@ -254,6 +263,17 @@ impl From<Advertisement> for CommunicationInfo {
                 .collect(),
         }
     }
+}
+
+/// A roster row's `communication_info` as it is published and as it is stored
+/// from a published secret: the free-form entries and exactly the four
+/// capability entries, normalised. A row that states none reads as the
+/// defaults, an unreadable value as its default, and every other reserved
+/// key is dropped.
+pub(crate) fn roster_communication_info(info: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut row = strip_reserved(info);
+    row.extend(PeerCapabilities::from(info));
+    row
 }
 
 fn version_or_default(info: &HashMap<String, String>, key: &str) -> ProtocolVersion {

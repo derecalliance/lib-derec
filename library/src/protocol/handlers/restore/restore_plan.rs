@@ -7,6 +7,7 @@ use super::RestoreError;
 use crate::Result;
 #[cfg(target_arch = "wasm32")]
 use crate::interop::wasm::now_secs;
+use crate::protocol::peer_capabilities::roster_communication_info;
 use crate::protocol::types::{
     ChannelStatus, HelperChannel, HelperInfo, KeepRecoveryChannel, ReplicaRole, Replicas, Secret,
 };
@@ -87,7 +88,7 @@ impl RestorePlan {
             HelperChannel {
                 channel_id,
                 transports: h.transports.clone(),
-                communication_info: h.communication_info.clone(),
+                communication_info: roster_communication_info(&h.communication_info),
                 status: ChannelStatus::Paired,
                 created_at: now_secs(),
                 peer_role: SenderKind::Helper,

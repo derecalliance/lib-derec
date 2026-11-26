@@ -18,12 +18,12 @@ use crate::primitives::sharing::request::{
 };
 use crate::protocol::context::{Exchange, Local, Round};
 use crate::protocol::obligation::{deliver, refused, reported};
+use crate::protocol::peer_capabilities::{PeerCapabilities, roster_communication_info};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{
     ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter,
     ReplicaInfo, ReplicaMember, ReplicaSecretPayload, Replicas, UserSecrets,
 };
-use crate::protocol::utils::reserved_keys::strip_reserved;
 use crate::protocol::{ChannelKey, DeRecUserSecretStore, KeyRing};
 use crate::types::ReplicaId;
 use crate::{
@@ -200,7 +200,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     };
 
     let mut moved_rings: Vec<(ChannelId, KeyRing)> = Vec::new();
-    advance_helper_rings(local, &plan, &mut helpers, &mut moved_rings);
+    advance_helper_rings(local, &plan, &group.roster, &mut helpers, &mut moved_rings);
     let group_key = advance_group_ring(local, &plan, &group, &mut replicas, &mut moved_rings);
 
     let built = build_and_split(
@@ -385,8 +385,25 @@ async fn load_replica_group<S: StoreSet>(
     })
 }
 
+/// Whether every member of the group other than this device advertised
+/// rotation and speaks 1.0 or later.
+///
+/// A channel's key is held by every device of the group, and a device that
+/// predates key epochs drops the epoch it is sent, so a channel rotates only
+/// when no member is such a device. A group with no other member satisfies it.
+fn group_follows_rotation(local: &Local<'_>, roster: &[ReplicaMember]) -> bool {
+    roster
+        .iter()
+        .filter(|member| Some(member.replica_id.0) != local.replica_id)
+        .all(|member| PeerCapabilities::from(&member.communication_info).follows_rotation())
+}
+
 /// Move every Helper channel to the epoch this round sends its share under,
 /// recording each moved ring in `moved_rings`.
+///
+/// A Helper channel moves only when this device rotates, the round splits,
+/// the Helper follows rotation and so does every replica group member; any
+/// other channel stays on its current key.
 ///
 /// Every Helper is sent a share under the epoch this round moves its channel
 /// to. The moved rings are stored only once the secret naming the new keys is
@@ -396,11 +413,18 @@ async fn load_replica_group<S: StoreSet>(
 fn advance_helper_rings(
     local: &Local<'_>,
     plan: &RoundPlan,
+    roster: &[ReplicaMember],
     helpers: &mut [(HelperChannel, KeyRing)],
     moved_rings: &mut Vec<(ChannelId, KeyRing)>,
 ) {
-    if local.key_rotation != KeyRotation::Off && plan.splits {
+    if local.key_rotation != KeyRotation::Off
+        && plan.splits
+        && group_follows_rotation(local, roster)
+    {
         for (channel, ring) in helpers.iter_mut() {
+            if !PeerCapabilities::from(&channel.communication_info).follows_rotation() {
+                continue;
+            }
             if let Some(advanced) = ring.advanced() {
                 *ring = advanced.pinned(plan.version, &advanced.current());
                 moved_rings.push((channel.channel_id, ring.clone()));
@@ -416,8 +440,9 @@ fn advance_helper_rings(
 /// Returns the group key the round's secret names; `None` when there is no
 /// group. With no member to send to, the ring stays as it is.
 ///
-/// The group channel moves with each publish to its members, and pins the
-/// version before any member is sent it, so a reply under this epoch finds
+/// The group channel moves with each publish to its members when it rotates,
+/// and otherwise only re-pins on its current key. It pins the version before
+/// any member is sent it, so a reply under this epoch finds
 /// its key until the round that sent it closes.
 fn advance_group_ring(
     local: &Local<'_>,
@@ -432,11 +457,12 @@ fn advance_group_ring(
     if replicas.is_empty() {
         return Some(ring.current());
     }
-    let moved = if local.key_rotation != KeyRotation::Off {
-        ring.advanced().unwrap_or_else(|| ring.clone())
-    } else {
-        ring.clone()
-    };
+    let moved =
+        if local.key_rotation != KeyRotation::Off && group_follows_rotation(local, &group.roster) {
+            ring.advanced().unwrap_or_else(|| ring.clone())
+        } else {
+            ring.clone()
+        };
     let pinned = moved.pinned(plan.version, &moved.current());
     if pinned != *ring {
         moved_rings.push((channel_id, pinned.clone()));
@@ -1321,7 +1347,7 @@ pub(in crate::protocol) fn build_secret(
             channel_id: channel.channel_id.0,
             transports: channel.transports.clone(),
             shared_key: ring.current().key.as_bytes().to_vec(),
-            communication_info: strip_reserved(&channel.communication_info),
+            communication_info: roster_communication_info(&channel.communication_info),
             weight: channel.weight,
             key_epoch: ring.epoch(),
         })
@@ -1374,6 +1400,9 @@ fn stamp_own_row(local: &Local<'_>, roster: &mut [ReplicaMember]) {
     if let Some(member) = roster.iter_mut().find(|m| m.replica_id.0 == own) {
         member.transports = local.own_transports.to_vec();
         member.communication_info = own_communication_info(local);
+        member
+            .communication_info
+            .extend(HashMap::from(local.advertisement()));
     }
 }
 
@@ -1400,7 +1429,7 @@ fn build_replicas(
             replica_id: member.replica_id.0,
             transports: member.transports.clone(),
             role: member.role as i32,
-            communication_info: strip_reserved(&member.communication_info),
+            communication_info: roster_communication_info(&member.communication_info),
         })
         .collect();
 
@@ -4098,6 +4127,7 @@ mod owner_keep_version_tests {
 #[cfg(test)]
 mod group_conformance_tests {
     use crate::primitives::sharing::request;
+    use crate::protocol::KeyRotation;
     use crate::protocol::tests::LocalFixture;
     use crate::protocol::tests::StoreRig;
     use crate::protocol::tests::{InMemChannelStore, InMemSecretStore, run_async};
@@ -4763,10 +4793,33 @@ mod group_conformance_tests {
         });
     }
 
-    /// The roster is what every recipient installs, so the capability entries
-    /// stored for a peer never leave this device in it.
+    /// This device's own row carries what this device advertises now.
     #[test]
-    fn the_roster_carries_no_reserved_keys() {
+    fn the_own_row_carries_this_devices_advertisement() {
+        let lf = LocalFixture::with_replica(SECRET_ID, 1002);
+        let mut local = lf.local();
+        local.key_rotation = KeyRotation::Preferred;
+        let mut roster = vec![ReplicaMember {
+            channel_id: GROUP_CHANNEL,
+            replica_id: ReplicaId(1002),
+            transports: Vec::new(),
+            communication_info: HashMap::new(),
+            role: ReplicaRole::Source,
+            status: ChannelStatus::Paired,
+            created_at: 0,
+            handover_channel: None,
+        }];
+        super::stamp_own_row(&local, &mut roster);
+        let row = super::roster_communication_info(&roster[0].communication_info);
+        assert_eq!(row["derec.key_rotation"], "enabled");
+        assert_eq!(row["derec.protocol_version"], "1.0");
+        assert_eq!(row.len(), 4);
+    }
+
+    /// The roster carries each row's free-form entries and exactly the four
+    /// capability entries; every other reserved key stays on this device.
+    #[test]
+    fn the_roster_carries_exactly_the_four_capability_keys() {
         run_async(async {
             let stored = |name: &str| {
                 HashMap::from([
@@ -4775,6 +4828,8 @@ mod group_conformance_tests {
                     ("derec.protocol_version".to_owned(), "1.0".to_owned()),
                     ("derec.deprecated_below".to_owned(), "0.0".to_owned()),
                     ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                    ("derec.replica_id".to_owned(), "9".to_owned()),
+                    ("derec.future".to_owned(), "x".to_owned()),
                 ])
             };
             let helper = HelperChannel {
@@ -4807,11 +4862,19 @@ mod group_conformance_tests {
             )
             .expect("secret builds");
 
-            let only_name = |who: &str| HashMap::from([("name".to_owned(), who.to_owned())]);
-            assert_eq!(secret.helpers[0].communication_info, only_name("Helper"));
+            let expected = |who: &str| {
+                HashMap::from([
+                    ("name".to_owned(), who.to_owned()),
+                    ("derec.min_protocol_version".to_owned(), "0.0".to_owned()),
+                    ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+                    ("derec.deprecated_below".to_owned(), "0.0".to_owned()),
+                    ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                ])
+            };
+            assert_eq!(secret.helpers[0].communication_info, expected("Helper"));
             assert_eq!(
                 secret.replicas.expect("roster").members[0].communication_info,
-                only_name("Alice-2")
+                expected("Alice-2")
             );
         });
     }
@@ -5307,6 +5370,14 @@ mod weighted_round_tests {
         }
     }
 
+    /// What a 1.0 peer with key rotation on advertises.
+    fn rotating_info() -> HashMap<String, String> {
+        HashMap::from([
+            ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+            ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+        ])
+    }
+
     async fn seed_helper(
         channels: &mut InMemChannelStore,
         secrets: &mut InMemSecretStore,
@@ -5318,7 +5389,7 @@ mod weighted_round_tests {
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: ChannelId(ch),
                     transports: vec![endpoint(ch)],
-                    communication_info: HashMap::new(),
+                    communication_info: rotating_info(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
                     peer_role: SenderKind::Helper,
@@ -7462,12 +7533,31 @@ mod round_phase_tests {
     const SECRET_ID: u64 = 0x9A5E;
     const GROUP: ChannelId = ChannelId(90);
 
+    fn advertising(rotation: &str, version: &str) -> HashMap<String, String> {
+        HashMap::from([
+            ("derec.protocol_version".to_owned(), version.to_owned()),
+            ("derec.key_rotation".to_owned(), rotation.to_owned()),
+        ])
+    }
+
+    fn rotating() -> HashMap<String, String> {
+        advertising("enabled", "1.0")
+    }
+
     fn helper(channel: u64, weight: u32) -> (HelperChannel, KeyRing) {
+        helper_with(channel, weight, rotating())
+    }
+
+    fn helper_with(
+        channel: u64,
+        weight: u32,
+        communication_info: HashMap<String, String>,
+    ) -> (HelperChannel, KeyRing) {
         (
             HelperChannel {
                 channel_id: ChannelId(channel),
                 transports: Vec::new(),
-                communication_info: HashMap::new(),
+                communication_info,
                 status: ChannelStatus::Paired,
                 created_at: 0,
                 peer_role: SenderKind::Helper,
@@ -7478,12 +7568,19 @@ mod round_phase_tests {
     }
 
     fn member(replica_id: u64) -> (ReplicaMember, KeyRing) {
+        member_with(replica_id, rotating())
+    }
+
+    fn member_with(
+        replica_id: u64,
+        communication_info: HashMap<String, String>,
+    ) -> (ReplicaMember, KeyRing) {
         (
             ReplicaMember {
                 channel_id: GROUP,
                 replica_id: ReplicaId(replica_id),
                 transports: Vec::new(),
-                communication_info: HashMap::new(),
+                communication_info,
                 role: ReplicaRole::Destination,
                 status: ChannelStatus::Paired,
                 created_at: 0,
@@ -7514,8 +7611,12 @@ mod round_phase_tests {
     }
 
     fn group() -> ReplicaGroup {
+        group_of(Vec::new())
+    }
+
+    fn group_of(roster: Vec<ReplicaMember>) -> ReplicaGroup {
         ReplicaGroup {
-            roster: Vec::new(),
+            roster,
             channel: Some(GROUP),
             ring: Some(KeyRing::fresh(SharedKey::new([0x90; 32]))),
         }
@@ -7568,7 +7669,7 @@ mod round_phase_tests {
             local.key_rotation = rotation;
             let mut helpers = vec![helper(1, 1)];
             let mut moved = Vec::new();
-            advance_helper_rings(&local, &plan(7, splits), &mut helpers, &mut moved);
+            advance_helper_rings(&local, &plan(7, splits), &[], &mut helpers, &mut moved);
             assert!(moved.is_empty(), "{rotation:?}, splits {splits}");
             assert_eq!(helpers[0].1.epoch(), 0);
         }
@@ -7576,7 +7677,7 @@ mod round_phase_tests {
         local.key_rotation = KeyRotation::Preferred;
         let mut helpers = vec![helper(1, 1)];
         let mut moved = Vec::new();
-        advance_helper_rings(&local, &plan(7, true), &mut helpers, &mut moved);
+        advance_helper_rings(&local, &plan(7, true), &[], &mut helpers, &mut moved);
         assert_eq!(helpers[0].1.epoch(), 1);
         assert_eq!(helpers[0].1.pins(), &[(7, 1)]);
         assert_eq!(moved, vec![(ChannelId(1), helpers[0].1.clone())]);
@@ -7623,5 +7724,165 @@ mod round_phase_tests {
                 .is_none()
         );
         assert!(moved.is_empty());
+    }
+
+    fn rotate_helpers(
+        rotation: KeyRotation,
+        roster: &[ReplicaMember],
+        mut helpers: Vec<(HelperChannel, KeyRing)>,
+    ) -> Vec<u32> {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = rotation;
+        let mut moved = Vec::new();
+        advance_helper_rings(&local, &plan(7, true), roster, &mut helpers, &mut moved);
+        helpers.iter().map(|(_, ring)| ring.epoch()).collect()
+    }
+
+    /// A record without the reserved keys is a 0.x peer, which never rotates.
+    #[test]
+    fn a_record_without_keys_never_rotates() {
+        let epochs = rotate_helpers(
+            KeyRotation::Preferred,
+            &[],
+            vec![helper_with(1, 1, HashMap::new())],
+        );
+        assert_eq!(epochs, vec![0]);
+    }
+
+    #[test]
+    fn an_enabled_1_0_helper_rotates() {
+        assert_eq!(
+            rotate_helpers(KeyRotation::Preferred, &[], vec![helper(1, 1)]),
+            vec![1]
+        );
+        assert_eq!(
+            rotate_helpers(KeyRotation::Required, &[], vec![helper(1, 1)]),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn a_disabled_helper_does_not_rotate_but_an_enabled_one_beside_it_does() {
+        let epochs = rotate_helpers(
+            KeyRotation::Preferred,
+            &[],
+            vec![
+                helper_with(1, 1, advertising("disabled", "1.0")),
+                helper(2, 1),
+                helper_with(3, 1, advertising("enabled", "0.9")),
+            ],
+        );
+        assert_eq!(epochs, vec![0, 1, 0]);
+    }
+
+    #[test]
+    fn off_never_rotates() {
+        assert_eq!(
+            rotate_helpers(KeyRotation::Off, &[], vec![helper(1, 1)]),
+            vec![0]
+        );
+    }
+
+    /// A replica member that cannot follow freezes every channel the group
+    /// holds, the Helper channels included.
+    #[test]
+    fn a_0x_replica_member_freezes_helper_channels_too() {
+        let roster = [member(2).0, member_with(3, HashMap::new()).0];
+        assert_eq!(
+            rotate_helpers(KeyRotation::Preferred, &roster, vec![helper(1, 1)]),
+            vec![0]
+        );
+
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+        let mut replicas = vec![member(2), member_with(3, HashMap::new())];
+        let mut moved = Vec::new();
+        let key = advance_group_ring(
+            &local,
+            &plan(7, true),
+            &group_of(roster.to_vec()),
+            &mut replicas,
+            &mut moved,
+        )
+        .expect("a group key");
+        assert_eq!(key.epoch, 0);
+    }
+
+    /// This device's own row carries no peer capabilities and is not a peer.
+    #[test]
+    fn the_own_row_is_not_judged() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+        local.replica_id = Some(1);
+        let roster = [member_with(1, HashMap::new()).0, member(2).0];
+        let mut helpers = vec![helper(5, 1)];
+        let mut moved = Vec::new();
+        advance_helper_rings(&local, &plan(7, true), &roster, &mut helpers, &mut moved);
+        assert_eq!(helpers[0].1.epoch(), 1);
+    }
+
+    /// The group channel moves only when every member advertised rotation.
+    #[test]
+    fn the_group_channel_rotates_only_when_every_member_follows() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+
+        let epoch_with = |second: HashMap<String, String>| {
+            let mut replicas = vec![member(2), member_with(3, second.clone())];
+            let roster = vec![member(2).0, member_with(3, second).0];
+            let mut moved = Vec::new();
+            advance_group_ring(
+                &local,
+                &plan(7, true),
+                &group_of(roster),
+                &mut replicas,
+                &mut moved,
+            )
+            .expect("a group key")
+            .epoch
+        };
+
+        assert_eq!(epoch_with(advertising("disabled", "1.0")), 0);
+        assert_eq!(epoch_with(rotating()), 1);
+    }
+
+    /// An epoch already reached is kept when a member that cannot follow
+    /// joins; the channel does not return to the pairing key.
+    #[test]
+    fn an_advanced_group_channel_stays_when_a_member_that_cannot_follow_joins() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+
+        let mut replicas = vec![member(2)];
+        let mut moved = Vec::new();
+        let first = advance_group_ring(
+            &local,
+            &plan(7, true),
+            &group_of(vec![member(2).0]),
+            &mut replicas,
+            &mut moved,
+        )
+        .expect("a group key");
+        assert_eq!(first.epoch, 1);
+
+        let (_, advanced) = moved.pop().expect("the moved ring");
+        let later = ReplicaGroup {
+            roster: vec![member(2).0, member_with(3, HashMap::new()).0],
+            channel: Some(GROUP),
+            ring: Some(advanced),
+        };
+        let mut replicas = vec![member(2), member_with(3, HashMap::new())];
+        let mut moved = Vec::new();
+        let key = advance_group_ring(&local, &plan(8, true), &later, &mut replicas, &mut moved)
+            .expect("a group key");
+        assert_eq!(key.epoch, 1, "the epoch holds");
+        let (_, ring) = &moved[0];
+        assert_eq!(ring.epoch(), 1);
+        assert!(replicas.iter().all(|(_, r)| r.epoch() == 1));
     }
 }

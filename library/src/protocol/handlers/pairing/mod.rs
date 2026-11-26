@@ -68,7 +68,9 @@ use crate::protocol::peer_capabilities::{
     Advertisement, PeerCapabilities, rotation_refusal, version_refusal,
 };
 use crate::protocol::stores::{StoreSet, Stores};
-use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter, ReplicaRole};
+use crate::protocol::types::{
+    ChannelQuery, ChannelStatus, HelperFilter, MissingPolicy, ReplicaFilter, ReplicaRole,
+};
 use crate::protocol::{PendingActionKind, obligation};
 use crate::protocol_version::ProtocolVersion;
 use crate::types::ReplicaId;
@@ -172,7 +174,11 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
                 )
                 .await;
             }
-            if let Some(error) = rotation_refusal(local.key_rotation, &peer_capabilities) {
+            let group_rotated =
+                joins_rotated_group(stores, local, peer_kind, &peer_capabilities).await?;
+            if let Some(error) =
+                rotation_refusal(local.key_rotation, &peer_capabilities, group_rotated)
+            {
                 return refuse(
                     stores,
                     local,
@@ -734,6 +740,47 @@ async fn replica_id_is_taken<S: StoreSet>(
         )
         .await?
         .is_empty())
+}
+
+/// Whether a peer that predates key rotation is joining a group whose keys
+/// have already moved: a replica below 1.0 pairing while this device holds a
+/// key ring past epoch 0 on any channel of the secret. Such a peer drops the
+/// epoch it is sent, so it could never take part. A 1.0 peer follows the epoch
+/// whatever its own setting.
+pub(in crate::protocol) async fn joins_rotated_group<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    peer_kind: SenderKind,
+    peer: &PeerCapabilities,
+) -> Result<bool> {
+    if !peer_kind.is_replica() || peer.is_1_0_or_later() {
+        return Ok(false);
+    }
+    let secret_id = local.secret_id;
+    let mut channel_ids: Vec<ChannelId> = stores
+        .channels
+        .helpers_matching(secret_id, HelperFilter::default())
+        .await?
+        .into_iter()
+        .map(|helper| helper.channel_id)
+        .collect();
+    channel_ids.extend(
+        stores
+            .channels
+            .replicas_matching(secret_id, ReplicaFilter::default())
+            .await?
+            .into_iter()
+            .map(|member| member.channel_id),
+    );
+    channel_ids.sort_unstable();
+    channel_ids.dedup();
+    let rings = stores
+        .secrets
+        .key_rings_many(secret_id, &channel_ids, MissingPolicy::Skip)
+        .await?;
+    Ok(rings
+        .iter()
+        .any(|(_, ring)| ring.as_ref().is_some_and(|ring| ring.epoch() > 0)))
 }
 
 fn request_sender_kind(request: &PairRequestMessage) -> Result<SenderKind> {

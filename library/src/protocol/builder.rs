@@ -441,6 +441,10 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
     /// - [`Required`](KeyRotation::Required): as `Preferred`, and a pairing
     ///   with a peer that cannot or will not follow is refused.
     ///
+    /// Whatever the setting, a replica that predates key rotation (below
+    /// 1.0) is refused once any channel of the secret has moved past epoch 0,
+    /// since it would drop the epoch of the key it is sent.
+    ///
     /// Default: [`KeyRotation::Off`].
     pub fn with_key_rotation(mut self, mode: KeyRotation) -> Self {
         self.key_rotation = mode;

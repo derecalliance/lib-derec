@@ -866,8 +866,8 @@ async fn main() {
     // selection is driven by each helper's own served-transport preference,
     // not by the order the owner listed its offers in.
     //
-    // The owner rotates keys: each sharing round moves both helper channels
-    // to the next key epoch.
+    // The owner and both helpers rotate keys: each sharing round moves both
+    // helper channels to the next key epoch.
     let owner = Node::start(
         "owner",
         OWNER_ADDR,
@@ -877,16 +877,8 @@ async fn main() {
         true,
     )
     .await;
-    let helper_a = Node::start(
-        "helper-a",
-        HELPER_A_ADDR,
-        THRESHOLD,
-        tx.clone(),
-        None,
-        false,
-    )
-    .await;
-    let helper_b = Node::start("helper-b", HELPER_B_ADDR, THRESHOLD, tx, None, false).await;
+    let helper_a = Node::start("helper-a", HELPER_A_ADDR, THRESHOLD, tx.clone(), None, true).await;
+    let helper_b = Node::start("helper-b", HELPER_B_ADDR, THRESHOLD, tx, None, true).await;
 
     let channel_a = pair(&owner, &helper_a, ChannelId(1), &mut bus).await;
     let channel_b = pair(&owner, &helper_b, ChannelId(2), &mut bus).await;

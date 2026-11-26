@@ -31,6 +31,9 @@ use std::result;
 /// Whether this device advances channel keys, and whether it requires the
 /// peer to follow.
 ///
+/// Under every setting, a replica that predates key rotation (below 1.0) is
+/// refused once a channel key of the secret has moved past epoch 0.
+///
 /// Set with
 /// [`DeRecProtocolBuilder::with_key_rotation`](crate::protocol::DeRecProtocolBuilder::with_key_rotation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

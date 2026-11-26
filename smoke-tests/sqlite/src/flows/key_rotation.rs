@@ -28,12 +28,12 @@ pub async fn run() {
     let helper_a_db = Database::open_in_memory();
     let helper_b_db = Database::open_in_memory();
     let mut owner = Peer::rotating(owner_db.connection(), "Owner", OWNER_URI);
-    let mut helper_a = Peer::new(
+    let mut helper_a = Peer::rotating(
         helper_a_db.connection(),
         "HelperA",
         "https://helper-a-rotation.example.com",
     );
-    let mut helper_b = Peer::new(
+    let mut helper_b = Peer::rotating(
         helper_b_db.connection(),
         "HelperB",
         "https://helper-b-rotation.example.com",

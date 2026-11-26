@@ -176,8 +176,10 @@ pub const DEREC_CODE_FINGERPRINT_COMMITMENT_MISMATCH: i32 = 48;
 /// sent to the peer, and a fresh contact starts a new pairing.
 pub const DEREC_CODE_PAIRING_EXPIRED: i32 = 49;
 
-/// This device requires key rotation and the peer cannot follow it. The
-/// pairing is refused or abandoned. `DEREC_CATEGORY_PAIRING`.
+/// This device requires key rotation and the peer cannot follow it, or the
+/// peer is a replica that predates key rotation (below 1.0) and this device
+/// holds a channel key past epoch 0. The pairing is refused or abandoned.
+/// `DEREC_CATEGORY_PAIRING`.
 pub const DEREC_CODE_INCOMPATIBLE_KEY_ROTATION: i32 = 50;
 
 pub const DEREC_CODE_EMPTY_CHANNELS: i32 = 60;

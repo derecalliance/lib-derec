@@ -4526,8 +4526,8 @@ async fn run_key_rotation_flow() {
 
     const OWNER_URI: &str = "https://owner-rotation.example.com";
     let mut owner = Peer::rotating("owner", OWNER_URI);
-    let mut helper_a = Peer::new("helper-a", "https://helper-a-rotation.example.com");
-    let mut helper_b = Peer::new("helper-b", "https://helper-b-rotation.example.com");
+    let mut helper_a = Peer::rotating("helper-a", "https://helper-a-rotation.example.com");
+    let mut helper_b = Peer::rotating("helper-b", "https://helper-b-rotation.example.com");
     let channel_a = pair(&mut owner, &mut helper_a, ChannelId(1)).await;
     let channel_b = pair(&mut owner, &mut helper_b, ChannelId(2)).await;
     let channels = [channel_a, channel_b];

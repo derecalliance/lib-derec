@@ -153,16 +153,21 @@ const (
 	// response from such a peer is not answered. Minor versions are never a
 	// reason to refuse: within one major they only add.
 	StatusEnum_INCOMPATIBLE_PROTOCOL_VERSION StatusEnum = 15
-	// The recipient requires peers to follow key rotation, and the sender
-	// does not: it advertises no key rotation, has it disabled, or speaks a
-	// version that does not define it.
+	// The sender cannot take part in key rotation. The recipient refuses it
+	// when the recipient requires peers to follow key rotation and the sender
+	// advertises none, has it disabled, or speaks a version that does not
+	// define it. It also refuses a replica sender that predates key rotation
+	// (below 1.0) when the recipient holds a channel key past epoch 0, because
+	// the sender would drop the epoch of the key it is sent.
 	//
 	// Sent in place of a `PairResponseMessage` to a pairing request, before
 	// any channel is created.
 	//
-	// A requester that requires key rotation cannot know the responder's
-	// stance until the `PairResponseMessage`. It then abandons the pairing,
-	// and what the responder keeps depends on the requester's role.
+	// A requester cannot know the responder's stance until the
+	// `PairResponseMessage`. A requester that requires key rotation, or whose
+	// group has rotated and whose peer predates key rotation, then abandons
+	// the pairing, and what the responder keeps depends on the requester's
+	// role.
 	//
 	// An owner closes the new channel with an ordinary
 	// `UnpairRequestMessage`, which the responder may hold for approval.
