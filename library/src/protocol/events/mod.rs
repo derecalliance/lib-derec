@@ -19,6 +19,7 @@ use crate::{
     primitives::discovery::response::SecretVersionEntry,
     protocol::ChannelKey,
     protocol::types::{Target, UserSecret},
+    protocol_version::ProtocolVersion,
     types::ChannelId,
 };
 use derec_proto::{
@@ -2287,6 +2288,28 @@ pub enum DeRecEvent {
         /// member; `None` for a helper.
         replica_id: Option<u64>,
         reason: NotRestoredReason,
+    },
+
+    /// A peer's envelope carried a protocol version above the one stored for
+    /// it, and the stored version was raised to `to`. Emitted after the
+    /// message that showed it was handled, ahead of that message's own
+    /// events; a message that failed raises nothing.
+    ///
+    /// The stored version is what the peer advertised at pairing, or `0.0`
+    /// when it advertised none. It only rises: a lower version than the one
+    /// stored changes nothing and raises no event.
+    PeerVersionChanged {
+        /// The channel the message arrived on: the helper's channel, the
+        /// replica group's channel for a group member, or the handover
+        /// channel for a member still speaking there.
+        channel_id: ChannelId,
+        /// The member's `replica_id` when the peer is a replica group
+        /// member; `None` for a helper.
+        replica_id: Option<u64>,
+        /// The version stored before, `0.0` when none was stored.
+        from: ProtocolVersion,
+        /// The version now stored.
+        to: ProtocolVersion,
     },
 
     /// A pairing flow was initiated for `channel_id` with the local

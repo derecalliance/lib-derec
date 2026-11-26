@@ -4855,6 +4855,13 @@ async function runReplicaPairingAndSecretSyncFlow(): Promise<void> {
 }
 
 
+const RESERVED_INFO_KEYS = [
+  "derec.min_protocol_version",
+  "derec.protocol_version",
+  "derec.deprecated_below",
+  "derec.key_rotation",
+];
+
 /**
  * Asserts the `UpdateChannelInfo` flow end-to-end: owner mutates its
  * local communication_info + transport endpoint, broadcasts the change,
@@ -4895,8 +4902,9 @@ async function runUpdateChannelInfoFlow(): Promise<void> {
   }
   const announcedInfo = updateAction.updated_communication_info ?? {};
   if (
-    Object.keys(announcedInfo).length !== Object.keys(newInfo).length ||
-    Object.entries(newInfo).some(([k, v]) => announcedInfo[k] !== v)
+    Object.keys(announcedInfo).filter((k) => !k.startsWith("derec.")).length !== Object.keys(newInfo).length ||
+    Object.entries(newInfo).some(([k, v]) => announcedInfo[k] !== v) ||
+    RESERVED_INFO_KEYS.some((k) => (k !== "derec.protocol_version") !== (k in announcedInfo))
   ) {
     throw new Error(
       `ActionRequired(UpdateChannelInfo).updated_communication_info must match the announced map; got ${JSON.stringify(updateAction.updated_communication_info)}`,
@@ -4940,6 +4948,11 @@ async function runUpdateChannelInfoFlow(): Promise<void> {
       throw new Error(
         `helper's stored communication_info[${k}] must mirror the announced map; got ${helperStored.communication_info[k]}`,
       );
+    }
+  }
+  for (const k of RESERVED_INFO_KEYS) {
+    if (!(k in helperStored.communication_info)) {
+      throw new Error(`helper's stored communication_info must carry ${k}; got ${JSON.stringify(helperStored.communication_info)}`);
     }
   }
   console.log("  helper's stored transport.uri + communication_info mirror the update  ✓");

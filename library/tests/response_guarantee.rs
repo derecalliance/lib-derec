@@ -25,12 +25,13 @@ use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaInfo, ReplicaMember,
     ReplicaRole, ReplicaSecretPayload, Replicas, Secret, SecretValue, Share,
 };
+use derec_library::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
 use derec_library::protocol::{
     AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecFlow, DeRecProtocol,
     DeRecProtocolBuilder, DeRecSecretStore as _, DeRecShareStore as _, IgnoreReason, PendingAction,
     PendingActionKind, SecretKind,
 };
-use derec_library::protocol_version::ProtocolVersion;
+use derec_library::protocol_version::{CURRENT, ProtocolVersion};
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{
     ContactMode, DeRecMessage, DeRecResult, ErrorResponseMessage,
@@ -119,7 +120,10 @@ impl Rig {
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
                     transports: vec![endpoint(OWNER_URI)],
-                    communication_info: HashMap::new(),
+                    communication_info: HashMap::from([(
+                        DEREC_PROTOCOL_VERSION_KEY.to_owned(),
+                        CURRENT.to_string(),
+                    )]),
                     peer_role,
                     status: ChannelStatus::Paired,
                     created_at: now_secs(),

@@ -817,6 +817,13 @@
       "type": "PeerNotRestored"
     },
     {
+      "channel_id": "1057",
+      "from": "0.1",
+      "replica_id": "1058",
+      "to": "1.0",
+      "type": "PeerVersionChanged"
+    },
+    {
       "channel_id": "1059",
       "kind": 1,
       "trace_id": "1060",

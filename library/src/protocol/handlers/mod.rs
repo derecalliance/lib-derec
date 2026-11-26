@@ -29,6 +29,7 @@
 
 pub(super) mod discovery;
 pub(super) mod pairing;
+pub(super) mod peer_version;
 pub(super) mod recovery;
 pub(super) mod replicas;
 pub(super) mod restore;
@@ -51,7 +52,7 @@ use crate::{
         obligation::Obligation,
         stores::{StoreSet, Stores},
     },
-    types::ChannelId,
+    types::{ChannelId, ReplicaId},
 };
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_proto::{DeRecMessage, MessageBody};
@@ -230,6 +231,13 @@ pub(super) async fn handle<S: StoreSet>(
         }
     }
 
+    // Only a message that passed every gate shows the peer's own version.
+    let passed_gates = refused.is_none();
+    let author = match inner_message.route() {
+        Route::Replica(author) => ReplicaId::try_from(author).ok(),
+        Route::Helper => None,
+    };
+
     let outcome = match refused {
         Some(error) => Err(error),
         None => match &inner_message {
@@ -274,15 +282,35 @@ pub(super) async fn handle<S: StoreSet>(
         },
     };
 
-    match &obligation {
+    let events = match &obligation {
         Some(obligation) => {
-            Ok(
-                obligation::settle(stores, local, obligation, auto_respond_on_failure, outcome)
-                    .await,
-            )
+            obligation::settle(stores, local, obligation, auto_respond_on_failure, outcome).await
         }
-        None => outcome,
+        None => outcome?,
+    };
+
+    // The version is recorded once the message has been handled: a message
+    // that failed leaves it for the next one. A store failure here does not
+    // undo the handling, and the next message retries.
+    if !passed_gates {
+        return Ok(events);
     }
+    let seen = ProtocolVersion {
+        major: message.protocol_version_major,
+        minor: message.protocol_version_minor,
+    };
+    let raised = peer_version::raise(stores, local, channel_id, author, seen)
+        .await
+        .inspect_err(|_error| {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                channel_id = channel_id.0,
+                error = %_error,
+                "the peer's protocol version could not be recorded; the next message retries"
+            );
+        })
+        .unwrap_or_default();
+    Ok(raised.into_iter().chain(events).collect())
 }
 
 #[cfg_attr(

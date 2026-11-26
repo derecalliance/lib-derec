@@ -255,6 +255,7 @@ mod golden {
             Event::NoOp => "NoOp",
             Event::MessageIgnored { .. } => "MessageIgnored",
             Event::PeerNotRestored { .. } => "PeerNotRestored",
+            Event::PeerVersionChanged { .. } => "PeerVersionChanged",
             Event::PairingStarted { .. } => "PairingStarted",
             Event::DiscoveryStarted { .. } => "DiscoveryStarted",
             Event::DiscoveryFailed { .. } => "DiscoveryFailed",
@@ -588,6 +589,12 @@ mod golden {
                 channel_id: "1057".into(),
                 replica_id: Some("1058".into()),
                 reason: "NoTransports".into(),
+            },
+            Event::PeerVersionChanged {
+                channel_id: "1057".into(),
+                replica_id: Some("1058".into()),
+                from: "0.1".into(),
+                to: "1.0".into(),
             },
             Event::PairingStarted {
                 channel_id: "1059".into(),

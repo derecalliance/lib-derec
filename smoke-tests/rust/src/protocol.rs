@@ -7787,11 +7787,25 @@ async fn run_update_channel_info_flow() {
         new_uri,
         "helper's stored transport URI must reflect the announced update"
     );
-    assert_eq!(
-        *helper_channel.communication_info(),
-        new_info,
-        "helper's stored communication_info must mirror the announced map"
-    );
+    let stored_info = helper_channel.communication_info();
+    for (key, value) in &new_info {
+        assert_eq!(
+            stored_info.get(key),
+            Some(value),
+            "helper's stored communication_info must mirror the announced map"
+        );
+    }
+    for key in [
+        "derec.min_protocol_version",
+        "derec.protocol_version",
+        "derec.deprecated_below",
+        "derec.key_rotation",
+    ] {
+        assert!(
+            stored_info.contains_key(key),
+            "helper's stored communication_info must carry {key}, got {stored_info:?}"
+        );
+    }
 
     let empty_result = owner
         .protocol

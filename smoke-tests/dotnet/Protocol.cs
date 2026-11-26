@@ -4997,6 +4997,14 @@ internal static class Protocol
         Console.WriteLine("Orchestrator unpair flow test passed.");
     }
 
+    private static readonly string[] ReservedInfoKeys =
+    {
+        "derec.min_protocol_version",
+        "derec.protocol_version",
+        "derec.deprecated_below",
+        "derec.key_rotation",
+    };
+
     /// <summary>
     /// Asserts the `UpdateChannelInfo` flow end-to-end: owner mutates
     /// its local communication_info + transport endpoint, broadcasts
@@ -5053,8 +5061,9 @@ internal static class Protocol
             throw new InvalidOperationException(
                 $"UpdatedTransports must be the announced endpoints; got [{string.Join(", ", updatePrompt.UpdatedTransports ?? Array.Empty<TransportProtocol>())}]");
         if (updatePrompt.UpdatedCommunicationInfo is not { } announcedInfo
-            || announcedInfo.Count != newInfo.Count
-            || newInfo.Any(kv => !announcedInfo.TryGetValue(kv.Key, out var got) || got != kv.Value))
+            || announcedInfo.Keys.Count(k => !k.StartsWith("derec.", StringComparison.Ordinal)) != newInfo.Count
+            || newInfo.Any(kv => !announcedInfo.TryGetValue(kv.Key, out var got) || got != kv.Value)
+            || ReservedInfoKeys.Any(k => (k != "derec.protocol_version") != announcedInfo.ContainsKey(k)))
             throw new InvalidOperationException("UpdatedCommunicationInfo must be the announced map");
         Console.WriteLine("  helper's ActionRequired(UpdateChannelInfo) shows the announced endpoints + info  ✓");
         var helperUpdated = helperEvents.OfType<ChannelInfoUpdatedEvent>().FirstOrDefault()
@@ -5083,6 +5092,11 @@ internal static class Protocol
             if (!helperChannel.CommunicationInfo.TryGetValue(k, out var stored) || stored != v)
                 throw new InvalidOperationException(
                     $"helper's stored CommunicationInfo[{k}] must mirror the announced map; got {stored ?? "<null>"}");
+        }
+        foreach (var k in ReservedInfoKeys)
+        {
+            if (!helperChannel.CommunicationInfo.ContainsKey(k))
+                throw new InvalidOperationException($"helper's stored CommunicationInfo must carry {k}");
         }
         Console.WriteLine("  helper's stored Transport.Uri + CommunicationInfo mirror the update  ✓");
 

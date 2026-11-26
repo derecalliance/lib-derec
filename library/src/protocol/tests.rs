@@ -50,6 +50,8 @@ pub(crate) struct InMemChannelStore {
     pub(crate) links: Arc<Mutex<HashMap<(u64, u64), Vec<u64>>>>,
     /// When set, `remove_many` fails and removes nothing.
     pub(crate) fail_remove_many: Arc<Mutex<bool>>,
+    /// When set, `save` fails and writes nothing.
+    pub(crate) fail_save: Arc<Mutex<bool>>,
     /// How many times `save` and `save_many` were called.
     pub(crate) save_calls: Arc<Mutex<usize>>,
     pub(crate) save_many_calls: Arc<Mutex<usize>>,
@@ -97,6 +99,11 @@ impl DeRecChannelStore for InMemChannelStore {
 
     fn save(&mut self, sid: u64, record: ChannelRecord) -> ChannelStoreFuture<'_, ()> {
         *self.save_calls.lock().unwrap() += 1;
+        if *self.fail_save.lock().unwrap() {
+            return Box::pin(std::future::ready(Err(
+                crate::protocol::ChannelStoreError::Backend("channel store unavailable".into()),
+            )));
+        }
         self.insert(sid, record);
         Box::pin(future::ready(Ok(())))
     }

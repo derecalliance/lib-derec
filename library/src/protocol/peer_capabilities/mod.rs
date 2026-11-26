@@ -276,6 +276,33 @@ pub(crate) fn roster_communication_info(info: &HashMap<String, String>) -> HashM
     row
 }
 
+/// The entries of a peer's update that can change what is stored for it: its
+/// free-form entries, and the minimum version, deprecation threshold and
+/// key-rotation stance it states readably, normalised.
+///
+/// The peer's version, its replica id, any other reserved key and any
+/// unreadable value are not part of it. This is both what the application is
+/// shown for the update and what an accepted update stores.
+pub(crate) fn announced_info(incoming: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut info = strip_reserved(incoming);
+    if let Some(min) = readable::<ProtocolVersion>(incoming, DEREC_MIN_PROTOCOL_VERSION_KEY) {
+        info.insert(DEREC_MIN_PROTOCOL_VERSION_KEY.to_owned(), min);
+    }
+    if let Some(below) = readable::<ProtocolVersion>(incoming, DEREC_DEPRECATED_BELOW_KEY) {
+        info.insert(DEREC_DEPRECATED_BELOW_KEY.to_owned(), below);
+    }
+    if let Some(rotation) = readable::<PeerKeyRotation>(incoming, DEREC_KEY_ROTATION_KEY) {
+        info.insert(DEREC_KEY_ROTATION_KEY.to_owned(), rotation);
+    }
+    info
+}
+
+/// The normalised form of the value `info` states for `key`, or `None` when
+/// it states none or an unreadable one.
+fn readable<T: FromStr + ToString>(info: &HashMap<String, String>, key: &str) -> Option<String> {
+    info.get(key)?.parse::<T>().ok().map(|v| v.to_string())
+}
+
 fn version_or_default(info: &HashMap<String, String>, key: &str) -> ProtocolVersion {
     info.get(key)
         .and_then(|v| ProtocolVersion::from_str(v).ok())

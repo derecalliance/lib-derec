@@ -266,6 +266,10 @@
           "wire": "PeerNotRestored"
         },
         {
+          "name": "PeerVersionChanged",
+          "wire": "PeerVersionChanged"
+        },
+        {
           "name": "PrePairRejected",
           "wire": "PrePairRejected"
         },

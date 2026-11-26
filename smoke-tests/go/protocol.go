@@ -5157,9 +5157,12 @@ func runUpdateChannelInfo() {
 	assertTrue(ok && record.Helper != nil, "the helper channel must still exist after UpdateChannelInfo")
 	assertTrue(len(record.Helper.Transports) > 0 && record.Helper.Transports[0].URI == newURI,
 		"the helper's stored transport must be %s, got %+v", newURI, record.Helper.Transports)
-	assertTrue(len(record.Helper.CommunicationInfo) == len(newInfo) &&
-		record.Helper.CommunicationInfo["name"] == newInfo["name"] && record.Helper.CommunicationInfo["email"] == newInfo["email"],
+	assertTrue(record.Helper.CommunicationInfo["name"] == newInfo["name"] && record.Helper.CommunicationInfo["email"] == newInfo["email"],
 		"the helper's stored communication_info must mirror the announced map, got %v", record.Helper.CommunicationInfo)
+	for _, key := range []string{"derec.min_protocol_version", "derec.protocol_version", "derec.deprecated_below", "derec.key_rotation"} {
+		_, present := record.Helper.CommunicationInfo[key]
+		assertTrue(present, "the helper's stored communication_info must carry %s, got %v", key, record.Helper.CommunicationInfo)
+	}
 	fmt.Println("  the helper's stored record reflects the new endpoint and communication info  ✓")
 
 	_, err = owner.proto.Start(protocol.FlowKindUpdateChannelInfo, protocol.UpdateChannelInfoParams{

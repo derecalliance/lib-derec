@@ -19,9 +19,11 @@
 //! - Byte fields serialize as bytes: a JSON array of numbers over the FFI,
 //!   a `Uint8Array` over WASM.
 
+use crate::extensions::communication_info::CommunicationInfoExt as _;
 use crate::interop::protocol_names;
 use crate::protocol::RecoveryHelper;
 use crate::protocol::events::PendingActionKind;
+use crate::protocol::peer_capabilities::announced_info;
 use crate::protocol::types::ReplicaRole;
 use crate::protocol::utils::{pending_action_wire, reserved_keys::encode_replica_id};
 use crate::protocol::{
@@ -307,7 +309,11 @@ pub(crate) enum Event {
         unpair_memo: Option<String>,
         /// The communication info the peer is replacing its stored map with
         /// (UpdateChannelInfo only, and only when the update carries one —
-        /// an empty map clears it).
+        /// an empty map clears its free-form entries): those free-form
+        /// entries and the `derec.min_protocol_version`,
+        /// `derec.deprecated_below` and `derec.key_rotation` it states
+        /// readably, normalised. Its version, replica id, any other reserved
+        /// key and any unreadable value are not shown, as none is stored.
         #[serde(skip_serializing_if = "Option::is_none")]
         updated_communication_info: Option<HashMap<String, String>>,
         /// The endpoints the peer is moving to (UpdateChannelInfo only;
@@ -374,6 +380,18 @@ pub(crate) enum Event {
         /// [`not_restored_reason_label`] — `"NoTransports"` or
         /// `"ReplicaGroupDropped"`.
         reason: String,
+    },
+    /// The stored version of a peer was raised.
+    PeerVersionChanged {
+        channel_id: String,
+        /// Decimal `replica_id` of a replica group member; absent for a
+        /// helper.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replica_id: Option<String>,
+        /// `"<major>.<minor>"`.
+        from: String,
+        /// `"<major>.<minor>"`.
+        to: String,
     },
     PairingStarted {
         channel_id: String,
@@ -1016,10 +1034,10 @@ impl Event {
                 };
                 let (updated_communication_info, updated_transports) = match action.action() {
                     Action::Request(ChannelRequest::UpdateChannelInfo(request)) => (
-                        request.communication_info.as_ref().map(|info| {
-                            use crate::extensions::communication_info::CommunicationInfoExt as _;
-                            info.to_map()
-                        }),
+                        request
+                            .communication_info
+                            .as_ref()
+                            .map(|info| announced_info(&info.to_map())),
                         request
                             .supported_transports
                             .iter()
@@ -1105,6 +1123,17 @@ impl Event {
                 channel_id: channel_id.0.to_string(),
                 replica_id: replica_id.map(encode_replica_id),
                 reason: not_restored_reason_label(reason).to_owned(),
+            },
+            DeRecEvent::PeerVersionChanged {
+                channel_id,
+                replica_id,
+                from,
+                to,
+            } => Self::PeerVersionChanged {
+                channel_id: channel_id.0.to_string(),
+                replica_id: replica_id.map(encode_replica_id),
+                from: from.to_string(),
+                to: to.to_string(),
             },
             DeRecEvent::PairingStarted {
                 channel_id,
@@ -1540,7 +1569,6 @@ mod tests {
     /// update re-routes all later traffic on the channel.
     #[test]
     fn an_update_channel_info_action_shows_what_would_change() {
-        use crate::extensions::communication_info::CommunicationInfoExt as _;
         let json = action_required(
             PendingAction::request(
                 ChannelId(7),
@@ -1588,6 +1616,42 @@ mod tests {
             }),
         );
         assert!(json.get("updated_communication_info").is_none());
+    }
+
+    /// The application is shown only what the update can change in storage:
+    /// the peer's version, replica id and unreadable statements are not
+    /// stored, so they are not shown.
+    #[test]
+    fn an_update_channel_info_action_shows_only_what_would_be_stored() {
+        let json = action_required(
+            PendingAction::request(
+                ChannelId(7),
+                9,
+                ChannelRequest::UpdateChannelInfo(derec_proto::UpdateChannelInfoRequestMessage {
+                    communication_info: Some(derec_proto::CommunicationInfo::from_map(
+                        &HashMap::from([
+                            ("name".to_owned(), "Alice".to_owned()),
+                            ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                            ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+                            ("derec.replica_id".to_owned(), "5".to_owned()),
+                            (
+                                "derec.min_protocol_version".to_owned(),
+                                "garbage".to_owned(),
+                            ),
+                        ]),
+                    )),
+                    ..Default::default()
+                }),
+            )
+            .sealed_with(&crate::protocol::ChannelKey {
+                epoch: 0,
+                key: crate::types::SharedKey::new([0; 32]),
+            }),
+        );
+        assert_eq!(
+            json["updated_communication_info"],
+            serde_json::json!({ "name": "Alice", "derec.key_rotation": "enabled" })
+        );
     }
 
     /// Both the FFI and WASM bridges serialize through
