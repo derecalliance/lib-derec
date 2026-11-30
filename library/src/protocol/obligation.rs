@@ -36,6 +36,7 @@ use crate::error_codes;
 use crate::extensions::channel_store;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
+use crate::primitives::pairing::PairingError;
 use crate::protocol::context::Local;
 use crate::protocol::events::{
     Action, DeRecEvent, FailedRequest, PendingAction, PendingActionKind, ReplyTarget,
@@ -640,7 +641,7 @@ fn failure_body(
             handlers::discovery::failure_response(local, r, status, memo)
         }
         FailedRequest::GetShare(r) => handlers::recovery::failure_response(local, r, status, memo),
-        FailedRequest::Unpair(_) => handlers::unpairing::failure_response(status, memo),
+        FailedRequest::Unpair(r) => handlers::unpairing::failure_response(r, status, memo),
         FailedRequest::UpdateChannelInfo(_) => {
             handlers::update_channel_info::failure_response(status, memo)
         }
@@ -653,6 +654,16 @@ fn failure_body(
         }),
     }
 }
+
+/// The memo a request from a peer whose protocol version this device does
+/// not accept is answered with.
+pub(crate) const INCOMPATIBLE_VERSION_MEMO: &str = "the sender's protocol version is not supported";
+
+/// The memo a pairing request from a peer that cannot follow key rotation is
+/// answered with when this device requires it, or holds rotated keys and the
+/// sender predates key rotation.
+pub(crate) const INCOMPATIBLE_KEY_ROTATION_MEMO: &str =
+    "this device requires key rotation, or holds rotated keys the sender cannot read";
 
 /// The status and memo a failure is answered with.
 ///
@@ -672,6 +683,14 @@ pub(crate) fn failure_status(error: &Error) -> (StatusEnum, &'static str) {
         Error::Transport(_) => (
             StatusEnum::UnsupportedTransportProtocol,
             "a transport endpoint in the request was refused",
+        ),
+        Error::IncompatibleProtocolVersion { .. } => (
+            StatusEnum::IncompatibleProtocolVersion,
+            INCOMPATIBLE_VERSION_MEMO,
+        ),
+        Error::Pairing(PairingError::IncompatibleKeyRotation { .. }) => (
+            StatusEnum::IncompatibleKeyRotation,
+            INCOMPATIBLE_KEY_ROTATION_MEMO,
         ),
         _ => (StatusEnum::Fail, GENERIC_FAILURE_MEMO),
     }

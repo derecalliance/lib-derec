@@ -30,6 +30,7 @@ Alliance**.
 - [Helper-side admission control](#helper-side-admission-control)
 - [Protocol flows](#protocol-flows)
 - [Replica flows](#replica-flows)
+- [Compatibility with older versions](#compatibility-with-older-versions)
 - [Correlation and routing on the wire](#correlation-and-routing-on-the-wire)
 - [Storage and transport traits](#storage-and-transport-traits)
 - [Choosing backends at run time](#choosing-backends-at-run-time)
@@ -226,18 +227,20 @@ loop {
                     println!("recovered {} ({}B)", entry.name, entry.data.len());
                 }
                 // Nothing has been written yet: show the user what was
-                // recovered, or ask them, before committing it. If
-                // `secret.replicas` names live members, join that group
-                // instead (see "Recover, then restore or join"). Call
-                // `restore` on this same `protocol` — the one that ran
-                // recovery and still holds the recovery-mode channels it
-                // unpairs. `restore` commits the recovered Secret into this
-                // `secret_id`'s stores, wipes the throwaway recovery-mode
-                // channels and reseats canonical helper / replica state at
-                // the recovered version. `newest_version` is the newest
-                // version any helper reported in Discovery. See
-                // `DeRecProtocol::restore`.
-                protocol.restore(&secret, recovered_version, newest_version).await?;
+                // recovered, or ask them, before committing it. If the user
+                // still has another device, pair it as a replica instead
+                // (see "Recover, then restore or join"). Call `restore` on
+                // this same `protocol` — the one that ran recovery and
+                // still holds the recovery-mode channels. `restore` commits
+                // the recovered Secret into this `secret_id`'s stores,
+                // keeps the recovery channels named in `keep` in place of
+                // their helpers' old channels, wipes the other recovery
+                // channels and reseats helper state at the recovered
+                // version. `newest_version` is the newest version any
+                // helper reported in Discovery. See `DeRecProtocol::restore`.
+                protocol
+                    .restore(&secret, recovered_version, newest_version, &keep)
+                    .await?;
             }
             // ... handle other events the application cares about.
             _ => {}
@@ -252,20 +255,19 @@ A complete working example lives in the repository's end-to-end tests; see
 ### Recover, then restore or join
 
 `SecretRecovered` writes nothing, so the application decides between restore
-and join before committing. When `secret.replicas` names a group with live
-members other than the lost device, do not restore: tell the user and offer to
-join the group as a new replica — pair with a live member, confirm the
-fingerprint, run `start(DeRecFlow::ReplicaDiscovery)`. With no live member,
-restore. The reasons:
+and join before committing. Restore is for an owner that lost access to its
+other devices. When the user still has one, do not restore: pair the new
+device with it as a replica — pair, confirm the fingerprint, run
+`start(DeRecFlow::ReplicaDiscovery)`.
 
-- Neither path gives this device the proofs of earlier versions, so it cannot
-  verify them. Restore writes none. A joining device gets only the share map
-  of the single version each push or catch-up carries. The live members keep
-  the proofs they hold.
-- A restored device cannot publish, or answer a member's catch-up, until the
-  application configures a `replica_id` the roster names.
-- Joining adds the device to the group as a new member. Restoring next to
-  live replicas makes a second device claim the lost device's role.
+`restore` never carries the recovered replica group forward. Each member is
+reported as `PeerNotRestored { reason: NotRestoredReason::ReplicaGroupDropped,
+.. }`, and the restored device publishes as a lone owner. Tell the user which
+devices the group had — `secret.replicas` names each member with the
+`communication_info` it advertised when it paired — and that any of them
+still in reach joins this device again by pairing. No message is sent to the
+old members; they lose access to the helpers once the old helper channels are
+retired (see "Retire the old channels").
 
 See
 [Restore or join](https://derec-alliance.gitbook.io/docs/concepts/replicas/restore-or-join).
@@ -309,19 +311,31 @@ on `start(ProtectSecret)`. A roster written before the threshold was recorded
 carries none, and `with_threshold` applies:
 
 ```rust,ignore
+// `keep` pairs each roster helper with the recovery channel kept in its
+// place (see "Retire the old channels").
 let restore_events = protocol
-    .restore(&secret, recovered_version, newest_version)
+    .restore(&secret, recovered_version, newest_version, &keep)
     .await?;
 // A roster helper with no endpoint gets no channel and is reported here
 // instead; naming it in `weights` below would fail the publish with
-// `InvalidWeight`.
+// `InvalidWeight`. Replica group members are reported here too.
 let not_restored: std::collections::HashSet<ChannelId> = restore_events
     .iter()
     .filter_map(|e| match e {
-        DeRecEvent::PeerNotRestored { channel_id, .. } => Some(*channel_id),
+        DeRecEvent::PeerNotRestored {
+            channel_id,
+            replica_id: None,
+            ..
+        } => Some(*channel_id),
         _ => None,
     })
     .collect();
+// The channel each roster helper is now paired on.
+let paired_on = |roster: u64| {
+    keep.iter()
+        .find(|k| k.roster_channel_id == ChannelId(roster))
+        .map_or(ChannelId(roster), |k| k.recovery_channel_id)
+};
 // Re-publish so this device holds tracking shares of its own.
 protocol.start(DeRecFlow::ProtectSecret {
     secrets: secret.secrets.clone(),
@@ -332,7 +346,7 @@ protocol.start(DeRecFlow::ProtectSecret {
         .helpers
         .iter()
         .filter(|h| !not_restored.contains(&ChannelId(h.channel_id)))
-        .map(|h| (ChannelId(h.channel_id), h.weight.max(1)))
+        .map(|h| (paired_on(h.channel_id), h.weight.max(1)))
         .collect(),
     // Keep the restored threshold.
     threshold: None,
@@ -340,11 +354,43 @@ protocol.start(DeRecFlow::ProtectSecret {
 // Now verifiable, at recovered_version + 1.
 ```
 
-If the recovered roster carries a replica group, that publish additionally
-needs a `replica_id` the roster names — `restore` does not adopt one,
-since claiming the lost device's identity is a takeover with its own
-convergence rules. Without it the publish fails with
-`Error::ReplicaIdNotConfigured` and no share reaches any helper.
+### Retire the old channels
+
+After recovering, the device holds two channels to every helper that served a
+share: the old one in the recovered roster, whose key every lost device still
+holds, and the recovery channel it paired on, whose key only this device
+holds. Keep the recovery channel and retire the old one, so the lost devices
+are cut off from the helpers:
+
+1. **Map the channels.** Every version a helper reports in Discovery
+   (`SecretsDiscovered`) names the channel its share is stored on. On a
+   recovery channel that is the old roster channel it replaces. Use only an id
+   that names a helper in the recovered roster.
+2. **Restore keeping the recovery channels.** Pass one `KeepRecoveryChannel {
+   roster_channel_id, recovery_channel_id }` per helper. Restore does not
+   write the old channel, keeps the recovery channel with the roster weight,
+   and does not unpair it. A helper that served no share has no recovery
+   channel: it is restored on its old channel, and the application may unpair
+   it before publishing.
+3. **Publish.** `start(ProtectSecret)` stores a fresh version on every kept
+   channel. Key `weights` by the kept recovery channel ids.
+4. **Unpair the old channels.** Once a helper has confirmed the new version,
+   `start(DeRecFlow::Unpair { channel_id: recovery, linked_channel_id:
+   Some(old), .. })` asks it to drop the old channel. The request travels on
+   the recovery channel; the helper refuses it while no share is stored there,
+   and while the old channel is not linked to it. The flow's events name the
+   old channel.
+
+A lost device that is still running gets no answer from a helper afterwards:
+the helper holds no key for the old channel, so it cannot reply, and the
+device's rounds time out.
+
+A helper below 1.0 reports `channel_id` `0` (unknown) in Discovery and
+cannot take a linked unpair (`Error::UnsupportedByPeer`). Leave it out of
+`keep_recovery_channels`: `restore` writes it on its old channel and tears
+the recovery channel down. To cut the lost devices off from it, unpair the
+old channel with an ordinary unpair, which every version understands, and
+pair with it again.
 
 ---
 
@@ -370,7 +416,9 @@ Optional setters have defaults:
 | `with_parameter_range(range)` | unset | Advertised protocol parameter bounds, checked for overlap at pairing time. A helper also enforces its own `minShareSize`/`maxShareSize` on every inbound share (see [Helper-side admission control](#helper-side-admission-control)). |
 | `with_max_subshares(max)` | unset (no cap) | Cap on a sharing round's total subshares (the sum of the Helpers' weights). Checked at sharing only, never at recovery; must be `>= threshold`. See [Weighted helpers](#weighted-helpers). |
 | `with_auto_respond_on_failure(bool)` | `false` | Who answers an inbound request whose handling failed. If `true`, the library sends the response itself; if `false`, it reports `RequestFailed` with a token the app passes to `reject`. See [Failed requests](#failed-requests). |
-| `with_key_rotation(bool)` | `false` | Whether this device advances channel keys one epoch (`K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" ‖ be32(e+1))`): each helper channel in every sharing round that reaches the threshold, and the replica group channel on every publish to replicas. Off keeps the current key, never the pairing one. Peers follow on their own. |
+| `with_key_rotation(KeyRotation)` | `KeyRotation::Off` | Whether this device advances channel keys one epoch (`K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" ‖ be32(e+1))`): each helper channel in every sharing round that reaches the threshold, and the replica group channel on every publish to replicas, on every channel whose peer also rotates. `Preferred` rotates with every peer that follows; `Required` also refuses to pair with one that does not. Off keeps the current key, never the pairing one. Following a peer needs no setting. See [Key rotation](#key-rotation). |
+| `with_sharing_after_pairing(bool)` | `true` | Whether a completed helper pairing (for `NoKeys`, a confirmed fingerprint) starts a share round on its own. Off, the application publishes with `start(ProtectSecret)`. See [After a pairing](#after-a-pairing). |
+| `with_discovery_after_pairing(bool)` | `false` | Whether the owner sends a Discovery request to each newly paired helper, so the application can confirm the pairing before sharing. See [After a pairing](#after-a-pairing). |
 | `with_unpair_ack(ack)` | `UnpairAck::Required` | Whether the unpair initiator waits for the peer's `Ok` before dropping local state. |
 | `with_auto_reply_to(bool)` | `false` | If `true`, every outbound request stamps `replyTo = own_transport` so the responder routes the reply back to this node — even if the channel's stored peer endpoint points elsewhere. Useful for replica scenarios. See [Correlation and routing on the wire](#correlation-and-routing-on-the-wire). |
 
@@ -435,7 +483,9 @@ SDK, is:
   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
   "auto_accept": { "pairing": true, "store_share": true },
   "auto_respond_on_failure": false,
-  "key_rotation": false,
+  "key_rotation": "off",
+  "sharing_after_pairing": true,
+  "discovery_after_pairing": false,
   "auto_reply_to": false,
   "unpair_ack": "required",
   "unsafe_connection": false,
@@ -530,7 +580,8 @@ before any target-level events are emitted.
   share was collected. A recovery reconstructs nothing until every helper it
   asked has answered, or `timeouts.get_share_response_secs` has passed since
   the requests went out (each silent helper is then reported as
-  `RecoverSecretFailed { …, error: "timeout" }`). It then decides exactly
+  `RecoverSecretFailed { …, reason: RecoverFailureReason::TimedOut }`). It
+  then decides exactly
   once:
   - `SecretRecovered { secret: Secret }` (typed; `secret.secrets` is the
     list of `UserSecret` the owner protected, alongside the captured
@@ -573,7 +624,7 @@ before any target-level events are emitted.
   damaged or compromised helper — e.g. offer to unpair it. A share that
   only disagrees with the others is never reported here: it is a dispute,
   not evidence against its helper
-- `Unpaired { channel_id }` / `UnpairRejected { channel_id, status, memo }` /
+- `Unpaired { channel_id, acknowledged }` / `UnpairRejected { channel_id, status, memo }` /
   `UnpairFailed { channel_id, error }` — emitted by `restore` when an
   ephemeral recovery channel's teardown could not be delivered. The restore
   has already committed, so local state is dropped anyway and an
@@ -617,7 +668,8 @@ This device keeps a proof of each helper's share (the exact bytes it sent)
 so it can check that helper's answers later. A stored proof is always one
 of two things: confirmed by its helper (`ShareConfirmed`), or part of a
 sharing round still open. When a round settles a channel as failed — the
-helper rejected the share (`ShareRejected`) or the round timed out — that
+helper rejected the share or the round timed out (`ShareRejected`, with
+`reason` `Refused` or `TimedOut`) — that
 channel's proof for the round's version is deleted, and a late
 `ShareConfirmed` for it is still emitted but stores nothing.
 
@@ -682,7 +734,7 @@ ignored this way.
 
 ### Key rotation
 
-With `with_key_rotation(true)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, so the setting is the owner's alone (`key_rotation` in a config). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `IgnoreReason::KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. A 0.0.x peer cannot follow a rotated channel: it must upgrade and re-pair. An application using primitives directly follows a rotated channel itself; see [`sequence` — the channel key's epoch](#sequence--the-channel-keys-epoch).
+With `with_key_rotation(KeyRotation::Preferred)` or `Required`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own (`key_rotation` in a config: `"off"`, `"preferred"` or `"required"`). Both ends must rotate: `Off` advertises `disabled`, the others `enabled`, and a helper channel advances only when the helper advertised `enabled`, speaks 1.0 or later, and every other replica group member does too; the group channel only when every other member does. `Required` also refuses at pairing a peer that does not follow (`INCOMPATIBLE_KEY_ROTATION`, `PairingError::IncompatibleKeyRotation`), and whatever the setting a replica below 1.0 is refused once a channel key has moved. See [Compatibility with older versions](#compatibility-with-older-versions). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `IgnoreReason::KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. No channel a 0.x device holds is rotated. An application using primitives directly follows a rotated channel itself; see [`sequence` — the channel key's epoch](#sequence--the-channel-keys-epoch).
 
 ### Replays and reflections
 
@@ -977,7 +1029,7 @@ for event in protocol.process(&wire_bytes).await? {
 ```
 
 The owner receives a `StoreShareResponse` carrying that status and memo,
-surfacing as `ShareRejected { channel_id, version, status, memo }` on its
+surfacing as `ShareRejected { channel_id, version, reason: Refused, status, memo }` on its
 side — so a refusal is attributable rather than a silent timeout.
 
 Status codes for the common cases:
@@ -1067,7 +1119,8 @@ not name receives one subshare. The intended flow:
    weights unchanged. A Helper left out returns to 1, which silently undoes
    the user's choice.
 3. Only the publishes the library starts on its own, after pairing and after
-   a fingerprint is confirmed, reuse the stored weights by themselves.
+   a fingerprint is confirmed (see [After a pairing](#after-a-pairing)),
+   reuse the stored weights by themselves.
 
 Validation runs in `start` before anything is written or sent: every key must
 be a currently paired Helper channel of this secret, and every weight must
@@ -1327,7 +1380,117 @@ clocks, so clocks more than the lifetime apart cannot pair. Two starts on
 one contact are still the application's to reconcile: the scanner keeps only
 the last request's keys, so accepting the earlier one leaves a channel the
 scanner cannot open. Confirming a new pairing before relying on it catches
-both.
+both; see [After a pairing](#after-a-pairing).
+
+### After a pairing
+
+By default, when a helper pairing completes on the owner, the library starts
+a share round on its own: the latest snapshot is published as the next
+version to every paired helper, the new one included, with the stored
+weights and threshold. A `NoKeys` helper is published to when its
+fingerprint is confirmed instead, since its channel is `Pending` until then.
+The round's events come back with `PairingCompleted` (from `process` or
+`accept`) or from `verify_fingerprint`.
+
+Two builder switches decide what the library does at that moment instead:
+
+| Setter | Config key | Default | When on |
+|--------|------------|---------|---------|
+| `with_sharing_after_pairing(bool)` | `sharing_after_pairing` | `true` | Start a share round, as above. Off, the pairing only reports `PairingCompleted`, and the application shares when it decides, with `start(ProtectSecret)`. |
+| `with_discovery_after_pairing(bool)` | `discovery_after_pairing` | `false` | Send a Discovery request (`GetSecretIdsVersionsRequest`) to each newly paired helper — for `NoKeys`, when its fingerprint is confirmed. |
+
+The two are independent:
+
+| Sharing | Discovery | After a helper pairing |
+|---------|-----------|------------------------|
+| on | off | A share round starts (the default). |
+| off | off | Nothing is sent. The application publishes when it decides. |
+| off | on | Discovery is sent to the new helpers; nothing is shared until the application publishes. |
+| on | on | Discovery is sent and a share round starts. The round does not wait for the Discovery answer. |
+
+Both apply to helper pairings only, and only on the owner: the helper side of
+a pairing sends nothing. A replica pairing always publishes, since the
+joining device needs the vault. When one message completes several helper
+pairings, one Discovery covers exactly those channels.
+
+A helper that answers the Discovery request is confirmed: it reports
+`SecretsDiscovered`. A freshly paired helper holds nothing yet, so an empty
+list with status `Ok` is its normal answer. A Discovery request that cannot be
+sent is reported as `DiscoveryFailed` among the returned events; it does not
+fail `process`, `accept` or `verify_fingerprint`, and the pairing stays
+completed.
+
+```rust,ignore
+let protocol = DeRecProtocolBuilder::new(secret_id)
+    .with_stores(stores)
+    .with_transport(my_transport)
+    .with_own_transports(["https://my-node.example/derec"])
+    .with_sharing_after_pairing(false)
+    .with_discovery_after_pairing(true)
+    .build()?;
+```
+
+#### Do not trust an unconfirmed pairing
+
+A new pairing that has not been confirmed through Discovery is not to be
+trusted. A pairing can complete that the user never meant: an `accept` that
+arrives late, two starts on one contact, or a scanner that lost its state
+after sending its request. Sharing to such a channel gives that peer a share
+of the secret, and records it in the roster the secret carries — its channel
+key and endpoints — so every later recovery restores a channel to it.
+
+The safe pattern is to confirm, then share:
+
+1. Build the protocol with sharing off and Discovery on.
+2. Pair the helper. `PairingCompleted` arrives, and the library sends it a
+   Discovery request.
+3. Wait for `SecretsDiscovered` from the new helper (from each new helper,
+   when several were paired).
+4. Publish with `start(ProtectSecret)`, passing the stored weights.
+
+```rust,ignore
+for event in protocol.process(&wire_bytes).await? {
+    match event {
+        DeRecEvent::PairingCompleted { channel_id, .. } => {
+            awaiting_confirmation.insert(channel_id);
+        }
+        DeRecEvent::SecretsDiscovered { channel_id, .. }
+            if awaiting_confirmation.remove(&channel_id) =>
+        {
+            if awaiting_confirmation.is_empty() {
+                protocol.start(DeRecFlow::ProtectSecret {
+                    secrets: current_secrets.clone(),
+                    description: None,
+                    weights: stored_weights.clone(),
+                    threshold: None,
+                }).await?;
+            }
+        }
+        _ => {}
+    }
+}
+```
+
+A helper that never answers is never shared to; unpair it, or pair again.
+
+#### Pairing several helpers at once
+
+With sharing on, every completed pairing starts its own round and consumes
+its own version. An application that pairs several helpers in a row — at
+onboarding, say — can turn sharing off, pair them all, and publish once with
+`start(ProtectSecret)`: one round and one version, instead of one per
+pairing.
+
+#### The republish after an unpair is always on
+
+Removing a helper that held a share republishes to the helpers that remain
+(see [Unpairing](#unpairing)), whatever `sharing_after_pairing` says; no
+switch turns it off. An unpair is a request,
+not proof that the helper deleted anything: an unpaired helper may keep its
+share and its channel key. Only a fresh split, sent to the helpers that
+remain, makes that share useless. The publish is also how the owner's other
+devices (replicas) learn that the helper was removed. Without it, one of
+them could later send a new share to the removed helper.
 
 ---
 
@@ -1414,7 +1577,10 @@ This holds in every contact mode.
 
 Confirmation is also the moment the peer becomes reachable, so the current
 snapshot is published to it then — a `NoKeys` helper was not an eligible
-target at handshake time, and the pairing-time auto-publish skipped it.
+target at handshake time, and the pairing-time auto-publish skipped it. For a
+helper, that publish follows `with_sharing_after_pairing`, and with
+`with_discovery_after_pairing` on, the Discovery request is sent at
+confirmation too; see [After a pairing](#after-a-pairing).
 
 On a replica **destination**, confirming is also the decision to adopt the
 group's vault. Once the channel is `Paired`, the source's publish is
@@ -1539,6 +1705,124 @@ To resolve:
 
 A member that changes its endpoint or `communication_info` announces it by
 publishing too; see [On a replica member](#on-a-replica-member).
+
+---
+
+## Compatibility with older versions
+
+A 1.0 device works with peers on 0.0.10, 0.0.11 and 0.1.0, as owner, helper
+or replica-group member: `MIN_SUPPORTED` is `0.0` and `CURRENT` is `1.0`
+(`protocol_version`), and a peer above `CURRENT` is refused with
+`INCOMPATIBLE_PROTOCOL_VERSION`. On every channel the library uses the
+newest protocol both ends support: each 1.0 behaviour is used toward a peer
+only when that peer supports it. The full model is in the official docs,
+[Compatibility with older versions](https://derec-alliance.gitbook.io/docs/protocol-specification/compatibility).
+
+### Reserved keys
+
+Each device writes four reserved `communication_info` entries into every
+`PairRequestMessage` and `PairResponseMessage` it sends, and into every
+`UpdateChannelInfo` that carries `communication_info`:
+
+| Key | Value | A peer that sends none reads as |
+|---|---|---|
+| `derec.min_protocol_version` | `"major.minor"`, `effective_min_protocol_version()` | `0.0` |
+| `derec.protocol_version` | `"major.minor"`, `CURRENT` | `0.0` |
+| `derec.deprecated_below` | `"major.minor"`, `DEPRECATED_BELOW` | nothing deprecated |
+| `derec.key_rotation` | `"enabled"` or `"disabled"`, from `with_key_rotation` | `"unsupported"` |
+
+The receiver stores them in the peer's `HelperChannel` or `ReplicaMember`
+`communication_info`; a record stored before 1.0 carries none and reads as
+the defaults. The constants are in
+[`protocol::utils::reserved_keys`](https://docs.rs/derec-library/latest/derec_library/protocol/utils/reserved_keys/index.html).
+`peer_communication_info` on `PairingCompleted` and on a pairing
+`ActionRequired` carries only the peer's free-form entries; the reserved
+ones live on the stored record, so hide keys starting with `derec.` when
+showing a stored map. The published roster carries the four entries on every
+row, so a restored or hydrated record reads what the publisher stored, and
+so do the maps that come from a roster: `ReplicaSecretReceived`,
+`ReplicaSecretInstalled`, `SecretRecovered`, `RecoveryConflict` and
+`RecoveryHelper.communication_info`. Hide `derec.*` keys there too.
+
+The stored `derec.protocol_version` only rises: a message that passed every
+check (decrypted, authenticated, right channel and member) and whose envelope
+names a newer version raises it once handled, even when its handling failed
+and a request was answered as `RequestFailed` (a message refused at the
+checks, or a response that fails `process`, raises nothing). It is raised
+on the helper's record or on the member's row when a replica message names its
+author, and `DeRecEvent::PeerVersionChanged { channel_id, replica_id, from,
+to }` reports it. Nothing lowers it; a peer that downgrades is still
+treated as the newer version.
+
+### What changes toward a peer below 1.0
+
+| Behaviour | Toward a peer below 1.0 |
+|---|---|
+| Key rotation | No channel such a device holds advances; see [Key rotation](#key-rotation). A replica below 1.0 is refused at pairing (`INCOMPATIBLE_KEY_ROTATION`, `16`) once any channel key has moved past epoch 0, judged when its request arrives and again when it is accepted. |
+| Linked unpair | Refused locally with `Error::UnsupportedByPeer { feature: "linked_unpair", .. }` (code `19`); nothing is sent. |
+| Unpair `channelId` | `0` from an older peer means the channel the message arrived on. |
+| Discovery `VersionEntry.channelId` | `0` from an older helper means unknown. |
+| Removing a 0.0.x replica member | A confirmed (`Paired`) member is sent, after its notice, one copy that holds nothing, so it tears down. A member still `Pending` never held the vault and is sent the notice alone. |
+
+### Re-advertising
+
+Channels paired before an upgrade, and channels `restore` rebuilt from a
+roster published before 1.0, read the peer as `0.0` with rotation
+`unsupported`. The peer's next message raises the version; an
+`UpdateChannelInfo` with `communication_info: Some(..)` from the peer
+updates its minimum, deprecation point and rotation stance. The library
+never sends one on its own: start it after this device upgrades, after a
+restore, or on `PeerVersionChanged`. See
+[Updating channel info post-pairing](#updating-channel-info-post-pairing).
+
+Replica group members cannot re-advertise this way: `UpdateChannelInfo`
+does not apply on the group channel. A member's rotation stance comes from
+its pairing, or from a roster that member published: a publish updates only
+the publisher's own stance, to what it advertises now, and relays every other
+row as the publisher has it stored. So a replica group formed before 1.0 stays at its current key epoch
+on all its channels, the group channel and every helper channel, after its
+members upgrade, even with `Preferred` on every device: a member's version
+rises with its messages, but its stance stays `unsupported`. It stays there
+until every member has published at least once on 1.0, or has been removed
+and paired again. While only the source publishes, the group never rotates.
+
+A device that hydrates a roster takes each row's capabilities from the
+publisher's copy, except the version, which only rises. A stance, a
+helper's or a member's, that reached one device of the group can therefore
+be replaced by the older one in the next roster another member publishes.
+That older stance can only hold rotation back on the channel until the
+helper re-advertises or the member publishes again.
+
+### Compatibility warnings
+
+The library computes no compatibility status and writes no user-facing
+text. It gives the application the data: each peer's four entries in the
+records the application's channel store holds, and this device's
+`ProtocolVersion::current()`, `effective_min_protocol_version()` and
+`ProtocolVersion::deprecated_below()`, with `str::parse::<ProtocolVersion>()`
+and `Ord` for the stored `"major.minor"` strings. Look again at start-up,
+after an upgrade, and on `PeerVersionChanged`.
+
+| Condition | Meaning | Example message |
+|---|---|---|
+| peer `derec.protocol_version` < this device's effective minimum | this device no longer talks to it | "replica_1 and replica_2 will stop working because they are too old" |
+| peer `derec.protocol_version` < this device's `DEPRECATED_BELOW` | it stops working at this device's next floor raise | "helper_1 must be upgraded soon" |
+| this device's `CURRENT` < peer `derec.min_protocol_version` | it no longer talks to this device | "Upgrade to keep using helper_1" |
+| this device's `CURRENT` < peer `derec.deprecated_below` | this device stops working with it at the peer's next floor raise | "If you do not upgrade, you will soon not be able to communicate with helper_1" |
+
+A replica pairing refused with `INCOMPATIBLE_KEY_ROTATION` because the
+joining device is below 1.0 means that device's installed version is too
+old: say so, and pair again after it upgrades. The official docs,
+[Warn about peer versions](https://derec-alliance.gitbook.io/docs/getting-started/recommendations-for-applications#warn-about-peer-versions),
+walk through the checks.
+
+### Policy
+
+Each release stays compatible with the releases its `MIN_SUPPORTED`
+covers; 0.x stays supported until about 1.5.x. A version on its way out is
+first placed below `DEPRECATED_BELOW`, which peers learn from
+`derec.deprecated_below`, one release before `MIN_SUPPORTED` passes it.
+Every move is recorded in the CHANGELOG.
 
 ---
 
@@ -1696,7 +1980,7 @@ so implementations need no internal synchronization:
 | [`DeRecChannelStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecChannelStore.html) | Helper channels (keyed by `channel_id`), replica-group members (keyed by `replica_id`), and the channel-link graph. |
 | [`DeRecShareStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecShareStore.html) | Encoded share entries keyed by `(secret_id, channel_id, version)` — the `secret_id` *argument*, which is the partition every load filters by. `Share::secret_id` is a different value and routinely differs from it; see below. |
 | [`DeRecSecretStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecSecretStore.html) | Per-channel cryptographic material (shared keys, pairing secrets, pairing contacts, and the channel key ring, `SecretKind::KeyRing`, whose bytes are opaque and variable-length). |
-| [`DeRecUserSecretStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecUserSecretStore.html) | The latest user-facing secret snapshot per `secret_id` — what a freshly-paired peer is sent. |
+| [`DeRecUserSecretStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecUserSecretStore.html) | The latest user-facing secret snapshot per `secret_id` — what the next publish sends, including the one a completed pairing starts. |
 | [`DeRecStateStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecStateStore.html) | In-flight orchestrator state: verification challenges, recovery accumulators, pending unpairs, the active sharing round and catch-up. Must be durable in any deployment that can restart mid-flow. |
 | [`DeRecTransport`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecTransport.html) | Outbound envelope delivery to peers. |
 
@@ -2046,7 +2330,7 @@ Two details carry this, and both are easy to miss:
   one exchange, or concurrent requests mix their replies. This is the same
   per-request pattern a stateless deployment uses anyway.
 - **Correlation by `trace_id`.** Admitting a helper also republishes to every
-  *other* helper, so the buffer routinely holds messages for several peers.
+  *other* helper (unless `with_sharing_after_pairing` is off), so the buffer routinely holds messages for several peers.
   Responses echo the inbound envelope's `trace_id`;
   `derec_message::read_trace_id` tells them apart. Returning the whole buffer —
   or blindly returning its first entry — is the mistake to avoid.
@@ -2080,7 +2364,12 @@ pairing time. To propagate later changes, mutate local state with
 Per-field semantics:
 
 - `communication_info: Option<HashMap<String, String>>` — `None` leaves the
-  peer's stored map untouched. `Some(_)` replaces it; an empty map clears it.
+  peer's stored map untouched. `Some(_)` replaces its free-form entries; an
+  empty map clears them. `Some(_)` also carries this device's reserved
+  entries, which the peer stores in place of the ones it held (its version
+  excepted); see [Re-advertising](#re-advertising). On the receiver,
+  `PendingAction::updated_communication_info()` returns exactly what
+  accepting stores.
 - `own_transports: Vec<TransportProtocol>` — empty leaves the peer's stored
   endpoints untouched; otherwise it replaces them, in preference order.
 
@@ -2663,10 +2952,12 @@ in either case. Meanwhile the channel is `ChannelStatus::Unpairing`: it keeps
 its key, so the reply can be read, but no flow selects it, so a publish
 started in that window does not hand the departing helper a share. A
 non-`Ok` reply emits `UnpairRejected` and returns the channel to `Paired`.
-`restore` unpairs its recovery channels the same way, except that a refusal
-does not keep one: it emits `UnpairRejected`, then `Unpaired`, and the
-channel is dropped. Its helper also holds a restored channel, so keeping
-both would hand that helper two shares of every later split.
+`restore` unpairs its recovery channels the same way, marking them all
+`Unpairing` in one write, with one difference: a refusal does not keep the
+channel. `UnpairRejected` is reported and `Unpaired` follows, so the
+teardown never depends on the helper's answer. `Unpaired`'s `acknowledged`
+is `true` when the helper confirmed, and `false` when the window elapsed or
+the helper refused.
 
 `UnpairAck::NotRequired` drops local state immediately on `start(Unpair)`.
 The peer still answers, and since the channel is gone, `process` fails on
@@ -2851,11 +3142,15 @@ claim at most about 1030 times that size.
 ### The `derec.*` namespace in `CommunicationInfo` is library-owned
 
 `CommunicationInfo` is otherwise an opaque app-defined map, but every
-key under the `derec.` prefix is reserved for the protocol. Today the
-library owns `derec.replica_id`; future protocol additions will use the
-same namespace. Application code must not write any `derec.*` entry —
-the orchestrator silently overwrites or strips library-owned keys at
-the protocol boundary, and app-set values are lost without warning.
+key under the `derec.` prefix is reserved for the protocol. The library
+owns `derec.replica_id`, `derec.min_protocol_version`,
+`derec.protocol_version`, `derec.deprecated_below` and
+`derec.key_rotation`; future protocol additions will use the same
+namespace. Application code must not write any `derec.*` entry — the
+library strips them from every map it is given and writes its own, so
+app-set values are lost without warning. The peer's entries appear in the
+stored `communication_info`, where they describe the peer, and not on
+pairing events; see [Reserved keys](#reserved-keys).
 
 ---
 

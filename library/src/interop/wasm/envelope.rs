@@ -5,7 +5,7 @@
 //! `DeRecMessage` bytes. Mirrors the FFI shape in `crate::interop::ffi::envelope`.
 
 use crate::derec_message;
-use crate::interop::wasm::ts_bindings_utils::js_error;
+use crate::interop::wasm::ts_bindings_utils::{js_error, u64_arg};
 use wasm_bindgen::prelude::*;
 
 /// Overwrite `trace_id` on a primitive-produced envelope and return the
@@ -16,7 +16,8 @@ use wasm_bindgen::prelude::*;
 /// (the orchestrator-level `DeRecProtocol` already handles trace_id
 /// end-to-end on its own).
 #[wasm_bindgen(js_name = "envelope_apply_trace_id")]
-pub fn apply_trace_id(envelope_bytes: &[u8], trace_id: u64) -> Result<Vec<u8>, JsValue> {
+pub fn apply_trace_id(envelope_bytes: &[u8], trace_id: i128) -> Result<Vec<u8>, JsValue> {
+    let trace_id = u64_arg(trace_id, "trace_id")?;
     derec_message::apply_trace_id(envelope_bytes, trace_id)
         .map_err(|e| js_error("envelope_decode_error", e.to_string()))
 }

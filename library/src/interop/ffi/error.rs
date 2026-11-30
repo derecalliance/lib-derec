@@ -124,6 +124,17 @@ pub const DEREC_CODE_REPLICA_ID_CONFLICT: i32 = 16;
 /// pairing has been revoked; pair again. `DEREC_CATEGORY_PAIRING`.
 pub const DEREC_CODE_FINGERPRINT_MISMATCH: i32 = 17;
 
+/// The peer's protocol major version is outside the range this device
+/// accepts. A request from it was answered with
+/// `INCOMPATIBLE_PROTOCOL_VERSION`; a response from it is not answered.
+/// `DEREC_CATEGORY_INVALID_INPUT`.
+pub const DEREC_CODE_INCOMPATIBLE_PROTOCOL_VERSION: i32 = 18;
+
+/// The peer speaks a protocol version older than 1.0 and cannot carry the
+/// requested operation (a linked unpair), so it was refused before anything
+/// was sent. The error names the channel. `DEREC_CATEGORY_INVALID_INPUT`.
+pub const DEREC_CODE_UNSUPPORTED_BY_PEER: i32 = 19;
+
 pub const DEREC_CODE_ENCRYPTION: i32 = 20;
 pub const DEREC_CODE_KEYGEN: i32 = 21;
 pub const DEREC_CODE_FINISH_PAIRING_INITIATOR: i32 = 22;
@@ -169,6 +180,12 @@ pub const DEREC_CODE_FINGERPRINT_COMMITMENT_MISMATCH: i32 = 48;
 /// that arrives after it. Surfaced as [`DEREC_CATEGORY_PAIRING`]; nothing is
 /// sent to the peer, and a fresh contact starts a new pairing.
 pub const DEREC_CODE_PAIRING_EXPIRED: i32 = 49;
+
+/// This device requires key rotation and the peer cannot follow it, or the
+/// peer is a replica that predates key rotation (below 1.0) and this device
+/// holds a channel key past epoch 0. The pairing is refused or abandoned.
+/// `DEREC_CATEGORY_PAIRING`.
+pub const DEREC_CODE_INCOMPATIBLE_KEY_ROTATION: i32 = 50;
 
 pub const DEREC_CODE_EMPTY_CHANNELS: i32 = 60;
 pub const DEREC_CODE_DUPLICATE_CHANNEL_ID: i32 = 61;
@@ -303,7 +320,7 @@ pub(crate) fn from_restore_error(err: RestoreError) -> DeRecError {
             format!("restore conflict: channel(s) [{}]", id_list.join(", "))
         }
         RestoreError::Invariant(msg) => msg.to_string(),
-        RestoreError::AlreadyRestored => err.to_string(),
+        RestoreError::AlreadyRestored | RestoreError::InvalidKeptChannel(_) => err.to_string(),
     };
     let (category, code) = categorize(&Error::Restore(err));
     DeRecError {

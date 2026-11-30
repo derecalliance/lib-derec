@@ -6,7 +6,7 @@
 // value copied here. The Rust source is inlined by vite as a string.
 
 import { protocol_version } from "@derec-alliance/web";
-import coreSource from "../../../library/src/protocol_version.rs?raw";
+import coreSource from "../../../library/src/protocol_version/mod.rs?raw";
 
 function coreVersion(): { major: number; minor: number } {
   const m = /pub const CURRENT: ProtocolVersion = ProtocolVersion \{ major: (\d+), minor: (\d+) \}/.exec(

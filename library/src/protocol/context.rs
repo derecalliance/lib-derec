@@ -10,7 +10,9 @@
 //! [`PairingConfig`] carries what a peer is told at pairing time and is
 //! meaningless outside it.
 
+use crate::protocol::KeyRotation;
 use crate::protocol::obligation::Obligation;
+use crate::protocol_version::ProtocolVersion;
 use crate::transport::TransportPolicy;
 use crate::types::ChannelId;
 use crate::types::ReplicaId;
@@ -60,7 +62,10 @@ pub(crate) struct Local<'a> {
     /// Whether this device advances channel keys: helper channels in each
     /// sharing round that reaches the threshold, the group channel on each
     /// publish to replicas.
-    pub(crate) key_rotation: bool,
+    pub(crate) key_rotation: KeyRotation,
+    /// The lowest protocol version this device advertises: the higher of the
+    /// supported floor and the application's own floor.
+    pub(crate) min_protocol_version: ProtocolVersion,
 }
 
 impl Local<'_> {
@@ -157,6 +162,7 @@ macro_rules! local {
             communication_info: &$protocol.communication_info,
             parameter_range: $protocol.parameter_range.as_ref(),
             key_rotation: $protocol.key_rotation,
+            min_protocol_version: $protocol.min_protocol_version.at_least_min_supported(),
         }
     };
 }

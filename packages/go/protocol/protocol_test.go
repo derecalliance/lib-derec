@@ -68,6 +68,15 @@ func (s *inMemoryChannelStore) Save(secretID uint64, record ChannelRecord) error
 	return nil
 }
 
+func (s *inMemoryChannelStore) SaveMany(secretID uint64, records []ChannelRecord) error {
+	for _, r := range records {
+		if err := s.Save(secretID, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *inMemoryChannelStore) Remove(secretID, channelID, replicaID uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -205,6 +214,15 @@ func (s *inMemorySecretStore) Save(secretID, channelID uint64, value SecretValue
 	return nil
 }
 
+func (s *inMemorySecretStore) SaveMany(secretID uint64, entries []SecretValueEntry) error {
+	for _, e := range entries {
+		if err := s.Save(secretID, e.ChannelID, e.Value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *inMemorySecretStore) Remove(secretID, channelID uint64, kind SecretKind) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -329,6 +347,15 @@ func (s *inMemoryShareStore) Save(secretID uint64, channelID uint64, share Share
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.data[shareStoreKey{channelID, share.SecretID, share.Version}] = share
+	return nil
+}
+
+func (s *inMemoryShareStore) SaveMany(secretID uint64, entries []ShareEntry) error {
+	for _, e := range entries {
+		if err := s.Save(secretID, e.ChannelID, e.Share); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -457,6 +484,15 @@ func (s *inMemoryStateStore) Save(secretID uint64, item StateItem) error {
 		s.data[secretID] = make(map[string]StateItem)
 	}
 	s.data[secretID][stateKeyID(item.Key())] = item
+	return nil
+}
+
+func (s *inMemoryStateStore) SaveMany(secretID uint64, items []StateItem) error {
+	for _, item := range items {
+		if err := s.Save(secretID, item); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -712,8 +748,10 @@ func TestNew_RequiresEveryStoreAndTransport(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := tc.call(); err == nil {
-				t.Fatal("expected an error")
+			_, err := tc.call()
+			var de *derec.Error
+			if !errors.As(err, &de) || de.Category != derec.CategoryInvalidInput || de.Code != derec.CodeInvalidInput {
+				t.Fatalf("want the library's invalid-input error, got %v", err)
 			}
 		})
 	}

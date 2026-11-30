@@ -5,7 +5,7 @@ use crate::{
     interop::wasm::{
         primitives::helpers::{from_js, parse_shared_key, parse_transport_protocol_list, to_js},
         protocol::parse_weighted_channels,
-        ts_bindings_utils::js_error_from_lib,
+        ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
     },
     primitives::sharing::request,
     types::ChannelId,
@@ -41,11 +41,14 @@ pub struct ExtractResult {
 #[wasm_bindgen(js_name = "sharing_request_split")]
 pub fn split(
     channels: JsValue,
-    secret_id: u64,
-    version: u32,
+    secret_id: i128,
+    version: f64,
     secret_data: &[u8],
-    threshold: u32,
+    threshold: f64,
 ) -> Result<JsValue, JsValue> {
+    let secret_id = u64_arg(secret_id, "secret_id")?;
+    let version = u32_arg(version, "version")?;
+    let threshold = u32_arg(threshold, "threshold")?;
     let channels = parse_weighted_channels(channels)?;
 
     let request::SplitResult { shares } = request::split(
@@ -68,22 +71,27 @@ pub fn split(
 #[wasm_bindgen(js_name = "sharing_request_produce")]
 #[allow(clippy::too_many_arguments)]
 pub fn produce(
-    channel_id: u64,
-    version: u32,
-    secret_id: u64,
+    channel_id: i128,
+    version: f64,
+    secret_id: i128,
     committed_share: JsValue,
-    keep_version: u32,
+    keep_version: f64,
     description: String,
     shared_key: &[u8],
     // The epoch of `shared_key` in the channel's key chain, stamped into
     // the envelope's `sequence` so the receiver can pick the key.
-    epoch: u32,
+    epoch: f64,
     // Optional `TransportProtocol` (serialized JS object) telling the
     // responder where to send the response. Pass `null`/`undefined` to
     // leave it absent (the responder routes to the channel's stored peer
     // endpoint).
     reply_to: JsValue,
 ) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
+    let version = u32_arg(version, "version")?;
+    let secret_id = u64_arg(secret_id, "secret_id")?;
+    let keep_version = u32_arg(keep_version, "keep_version")?;
+    let epoch = u32_arg(epoch, "epoch")?;
     let shared_key = parse_shared_key(shared_key)?;
     let committed_share: CommittedDeRecShare = from_js(committed_share)?;
     let committed_share_proto: derec_proto::CommittedDeRecShare = committed_share.into();

@@ -55,17 +55,19 @@ mod stores;
 
 use std::collections::HashMap;
 
-use crate::interop::protocol_names::unpair_ack_from_name;
+use crate::interop::builder_dependency::BuilderDependency;
+use crate::interop::protocol_names::{key_rotation_from_name, unpair_ack_from_name};
 use crate::interop::recovered_secret;
 use crate::interop::strict_json::object_into;
 use crate::interop::wasm::primitives::pairing::ContactMessage as PairingContactMessage;
+use crate::interop::wasm::protocol_version::version_to_js;
 use crate::protocol_version::ProtocolVersion;
 use crate::{
-    interop::wasm::ts_bindings_utils::{js_error, js_error_from_lib},
+    interop::wasm::ts_bindings_utils::{js_error, js_error_from_lib, u32_arg},
     protocol::{
         AutoAcceptPolicy, DeRecFlow, DeRecProtocol, DeRecProtocolBuilder, DeRecProtocolConfig,
         TimeoutsConfig,
-        types::{Secret, Target, UserSecret},
+        types::{KeepRecoveryChannel, Secret, Target, UserSecret},
     },
     transport,
     types::{ChannelId, WeightedChannel},
@@ -238,25 +240,22 @@ impl DeRecProtocolBuilderWasm {
     pub fn with_stores(mut self, stores: JsValue) -> Result<DeRecProtocolBuilderWasm, JsValue> {
         // `Reflect::get` returns `undefined` for an absent key rather than
         // erroring, so a missing or explicit `null`/`undefined` store must
-        // be rejected here with the same message `build()` gives an unset
-        // store — otherwise it is stored as `Some(undefined)` and survives
-        // to construct a store wrapper over a value that isn't one.
-        let get = |key: &str, setter_name: &str| -> Result<JsValue, JsValue> {
+        // be rejected here with the error `build()` gives an unset store —
+        // otherwise it is stored as `Some(undefined)` and survives to
+        // construct a store wrapper over a value that isn't one.
+        let get = |key: &str, dependency: BuilderDependency| -> Result<JsValue, JsValue> {
             let value = Reflect::get(&stores, &JsValue::from_str(key))
                 .map_err(|e| js_error("decode_error", format!("missing {key}: {e:?}")))?;
             if value.is_undefined() || value.is_null() {
-                return Err(js_error(
-                    "builder_missing",
-                    format!("{setter_name} is required"),
-                ));
+                return Err(js_error_from_lib(dependency.missing()));
             }
             Ok(value)
         };
-        self.channel_store = Some(get("channelStore", "withChannelStore")?);
-        self.share_store = Some(get("shareStore", "withShareStore")?);
-        self.secret_store = Some(get("secretStore", "withSecretStore")?);
-        self.user_secret_store = Some(get("userSecretStore", "withUserSecretStore")?);
-        self.state_store = Some(get("stateStore", "withStateStore")?);
+        self.channel_store = Some(get("channelStore", BuilderDependency::ChannelStore)?);
+        self.share_store = Some(get("shareStore", BuilderDependency::ShareStore)?);
+        self.secret_store = Some(get("secretStore", BuilderDependency::SecretStore)?);
+        self.user_secret_store = Some(get("userSecretStore", BuilderDependency::UserSecretStore)?);
+        self.state_store = Some(get("stateStore", BuilderDependency::StateStore)?);
         Ok(self)
     }
 
@@ -390,17 +389,51 @@ impl DeRecProtocolBuilderWasm {
     /// [`crate::protocol::DeRecProtocolBuilder::with_min_protocol_version`].
     /// Default: 0.0.
     #[wasm_bindgen(js_name = withMinProtocolVersion)]
-    pub fn with_min_protocol_version(mut self, major: u32, minor: u32) -> DeRecProtocolBuilderWasm {
+    pub fn with_min_protocol_version(
+        mut self,
+        major: f64,
+        minor: f64,
+    ) -> Result<DeRecProtocolBuilderWasm, JsValue> {
+        let major = u32_arg(major, "major")?;
+        let minor = u32_arg(minor, "minor")?;
         self.config.min_protocol_version = Some(ProtocolVersion { major, minor });
+        Ok(self)
+    }
+
+    /// `mode` is exactly `"off"` (default), `"preferred"` or `"required"`,
+    /// naming the variants of [`crate::protocol::KeyRotation`]. Unless
+    /// `"off"`, the owner advances each helper channel whose helper follows
+    /// rotation one epoch in every sharing round that reaches the threshold,
+    /// and the replica group channel one epoch on every publish to replicas,
+    /// in both cases only while every replica group member follows rotation
+    /// too; `"required"` also refuses a pairing with a peer that cannot
+    /// follow.
+    #[wasm_bindgen(js_name = withKeyRotation)]
+    pub fn with_key_rotation(mut self, mode: String) -> Result<DeRecProtocolBuilderWasm, JsValue> {
+        self.config.key_rotation = Some(key_rotation_from_name(&mode).ok_or_else(|| {
+            js_error(
+                "invalid_key_rotation",
+                format!(
+                    "unknown key_rotation value: {mode:?}; expected \"off\", \"preferred\" or \"required\""
+                ),
+            )
+        })?);
+        Ok(self)
+    }
+
+    /// Whether a completed pairing with a Helper starts a sharing round on
+    /// its own. Default: true.
+    #[wasm_bindgen(js_name = withSharingAfterPairing)]
+    pub fn with_sharing_after_pairing(mut self, enabled: bool) -> DeRecProtocolBuilderWasm {
+        self.config.sharing_after_pairing = Some(enabled);
         self
     }
 
-    /// Whether the owner advances channel keys: each helper channel one epoch
-    /// in every sharing round that reaches the threshold, and the replica
-    /// group channel one epoch on every publish to replicas. Default: false.
-    #[wasm_bindgen(js_name = withKeyRotation)]
-    pub fn with_key_rotation(mut self, enabled: bool) -> DeRecProtocolBuilderWasm {
-        self.config.key_rotation = Some(enabled);
+    /// Whether a completed pairing with a Helper sends it a Discovery
+    /// request on its own. Default: false.
+    #[wasm_bindgen(js_name = withDiscoveryAfterPairing)]
+    pub fn with_discovery_after_pairing(mut self, enabled: bool) -> DeRecProtocolBuilderWasm {
+        self.config.discovery_after_pairing = Some(enabled);
         self
     }
 
@@ -568,27 +601,20 @@ impl DeRecProtocolBuilderWasm {
         Ok(self)
     }
 
-    /// Finalize the configuration. Throws if any of the required
-    /// setters was not called.
+    /// Finalize the configuration. Throws the core's `invalid_input` error,
+    /// naming the missing dependency, if a store or the transport was not
+    /// set.
     pub fn build(self) -> Result<DeRecProtocolWasm, JsValue> {
-        let channel_store = self
-            .channel_store
-            .ok_or_else(|| js_error("builder_missing", "withChannelStore is required"))?;
-        let share_store = self
-            .share_store
-            .ok_or_else(|| js_error("builder_missing", "withShareStore is required"))?;
-        let secret_store = self
-            .secret_store
-            .ok_or_else(|| js_error("builder_missing", "withSecretStore is required"))?;
-        let user_secret_store = self
-            .user_secret_store
-            .ok_or_else(|| js_error("builder_missing", "withUserSecretStore is required"))?;
-        let state_store = self
-            .state_store
-            .ok_or_else(|| js_error("builder_missing", "withStateStore is required"))?;
-        let transport = self
-            .transport
-            .ok_or_else(|| js_error("builder_missing", "withTransport is required"))?;
+        let require = |value: Option<JsValue>, dependency: BuilderDependency| {
+            value.ok_or_else(|| js_error_from_lib(dependency.missing()))
+        };
+        let channel_store = require(self.channel_store, BuilderDependency::ChannelStore)?;
+        let share_store = require(self.share_store, BuilderDependency::ShareStore)?;
+        let secret_store = require(self.secret_store, BuilderDependency::SecretStore)?;
+        let user_secret_store =
+            require(self.user_secret_store, BuilderDependency::UserSecretStore)?;
+        let state_store = require(self.state_store, BuilderDependency::StateStore)?;
+        let transport = require(self.transport, BuilderDependency::Transport)?;
         let builder = DeRecProtocolBuilder::new(self.secret_id)
             .with_channel_store(JsChannelStore(channel_store))
             .with_share_store(JsShareStore(share_store))
@@ -611,6 +637,15 @@ impl DeRecProtocolWasm {
     #[wasm_bindgen(js_name = "secretId")]
     pub fn secret_id(&self) -> u64 {
         self.secret_id
+    }
+
+    /// The lowest protocol version this device advertises as its minimum, as
+    /// `{ major, minor }`; see
+    /// [`crate::protocol::DeRecProtocol::effective_min_protocol_version`].
+    #[wasm_bindgen(js_name = "effectiveMinProtocolVersion")]
+    pub async fn effective_min_protocol_version(&self) -> Result<JsValue, JsValue> {
+        let version = self.inner.lock().await.effective_min_protocol_version();
+        version_to_js(version)
     }
 
     /// Single entry point for all three contact modes (`InlineKeys`,
@@ -957,7 +992,11 @@ impl DeRecProtocolWasm {
     /// `recoveredSecret` is the typed `Secret` object carried by the
     /// `SecretRecovered` event; pass it verbatim. `version` is the recovered
     /// version and `newestVersion` the newest one any helper reported; the
-    /// next publish is `newestVersion + 1`. A helper or member whose
+    /// next publish is `newestVersion + 1`. `keepRecoveryChannels` is an
+    /// array of `{ roster_channel_id, recovery_channel_id }`, both decimal
+    /// strings: each keeps that recovery channel in place of the roster
+    /// helper's old channel. Pass `[]` to restore every helper on its old
+    /// channel. A helper or member whose
     /// `transports` is empty, `null` or absent gets no channel; it is
     /// reported as a `PeerNotRestored` event in the returned array and the
     /// rest of the roster is restored. An absent or `null`
@@ -972,7 +1011,7 @@ impl DeRecProtocolWasm {
     /// | `restore_conflict` | Channels live at ids restore is about to write. The error        |
     /// |                    | carries `channel_ids: string[]` listing the collisions.          |
     /// | `invariant`        | The recovered `Secret` is internally inconsistent.               |
-    /// | `invalid_input`    | `newestVersion` is below `version`.                              |
+    /// | `invalid_input`    | `newestVersion` is below `version`, or a kept pair is invalid.   |
     /// | `invalid_recovered_secret` | `recoveredSecret` is malformed — e.g. a missing or       |
     /// |                    | non-decimal `channel_id` / `replica_id`.                         |
     /// | `store_error`      | A store call failed mid-restore; `category` names the store.     |
@@ -982,15 +1021,17 @@ impl DeRecProtocolWasm {
         recovered_secret: JsValue,
         version: JsValue,
         newest_version: JsValue,
+        keep_recovery_channels: JsValue,
     ) -> Result<JsValue, JsValue> {
         let version = js_number_to_u32(&version, "version")?;
         let newest_version = js_number_to_u32(&newest_version, "newest_version")?;
         let secret = parse_recovered_secret(recovered_secret)?;
+        let keep = parse_keep_recovery_channels(keep_recovery_channels)?;
         let rust_events = self
             .inner
             .lock()
             .await
-            .restore(&secret, version, newest_version)
+            .restore(&secret, version, newest_version, &keep)
             .await
             .map_err(js_error_from_lib)?;
         let js_events = Array::new();
@@ -999,6 +1040,14 @@ impl DeRecProtocolWasm {
         }
         Ok(js_events.into())
     }
+}
+
+fn parse_keep_recovery_channels(value: JsValue) -> Result<Vec<KeepRecoveryChannel>, JsValue> {
+    serde_wasm_bindgen::from_value::<Vec<recovered_secret::KeepRecoveryChannelIn>>(value)
+        .map_err(|e| js_error("decode_error", format!("keep_recovery_channels: {e}")))?
+        .into_iter()
+        .map(|keep| keep.into_keep().map_err(|e| js_error("decode_error", e)))
+        .collect()
 }
 
 fn parse_recovered_secret(value: JsValue) -> Result<Secret, JsValue> {
@@ -1326,7 +1375,19 @@ fn parse_flow(flow_kind: u32, params: JsValue) -> Result<DeRecFlow, JsValue> {
                 .map_err(|e| js_error("decode_error", format!("missing channel_id: {e:?}")))?;
             let channel_id = ChannelId(js_value_to_u64(channel_id_val)?);
             let memo = optional_string(&params, "memo")?;
-            Ok(DeRecFlow::Unpair { channel_id, memo })
+            let linked_channel_id = Reflect::get(&params, &JsValue::from_str("linked_channel_id"))
+                .unwrap_or(JsValue::UNDEFINED);
+            let linked_channel_id =
+                if linked_channel_id.is_undefined() || linked_channel_id.is_null() {
+                    None
+                } else {
+                    Some(ChannelId(js_value_to_u64(linked_channel_id)?))
+                };
+            Ok(DeRecFlow::Unpair {
+                channel_id,
+                memo,
+                linked_channel_id,
+            })
         }
         6 => {
             // UpdateChannelInfo

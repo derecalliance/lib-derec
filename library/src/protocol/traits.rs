@@ -170,6 +170,19 @@ pub trait DeRecSecretStore {
         value: SecretValue,
     ) -> SecretStoreFuture<'_, ()>;
 
+    /// Persist every `(channel_id, value)` in `entries`, in one call.
+    ///
+    /// The same as [`save`](DeRecSecretStore::save) applied to each entry:
+    /// an existing entry of the same kind under the same partition is
+    /// overwritten, and an empty list writes nothing. The library calls it
+    /// when it writes several secrets at once, so a backend that can write
+    /// them in one statement or transaction should.
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, SecretValue)>,
+    ) -> SecretStoreFuture<'_, ()>;
+
     /// Remove a secret for the given `(secret_id, channel_id)` pair.
     /// Idempotent: removing a non-existent entry is `Ok(())`.
     fn remove(
@@ -228,6 +241,19 @@ pub trait DeRecChannelStore {
 
     /// Persist a record, replacing any entry with the same key.
     fn save(&mut self, secret_id: u64, record: ChannelRecord) -> ChannelStoreFuture<'_, ()>;
+
+    /// Persist every record in `records`, in one call.
+    ///
+    /// The same as [`save`](DeRecChannelStore::save) applied to each record:
+    /// each replaces any entry with the same key, and an empty list writes
+    /// nothing. The library calls it when it writes several records at once,
+    /// so a backend that can write them in one statement or transaction
+    /// should.
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        records: Vec<ChannelRecord>,
+    ) -> ChannelStoreFuture<'_, ()>;
 
     /// Remove the record addressed by `query`.
     ///
@@ -342,8 +368,12 @@ pub trait DeRecChannelStore {
     /// **The library never writes links.** It is the helper-side application
     /// that recognises a returning owner — an out-of-band judgement the
     /// protocol cannot make — and records the link. The library only reads
-    /// the graph, in exactly two places, both helper-side responders:
-    /// answering `GetSecretIdsVersions` and answering `GetShare`.
+    /// the graph, in three places, all helper-side responders: answering
+    /// `GetSecretIdsVersions`, answering `GetShare`, and checking a linked
+    /// unpair, which may only name a channel linked to the one it arrives
+    /// on. A store may drop a channel's links when the channel is removed;
+    /// a retried linked unpair of a channel already dropped is still
+    /// answered.
     ///
     /// **Replica groups do not use it.** Members share one `channel_id` and
     /// are identified by [`crate::types::ReplicaId`], so there is nothing to link: a member
@@ -553,6 +583,18 @@ pub trait DeRecShareStore {
         share: Share,
     ) -> ShareStoreFuture<'_, ()>;
 
+    /// Persist every `(channel_id, share)` in `entries`, in one call.
+    ///
+    /// The same as [`save`](DeRecShareStore::save) applied to each entry,
+    /// keyed and refused the same way, and an empty list writes nothing. The
+    /// library calls it when it writes several shares at once, so a backend
+    /// that can write them in one statement or transaction should.
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()>;
+
     /// Drop every share stored under `(secret_id, channel_id)`. Used
     /// when an unpair flow tears down a channel. Idempotent.
     fn remove_channel(&mut self, secret_id: u64, channel_id: ChannelId)
@@ -658,9 +700,9 @@ pub trait DeRecShareStore {
 ///
 /// One `secret_id` maps to at most one [`UserSecrets`] entry — the most
 /// recent snapshot the application handed off via
-/// `start(FlowKind::ProtectSecret)`. The pair-completion auto-publish
-/// hook reads from here so a freshly-paired Helper or Replica receives
-/// the current secret without an explicit re-publish from the app.
+/// `start(FlowKind::ProtectSecret)`. The publishes the library starts on
+/// its own read from here: after a pairing (unless sharing after pairing is
+/// off for a Helper), after an unpair, and after a replica removal.
 ///
 /// # Executor independence
 ///
@@ -923,6 +965,14 @@ pub trait DeRecStateStore {
     /// with the caller-supplied `item`.
     fn save(&mut self, secret_id: u64, item: StateItem) -> StateStoreFuture<'_, ()>;
 
+    /// Persist every item in `items`, in one call.
+    ///
+    /// The same as [`save`](DeRecStateStore::save) applied to each item: each
+    /// replaces any row with the same key, and an empty list writes nothing.
+    /// The library calls it when it writes several rows at once, so a backend
+    /// that can write them in one statement or transaction should.
+    fn save_many(&mut self, secret_id: u64, items: Vec<StateItem>) -> StateStoreFuture<'_, ()>;
+
     /// Read the item at `(secret_id, key)`. Returns `Ok(None)` when no
     /// row exists. No side effects.
     fn load(&self, secret_id: u64, key: StateKey) -> StateStoreFuture<'_, Option<StateItem>>;
@@ -978,6 +1028,13 @@ impl<T: DeRecSecretStore + ?Sized> DeRecSecretStore for Box<T> {
     ) -> SecretStoreFuture<'_, ()> {
         (**self).save(secret_id, channel_id, value)
     }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, SecretValue)>,
+    ) -> SecretStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, entries)
+    }
     fn remove(
         &mut self,
         secret_id: u64,
@@ -1005,6 +1062,13 @@ impl<T: DeRecChannelStore + ?Sized> DeRecChannelStore for Box<T> {
     }
     fn save(&mut self, secret_id: u64, record: ChannelRecord) -> ChannelStoreFuture<'_, ()> {
         (**self).save(secret_id, record)
+    }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        records: Vec<ChannelRecord>,
+    ) -> ChannelStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, records)
     }
     fn remove(&mut self, secret_id: u64, query: ChannelQuery) -> ChannelStoreFuture<'_, bool> {
         (**self).remove(secret_id, query)
@@ -1082,6 +1146,13 @@ impl<T: DeRecShareStore + ?Sized> DeRecShareStore for Box<T> {
     ) -> ShareStoreFuture<'_, ()> {
         (**self).save(secret_id, channel_id, share)
     }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, entries)
+    }
     fn remove_channel(
         &mut self,
         secret_id: u64,
@@ -1133,6 +1204,9 @@ impl<T: DeRecStateStore + ?Sized> DeRecStateStore for Box<T> {
     fn save(&mut self, secret_id: u64, item: StateItem) -> StateStoreFuture<'_, ()> {
         (**self).save(secret_id, item)
     }
+    fn save_many(&mut self, secret_id: u64, items: Vec<StateItem>) -> StateStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, items)
+    }
     fn load(&self, secret_id: u64, key: StateKey) -> StateStoreFuture<'_, Option<StateItem>> {
         (**self).load(secret_id, key)
     }
@@ -1179,6 +1253,13 @@ impl<T: DeRecSecretStore + ?Sized> DeRecSecretStore for &mut T {
     ) -> SecretStoreFuture<'_, ()> {
         (**self).save(secret_id, channel_id, value)
     }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, SecretValue)>,
+    ) -> SecretStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, entries)
+    }
     fn remove(
         &mut self,
         secret_id: u64,
@@ -1206,6 +1287,13 @@ impl<T: DeRecChannelStore + ?Sized> DeRecChannelStore for &mut T {
     }
     fn save(&mut self, secret_id: u64, record: ChannelRecord) -> ChannelStoreFuture<'_, ()> {
         (**self).save(secret_id, record)
+    }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        records: Vec<ChannelRecord>,
+    ) -> ChannelStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, records)
     }
     fn remove(&mut self, secret_id: u64, query: ChannelQuery) -> ChannelStoreFuture<'_, bool> {
         (**self).remove(secret_id, query)
@@ -1283,6 +1371,13 @@ impl<T: DeRecShareStore + ?Sized> DeRecShareStore for &mut T {
     ) -> ShareStoreFuture<'_, ()> {
         (**self).save(secret_id, channel_id, share)
     }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, entries)
+    }
     fn remove_channel(
         &mut self,
         secret_id: u64,
@@ -1333,6 +1428,9 @@ impl<T: DeRecUserSecretStore + ?Sized> DeRecUserSecretStore for &mut T {
 impl<T: DeRecStateStore + ?Sized> DeRecStateStore for &mut T {
     fn save(&mut self, secret_id: u64, item: StateItem) -> StateStoreFuture<'_, ()> {
         (**self).save(secret_id, item)
+    }
+    fn save_many(&mut self, secret_id: u64, items: Vec<StateItem>) -> StateStoreFuture<'_, ()> {
+        (**self).save_many(secret_id, items)
     }
     fn load(&self, secret_id: u64, key: StateKey) -> StateStoreFuture<'_, Option<StateItem>> {
         (**self).load(secret_id, key)

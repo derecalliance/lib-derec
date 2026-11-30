@@ -2,10 +2,11 @@
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
 use super::*;
+use crate::extensions::communication_info::CommunicationInfoExt as _;
 use derec_proto::{
-    GetSecretIdsVersionsRequestMessage, GetShareRequestMessage, PrePairRequestMessage,
-    StoreShareRequestMessage, UnpairRequestMessage, UpdateChannelInfoRequestMessage,
-    VerifyShareRequestMessage,
+    CommunicationInfo, GetSecretIdsVersionsRequestMessage, GetShareRequestMessage,
+    PrePairRequestMessage, StoreShareRequestMessage, UnpairRequestMessage,
+    UpdateChannelInfoRequestMessage, VerifyShareRequestMessage,
 };
 
 fn channel_request(request: ChannelRequest) -> PendingAction {
@@ -86,6 +87,42 @@ fn pending_action_kind_round_trips_each_variant() {
         respond_to_failure_action().kind(),
         PendingActionKind::Failed
     );
+}
+
+/// The communication info an accepted update stores: free-form entries and
+/// the readable, normalised min, deprecated and rotation values. The peer's
+/// version, its replica id and unreadable values are left out. Any other
+/// action has none.
+#[test]
+fn updated_communication_info_is_what_an_accept_stores() {
+    let raw = HashMap::from([
+        ("name".to_owned(), "Renamed".to_owned()),
+        ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+        ("derec.replica_id".to_owned(), "00ff".to_owned()),
+        ("derec.min_protocol_version".to_owned(), "0.01".to_owned()),
+        ("derec.deprecated_below".to_owned(), "garbage".to_owned()),
+        ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+    ]);
+    let action = channel_request(ChannelRequest::UpdateChannelInfo(
+        UpdateChannelInfoRequestMessage {
+            communication_info: Some(CommunicationInfo::from_map(&raw)),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(
+        action.updated_communication_info(),
+        Some(HashMap::from([
+            ("name".to_owned(), "Renamed".to_owned()),
+            ("derec.min_protocol_version".to_owned(), "0.1".to_owned()),
+            ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+        ]))
+    );
+    assert_eq!(
+        update_channel_info_action().updated_communication_info(),
+        None
+    );
+    assert_eq!(store_share_action().updated_communication_info(), None);
+    assert_eq!(pre_pair_action().updated_communication_info(), None);
 }
 
 /// A failed request is only ever rejected, so no policy, however
@@ -255,6 +292,7 @@ mod golden {
             Event::NoOp => "NoOp",
             Event::MessageIgnored { .. } => "MessageIgnored",
             Event::PeerNotRestored { .. } => "PeerNotRestored",
+            Event::PeerVersionChanged { .. } => "PeerVersionChanged",
             Event::PairingStarted { .. } => "PairingStarted",
             Event::DiscoveryStarted { .. } => "DiscoveryStarted",
             Event::DiscoveryFailed { .. } => "DiscoveryFailed",
@@ -391,7 +429,8 @@ mod golden {
             Event::ReplicaSyncFailed {
                 replica_id: "1024".into(),
                 version: 10,
-                reason: "sync failed".into(),
+                reason: "TimedOut".into(),
+                error: "sync failed".into(),
             },
             Event::ReplicaRemoved {
                 replica_id: "1025".into(),
@@ -427,6 +466,7 @@ mod golden {
             Event::ShareRejected {
                 channel_id: "1033".into(),
                 version: 18,
+                reason: "Refused".into(),
                 status: 6,
                 memo: "share rejected".into(),
             },
@@ -459,6 +499,7 @@ mod golden {
                     versions: vec![DiscoveredVersion {
                         version: 23,
                         description: "first".into(),
+                        channel_id: "1036".into(),
                     }],
                 }],
             },
@@ -514,6 +555,7 @@ mod golden {
             },
             Event::Unpaired {
                 channel_id: "1043".into(),
+                acknowledged: true,
             },
             Event::UnpairRejected {
                 channel_id: "1044".into(),
@@ -585,6 +627,12 @@ mod golden {
                 replica_id: Some("1058".into()),
                 reason: "NoTransports".into(),
             },
+            Event::PeerVersionChanged {
+                channel_id: "1057".into(),
+                replica_id: Some("1058".into()),
+                from: "0.1".into(),
+                to: "1.0".into(),
+            },
             Event::PairingStarted {
                 channel_id: "1059".into(),
                 kind: 1,
@@ -629,6 +677,7 @@ mod golden {
             Event::RecoverSecretFailed {
                 channel_id: "1072".into(),
                 version: 32,
+                reason: "DispatchFailed".into(),
                 error: "recover failed".into(),
             },
             Event::UnpairFailed {

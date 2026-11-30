@@ -77,12 +77,14 @@ func TestDeRecProtocolConfig_FullFixtureSetsEveryField(t *testing.T) {
 			VerifyShare: true,
 			Unpair:      true,
 		},
-		AutoRespondOnFailure: proto.Bool(true),
-		KeyRotation:          proto.Bool(true),
-		AutoReplyTo:          proto.Bool(true),
-		UnpairAck:            ptr(UnpairAckNotRequired),
-		UnsafeConnection:     proto.Bool(false),
-		CommunicationInfo:    map[string]string{"name": "alice", "device": "laptop"},
+		AutoRespondOnFailure:  proto.Bool(true),
+		KeyRotation:           ptr(KeyRotationPreferred),
+		SharingAfterPairing:   proto.Bool(false),
+		DiscoveryAfterPairing: proto.Bool(true),
+		AutoReplyTo:           proto.Bool(true),
+		UnpairAck:             ptr(UnpairAckNotRequired),
+		UnsafeConnection:      proto.Bool(false),
+		CommunicationInfo:     map[string]string{"name": "alice", "device": "laptop"},
 		OwnTransports: []TransportProtocolParam{
 			{URI: "https://me.example.com/derec", Protocol: int32(derecpb.Protocol_HTTPS)},
 			{URI: "grpcs://me.example.com:443", Protocol: int32(derecpb.Protocol_GRPC)},
@@ -345,21 +347,33 @@ func TestNew_ValidatesTheLayeredConfig(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
-// key_rotation travels as a plain boolean: written only when set, and read
-// back as it was written.
+// key_rotation travels as its name: written only when set, and read back as
+// it was written, a later layer winning.
 func TestDeRecProtocolConfig_KeyRotationRoundTrips(t *testing.T) {
-	written, err := json.Marshal(DeRecProtocolConfig{KeyRotation: proto.Bool(true)})
-	if err != nil {
-		t.Fatal(err)
+	for want, name := range map[KeyRotation]string{
+		KeyRotationOff: "off", KeyRotationPreferred: "preferred", KeyRotationRequired: "required",
+	} {
+		written, err := json.Marshal(DeRecProtocolConfig{KeyRotation: ptr(want)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exp := `{"key_rotation":"` + name + `"}`; string(written) != exp {
+			t.Fatalf("got %s, want %s", written, exp)
+		}
+		cfg := unmarshalConfig(t, string(written))
+		if cfg.KeyRotation == nil || *cfg.KeyRotation != want {
+			t.Fatalf("%s read back as %v", name, cfg.KeyRotation)
+		}
 	}
-	if string(written) != `{"key_rotation":true}` {
-		t.Fatalf("got %s", written)
-	}
-	cfg := unmarshalConfig(t, string(written), `{"key_rotation": false}`)
-	if cfg.KeyRotation == nil || *cfg.KeyRotation {
-		t.Fatalf("a later layer's false must win, got %v", cfg.KeyRotation)
+	cfg := unmarshalConfig(t, `{"key_rotation": "required"}`, `{"key_rotation": "off"}`)
+	if cfg.KeyRotation == nil || *cfg.KeyRotation != KeyRotationOff {
+		t.Fatalf("a later layer's off must win, got %v", cfg.KeyRotation)
 	}
 	if empty := unmarshalConfig(t, `{}`); empty.KeyRotation != nil {
 		t.Fatalf("an absent key is unset, got %v", empty.KeyRotation)
+	}
+	var k KeyRotation
+	if err := json.Unmarshal([]byte(`"sometimes"`), &k); err == nil {
+		t.Fatal("an unknown name must be refused")
 	}
 }

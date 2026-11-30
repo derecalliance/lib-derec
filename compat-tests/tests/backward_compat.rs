@@ -74,9 +74,14 @@ impl KeyBytes for derec_library::types::SharedKey {
 }
 
 /// Store-share, verification, recovery, discovery and unpair: `$a` sends
-/// each request, `$b` answers it, and `$a` reads the answer.
+/// each request, `$b` answers it, and `$a` reads the answer. `$a_unpair` and
+/// `$b_unpair` are the trailing arguments each build's unpair primitives
+/// take: 1.0 names the channel to unpair, the releases do not.
 macro_rules! channel_exchanges {
-    ($a:ident, $ap:ident, $ak:ident, $b:ident, $bp:ident, $bk:ident) => {{
+    (
+        $a:ident, $ap:ident, $ak:ident, [$($a_unpair:expr),*],
+        $b:ident, $bp:ident, $bk:ident, [$($b_unpair:expr),*]
+    ) => {{
         let a_channel = $a::types::ChannelId(CHANNEL);
         let b_channel = $b::types::ChannelId(CHANNEL);
         let a_endpoint = vec![$ap::TransportProtocol {
@@ -172,12 +177,14 @@ macro_rules! channel_exchanges {
             &$ak::send(),
             &a_endpoint,
             None,
+            $($a_unpair),*
         )
         .expect("unpair request");
         $b::primitives::unpairing::request::extract(&unpair.envelope, &$bk::open())
             .expect("unpair request opens");
-        let unpaired = $b::primitives::unpairing::response::produce(b_channel, &$bk::send())
-            .expect("unpair response");
+        let unpaired =
+            $b::primitives::unpairing::response::produce(b_channel, &$bk::send() $(, $b_unpair)*)
+                .expect("unpair response");
         $a::primitives::unpairing::response::extract(&unpaired.envelope, &$ak::open())
             .expect("unpair response opens");
     }};
@@ -414,8 +421,10 @@ fn ignored_as_too_old(events: &[DeRecEvent]) -> bool {
     )
 }
 
+/// `$own` is the protocol version the release stamps on its envelopes, and
+/// `$above` the lowest floor above it.
 macro_rules! compat_with {
-    ($module:ident, $old_crate:ident, $old_proto_crate:ident) => {
+    ($module:ident, $old_crate:ident, $old_proto_crate:ident, $own:expr, $above:expr) => {
         mod $module {
             use super::*;
             use derec_library as current;
@@ -429,9 +438,11 @@ macro_rules! compat_with {
                     old,
                     old_proto,
                     release_key,
+                    [],
                     current,
                     current_proto,
-                    current_key
+                    current_key,
+                    [current::types::ChannelId(CHANNEL)]
                 );
             }
 
@@ -441,9 +452,11 @@ macro_rules! compat_with {
                     current,
                     current_proto,
                     current_key,
+                    [current::types::ChannelId(CHANNEL)],
                     old,
                     old_proto,
-                    release_key
+                    release_key,
+                    []
                 );
             }
 
@@ -482,7 +495,8 @@ macro_rules! compat_with {
             }
 
             /// A request from the release reaches the protocol while the
-            /// floor admits it; raised to 0.1 it is ignored unread.
+            /// floor admits it; raised above the release's version it is ignored
+            /// unread.
             #[test]
             fn the_release_is_accepted_until_the_floor_is_raised() {
                 let share = old::primitives::sharing::request::split(
@@ -515,19 +529,45 @@ macro_rules! compat_with {
                 let accepted = process_as_helper(&request, ProtocolVersion { major: 0, minor: 0 });
                 assert!(
                     !accepted.is_empty()
-                        && !accepted
-                            .iter()
-                            .any(|e| matches!(e, DeRecEvent::MessageIgnored { .. })),
+                        && !accepted.iter().any(|e| matches!(
+                            e,
+                            DeRecEvent::MessageIgnored { .. } | DeRecEvent::RequestFailed { .. }
+                        )),
                     "{accepted:?}"
                 );
-                assert!(ignored_as_too_old(&process_as_helper(
-                    &request,
-                    ProtocolVersion { major: 0, minor: 1 }
-                )));
+                let at_own = process_as_helper(&request, $own);
+                assert!(
+                    !at_own.is_empty()
+                        && !at_own.iter().any(|e| matches!(
+                            e,
+                            DeRecEvent::MessageIgnored { .. } | DeRecEvent::RequestFailed { .. }
+                        )),
+                    "a floor at the release's own version admits it: {at_own:?}"
+                );
+                assert!(ignored_as_too_old(&process_as_helper(&request, $above)));
             }
         }
     };
 }
 
-compat_with!(v0_0_10, derec_library_0_0_10, derec_proto_0_0_10);
-compat_with!(v0_0_11, derec_library_0_0_11, derec_proto_0_0_11);
+compat_with!(
+    v0_0_10,
+    derec_library_0_0_10,
+    derec_proto_0_0_10,
+    ProtocolVersion { major: 0, minor: 0 },
+    ProtocolVersion { major: 0, minor: 1 }
+);
+compat_with!(
+    v0_0_11,
+    derec_library_0_0_11,
+    derec_proto_0_0_11,
+    ProtocolVersion { major: 0, minor: 0 },
+    ProtocolVersion { major: 0, minor: 1 }
+);
+compat_with!(
+    v0_1_0,
+    derec_library_0_1_0,
+    derec_proto_0_1_0,
+    ProtocolVersion { major: 0, minor: 1 },
+    ProtocolVersion { major: 0, minor: 2 }
+);

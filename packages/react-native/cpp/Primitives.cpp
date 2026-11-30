@@ -76,9 +76,51 @@ void throwDeRecError(jsi::Runtime& rt,
   throw jsi::JSError(rt, jsi::Value(rt, payload));
 }
 
+void throwArgumentError(jsi::Runtime& rt, const std::string& message) {
+  auto names = errorName(DEREC_CATEGORY_FFI, DEREC_CODE_INVALID_INPUT);
+  auto payload = jsi::Object(rt);
+  payload.setProperty(rt, "category", jsi::String::createFromUtf8(rt, names.first));
+  payload.setProperty(rt, "code", jsi::String::createFromUtf8(rt, names.second));
+  payload.setProperty(rt, "message", jsi::String::createFromUtf8(rt, message));
+  throw jsi::JSError(rt, jsi::Value(rt, payload));
+}
+
+void requireArgs(jsi::Runtime& rt, const char* name, size_t count, size_t required) {
+  if (count < required) {
+    throwArgumentError(rt, std::string(name) + " expects " + std::to_string(required) +
+                               " arguments");
+  }
+}
+
+std::string asStringArg(jsi::Runtime& rt,
+                        const char* name,
+                        const char* argument,
+                        const jsi::Value& value) {
+  if (!value.isString()) {
+    throwArgumentError(rt, std::string(name) + " expects " + argument + " to be a string");
+  }
+  return value.getString(rt).utf8(rt);
+}
+
+bool asBoolArg(jsi::Runtime& rt,
+               const char* name,
+               const char* argument,
+               const jsi::Value& value) {
+  if (!value.isBool()) {
+    throwArgumentError(rt, std::string(name) + " expects " + argument + " to be a boolean");
+  }
+  return value.getBool();
+}
+
 ByteView asBytes(jsi::Runtime& rt, const jsi::Value& value) {
   if (value.isNull() || value.isUndefined()) {
     return ByteView{nullptr, 0};
+  }
+  auto reject = [&]() -> ByteView {
+    throwArgumentError(rt, "expected an ArrayBuffer or a typed array");
+  };
+  if (!value.isObject()) {
+    return reject();
   }
   auto object = value.asObject(rt);
   if (object.isArrayBuffer(rt)) {
@@ -86,12 +128,28 @@ ByteView asBytes(jsi::Runtime& rt, const jsi::Value& value) {
     return ByteView{buffer.data(rt), buffer.size(rt)};
   }
   // Typed arrays expose their backing store via `buffer` plus offsets.
-  auto backing = object.getProperty(rt, "buffer").asObject(rt).getArrayBuffer(rt);
-  auto offset =
-      static_cast<size_t>(object.getProperty(rt, "byteOffset").asNumber());
-  auto length =
-      static_cast<size_t>(object.getProperty(rt, "byteLength").asNumber());
-  return ByteView{backing.data(rt) + offset, length};
+  jsi::Value backingValue = object.getProperty(rt, "buffer");
+  if (!backingValue.isObject()) {
+    return reject();
+  }
+  auto backingObject = backingValue.asObject(rt);
+  if (!backingObject.isArrayBuffer(rt)) {
+    return reject();
+  }
+  auto backing = backingObject.getArrayBuffer(rt);
+  jsi::Value offsetValue = object.getProperty(rt, "byteOffset");
+  jsi::Value lengthValue = object.getProperty(rt, "byteLength");
+  if (!offsetValue.isNumber() || !lengthValue.isNumber()) {
+    return reject();
+  }
+  double offset = offsetValue.getNumber();
+  double length = lengthValue.getNumber();
+  double size = static_cast<double>(backing.size(rt));
+  if (!(offset >= 0.0) || !(length >= 0.0) || std::trunc(offset) != offset ||
+      std::trunc(length) != length || offset + length > size) {
+    return reject();
+  }
+  return ByteView{backing.data(rt) + static_cast<size_t>(offset), static_cast<size_t>(length)};
 }
 
 jsi::Value toArrayBuffer(jsi::Runtime& rt, const uint8_t* bytes, size_t len) {
@@ -123,7 +181,7 @@ jsi::Value toUint8ArrayVal(jsi::Runtime& rt, const std::vector<uint8_t>& bytes) 
 
 uint64_t asU64(jsi::Runtime& rt, const jsi::Value& value) {
   auto reject = [&]() -> uint64_t {
-    throw jsi::JSError(rt, "expected an integer in 0..=18446744073709551615");
+    throwArgumentError(rt, "expected an integer in 0..=18446744073709551615");
   };
   if (value.isBigInt()) {
     jsi::BigInt big = value.getBigInt(rt);
@@ -151,7 +209,7 @@ uint64_t asBoundedInteger(jsi::Runtime& rt,
                           uint64_t max,
                           const std::string& expected) {
   auto reject = [&]() -> uint64_t {
-    throw jsi::JSError(rt, std::string(name) + " expects " + expected);
+    throwArgumentError(rt, std::string(name) + " expects " + expected);
   };
   if (element.isBigInt()) {
     jsi::BigInt big = element.getBigInt(rt);
@@ -182,7 +240,8 @@ uint64_t asArrayInteger(jsi::Runtime& rt,
   return asBoundedInteger(rt, name, element, max, std::string("an array of integers in ") + range);
 }
 
-/// Read the scalar argument `argument` with `asBoundedInteger`.
+}  // namespace
+
 uint64_t asScalarInteger(jsi::Runtime& rt,
                          const char* name,
                          const char* argument,
@@ -192,6 +251,50 @@ uint64_t asScalarInteger(jsi::Runtime& rt,
                           std::string(argument) + " to be an integer in 0..=" + std::to_string(max));
 }
 
+int32_t asI32Arg(jsi::Runtime& rt,
+                 const char* name,
+                 const char* argument,
+                 const jsi::Value& value) {
+  constexpr int64_t kMin = std::numeric_limits<int32_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int32_t>::max();
+  auto reject = [&]() -> int32_t {
+    throwArgumentError(rt, std::string(name) + " expects " + argument +
+                               " to be an integer in -2147483648..=2147483647");
+  };
+  int64_t integer = 0;
+  if (value.isBigInt()) {
+    jsi::BigInt big = value.getBigInt(rt);
+    if (!big.isInt64(rt)) {
+      return reject();
+    }
+    integer = big.getInt64(rt);
+  } else if (value.isNumber()) {
+    double number = value.getNumber();
+    if (!(number >= static_cast<double>(kMin) && number <= static_cast<double>(kMax)) ||
+        std::trunc(number) != number) {
+      return reject();
+    }
+    integer = static_cast<int64_t>(number);
+  } else {
+    return reject();
+  }
+  if (integer < kMin || integer > kMax) {
+    return reject();
+  }
+  return static_cast<int32_t>(integer);
+}
+
+namespace {
+
+/// Read the array argument of `name`, refusing anything but an array via
+/// `throwArgumentError`.
+jsi::Array asArrayArg(jsi::Runtime& rt, const char* name, const jsi::Value& value, const char* range) {
+  if (!value.isObject() || !value.getObject(rt).isArray(rt)) {
+    throwArgumentError(rt, std::string(name) + " expects an array of integers in " + range);
+  }
+  return value.getObject(rt).getArray(rt);
+}
+
 /// Read a JS array of `bigint`/`number` elements as a `uint64_t` vector.
 /// Used for `protect_secret`'s `channels` argument.
 std::vector<uint64_t> asU64Array(jsi::Runtime& rt, const char* name, const jsi::Value& value) {
@@ -199,7 +302,7 @@ std::vector<uint64_t> asU64Array(jsi::Runtime& rt, const char* name, const jsi::
   if (value.isNull() || value.isUndefined()) {
     return out;
   }
-  auto array = value.asObject(rt).asArray(rt);
+  auto array = asArrayArg(rt, name, value, "0..=18446744073709551615");
   size_t length = array.size(rt);
   out.reserve(length);
   for (size_t i = 0; i < length; ++i) {
@@ -217,7 +320,7 @@ std::vector<uint32_t> asU32Array(jsi::Runtime& rt, const char* name, const jsi::
   if (value.isNull() || value.isUndefined()) {
     return out;
   }
-  auto array = value.asObject(rt).asArray(rt);
+  auto array = asArrayArg(rt, name, value, "0..=4294967295");
   size_t length = array.size(rt);
   out.reserve(length);
   for (size_t i = 0; i < length; ++i) {
@@ -226,13 +329,6 @@ std::vector<uint32_t> asU32Array(jsi::Runtime& rt, const char* name, const jsi::
                        std::numeric_limits<uint32_t>::max(), "0..=4294967295")));
   }
   return out;
-}
-
-void requireArgs(jsi::Runtime& rt, const char* name, size_t count, size_t required) {
-  if (count < required) {
-    throw jsi::JSError(rt, std::string(name) + " expects " +
-                                std::to_string(required) + " arguments");
-  }
 }
 
 /// `produce_get_secret_ids_versions_request_message(channelId: bigint,
@@ -450,6 +546,76 @@ jsi::Value protocolVersion(jsi::Runtime& rt,
   return jsi::Value(rt, payload);
 }
 
+jsi::Value versionObject(jsi::Runtime& rt, DeRecProtocolVersion version) {
+  auto payload = jsi::Object(rt);
+  payload.setProperty(rt, "major", jsi::Value(static_cast<double>(version.major)));
+  payload.setProperty(rt, "minor", jsi::Value(static_cast<double>(version.minor)));
+  return jsi::Value(rt, payload);
+}
+
+/// `min_supported_protocol_version() -> { major, minor }` — the oldest
+/// protocol version the core still accepts.
+jsi::Value minSupportedProtocolVersion(jsi::Runtime& rt,
+                                       const jsi::Value&,
+                                       const jsi::Value*,
+                                       size_t) {
+  return versionObject(rt, derec_protocol_min_supported_version());
+}
+
+/// `deprecated_below_protocol_version() -> { major, minor }` — versions
+/// below it are deprecated.
+jsi::Value deprecatedBelowProtocolVersion(jsi::Runtime& rt,
+                                          const jsi::Value&,
+                                          const jsi::Value*,
+                                          size_t) {
+  return versionObject(rt, derec_protocol_deprecated_below());
+}
+
+/// `parse_protocol_version(text: string) -> { major, minor }`
+jsi::Value parseProtocolVersion(jsi::Runtime& rt,
+                                const jsi::Value&,
+                                const jsi::Value* args,
+                                size_t count) {
+  requireArgs(rt, "parse_protocol_version", count, 1);
+  std::string text = asStringArg(rt, "parse_protocol_version", "text", args[0]);
+  DeRecProtocolVersionResult result = derec_protocol_version_parse(
+      reinterpret_cast<const uint8_t*>(text.data()), text.size());
+  if (result.error.code != 0) {
+    throwDeRecError(rt, result.error);
+  }
+  return versionObject(rt, result.version);
+}
+
+/// `compare_protocol_versions(aMajor, aMinor, bMajor, bMinor) -> -1 | 0 | 1`
+jsi::Value compareProtocolVersions(jsi::Runtime& rt,
+                                   const jsi::Value&,
+                                   const jsi::Value* args,
+                                   size_t count) {
+  requireArgs(rt, "compare_protocol_versions", count, 4);
+  constexpr uint64_t kMax = std::numeric_limits<uint32_t>::max();
+  auto aMajor = static_cast<uint32_t>(
+      asScalarInteger(rt, "compare_protocol_versions", "a.major", args[0], kMax));
+  auto aMinor = static_cast<uint32_t>(
+      asScalarInteger(rt, "compare_protocol_versions", "a.minor", args[1], kMax));
+  auto bMajor = static_cast<uint32_t>(
+      asScalarInteger(rt, "compare_protocol_versions", "b.major", args[2], kMax));
+  auto bMinor = static_cast<uint32_t>(
+      asScalarInteger(rt, "compare_protocol_versions", "b.minor", args[3], kMax));
+  return jsi::Value(static_cast<double>(
+      derec_protocol_version_compare(aMajor, aMinor, bMajor, bMinor)));
+}
+
+/// `reserved_keys() -> object` — the library's reserved
+/// communication-info key names, as the core's JSON object.
+jsi::Value reservedKeys(jsi::Runtime& rt,
+                        const jsi::Value&,
+                        const jsi::Value*,
+                        size_t) {
+  std::string json = takeString(derec_reserved_keys());
+  return jsi::Value::createFromJsonUtf8(
+      rt, reinterpret_cast<const uint8_t*>(json.data()), json.size());
+}
+
 /// `generate_replica_id() -> bigint` — a fresh replica identity from the
 /// core, never `0`. The application persists it once per device.
 jsi::Value generateReplicaId(jsi::Runtime& rt,
@@ -468,8 +634,7 @@ jsi::Value createContactMessage(jsi::Runtime& rt,
                                 size_t count) {
   requireArgs(rt, "create_contact_message", count, 5);
   uint64_t channelId = asU64(rt, args[0]);
-  auto contactMode = static_cast<int32_t>(asScalarInteger(
-      rt, "create_contact_message", "contact_mode", args[1], std::numeric_limits<int32_t>::max()));
+  auto contactMode = asI32Arg(rt, "create_contact_message", "contact_mode", args[1]);
   ByteView transportProtocols = asBytes(rt, args[2]);
   auto hasNonce = static_cast<uint32_t>(asScalarInteger(
       rt, "create_contact_message", "has_nonce", args[3], std::numeric_limits<uint32_t>::max()));
@@ -531,7 +696,7 @@ jsi::Value transportProtocolDiscriminant(jsi::Runtime& rt,
                                          const jsi::Value* args,
                                          size_t count) {
   requireArgs(rt, "transport_protocol_discriminant", count, 1);
-  std::string name = args[0].asString(rt).utf8(rt);
+  std::string name = asStringArg(rt, "transport_protocol_discriminant", "name", args[0]);
   return jsi::Value(static_cast<int>(derec_transport_protocol_discriminant(
       reinterpret_cast<const uint8_t*>(name.data()), name.size())));
 }
@@ -546,8 +711,7 @@ jsi::Value decodeMessageJson(jsi::Runtime& rt,
                              const jsi::Value* args,
                              size_t count) {
   requireArgs(rt, "decode_message_json", count, 2);
-  auto kind = static_cast<int32_t>(asScalarInteger(
-      rt, "decode_message_json", "kind", args[0], std::numeric_limits<int32_t>::max()));
+  auto kind = asI32Arg(rt, "decode_message_json", "kind", args[0]);
   ByteView proto = asBytes(rt, args[1]);
   DeRecMessageJsonResult result =
       derec_decode_message_json(kind, proto.ptr, proto.len);
@@ -567,8 +731,7 @@ jsi::Value encodeMessageJson(jsi::Runtime& rt,
                              const jsi::Value* args,
                              size_t count) {
   requireArgs(rt, "encode_message_json", count, 2);
-  auto kind = static_cast<int32_t>(asScalarInteger(
-      rt, "encode_message_json", "kind", args[0], std::numeric_limits<int32_t>::max()));
+  auto kind = asI32Arg(rt, "encode_message_json", "kind", args[0]);
   ByteView json = asBytes(rt, args[1]);
   DeRecMessageJsonResult result =
       derec_encode_message_json(kind, json.ptr, json.len);
@@ -589,8 +752,7 @@ jsi::Value producePairRequestMessage(jsi::Runtime& rt,
                                      const jsi::Value* args,
                                      size_t count) {
   requireArgs(rt, "produce_pair_request_message", count, 5);
-  auto senderKind = static_cast<int32_t>(asScalarInteger(
-      rt, "produce_pair_request_message", "sender_kind", args[0], std::numeric_limits<int32_t>::max()));
+  auto senderKind = asI32Arg(rt, "produce_pair_request_message", "sender_kind", args[0]);
   ByteView transportProtocols = asBytes(rt, args[1]);
   ByteView contactMessage = asBytes(rt, args[2]);
   ByteView communicationInfo = asBytes(rt, args[3]);
@@ -661,7 +823,8 @@ jsi::Value producePairResponseMessage(jsi::Runtime& rt,
   ByteView secretKeyMaterial = asBytes(rt, args[2]);
   ByteView communicationInfo = asBytes(rt, args[3]);
   ByteView parameterRange = asBytes(rt, args[4]);
-  uint32_t unsafeConnection = args[5].asBool() ? 1u : 0u;
+  uint32_t unsafeConnection =
+      asBoolArg(rt, "produce_pair_response_message", "unsafe_connection", args[5]) ? 1u : 0u;
   ProducePairResponseMessageResult result = produce_pair_response_message(
       channelId, requestProto.ptr, requestProto.len, secretKeyMaterial.ptr,
       secretKeyMaterial.len, communicationInfo.ptr, communicationInfo.len,
@@ -1058,9 +1221,7 @@ jsi::Value protectSecret(jsi::Runtime& rt,
   std::vector<uint64_t> channels = asU64Array(rt, "protect_secret", args[2]);
   std::vector<uint32_t> weights = asU32Array(rt, "protect_secret", args[3]);
   if (channels.size() != weights.size()) {
-    throw jsi::JSError(rt,
-                       "protect_secret: channels and weights must have "
-                       "the same length");
+    throwArgumentError(rt, "protect_secret: channels and weights must have the same length");
   }
   auto threshold = static_cast<size_t>(asScalarInteger(
       rt, "protect_secret", "threshold", args[4], std::numeric_limits<size_t>::max()));
@@ -1212,22 +1373,23 @@ jsi::Value processStoreShareResponseMessage(jsi::Runtime& rt,
 }
 
 /// `produce_unpair_request_message(channelId: bigint, memo: ArrayBuffer,
-///   sharedKey: ArrayBuffer, epoch: number, replyTo: ArrayBuffer|null)
-///   -> ArrayBuffer`
+///   sharedKey: ArrayBuffer, epoch: number, replyTo: ArrayBuffer|null,
+///   unpairChannelId: bigint) -> ArrayBuffer`
 jsi::Value produceUnpairRequestMessage(jsi::Runtime& rt,
                                        const jsi::Value&,
                                        const jsi::Value* args,
                                        size_t count) {
-  requireArgs(rt, "produce_unpair_request_message", count, 5);
+  requireArgs(rt, "produce_unpair_request_message", count, 6);
   uint64_t channelId = asU64(rt, args[0]);
   ByteView memo = asBytes(rt, args[1]);
   ByteView sharedKey = asBytes(rt, args[2]);
   auto epoch = static_cast<uint32_t>(asScalarInteger(
       rt, "produce_unpair_request_message", "epoch", args[3], std::numeric_limits<uint32_t>::max()));
   ByteView replyTo = asBytes(rt, args[4]);
+  uint64_t unpairChannelId = asU64(rt, args[5]);
   ProduceUnpairRequestMessageResult result = produce_unpair_request_message(
       channelId, memo.ptr, memo.len, sharedKey.ptr, sharedKey.len, epoch,
-      replyTo.ptr, replyTo.len);
+      replyTo.ptr, replyTo.len, unpairChannelId);
   if (result.error.code != 0) {
     throwDeRecError(rt, result.error);
   }
@@ -1261,18 +1423,19 @@ jsi::Value extractUnpairRequest(jsi::Runtime& rt,
 }
 
 /// `produce_unpair_response_message(channelId: bigint, sharedKey:
-///   ArrayBuffer, epoch: number) -> ArrayBuffer`
+///   ArrayBuffer, epoch: number, unpairChannelId: bigint) -> ArrayBuffer`
 jsi::Value produceUnpairResponseMessage(jsi::Runtime& rt,
                                         const jsi::Value&,
                                         const jsi::Value* args,
                                         size_t count) {
-  requireArgs(rt, "produce_unpair_response_message", count, 3);
+  requireArgs(rt, "produce_unpair_response_message", count, 4);
   uint64_t channelId = asU64(rt, args[0]);
   ByteView sharedKey = asBytes(rt, args[1]);
   auto epoch = static_cast<uint32_t>(asScalarInteger(
       rt, "produce_unpair_response_message", "epoch", args[2], std::numeric_limits<uint32_t>::max()));
+  uint64_t unpairChannelId = asU64(rt, args[3]);
   ProduceUnpairResponseMessageResult result = produce_unpair_response_message(
-      channelId, sharedKey.ptr, sharedKey.len, epoch);
+      channelId, sharedKey.ptr, sharedKey.len, epoch, unpairChannelId);
   if (result.error.code != 0) {
     throwDeRecError(rt, result.error);
   }
@@ -1451,6 +1614,11 @@ void bind(jsi::Runtime& rt,
 
 void installPrimitives(jsi::Runtime& rt, jsi::Object& host) {
   bind(rt, host, "version", 0, protocolVersion);
+  bind(rt, host, "min_supported_protocol_version", 0, minSupportedProtocolVersion);
+  bind(rt, host, "deprecated_below_protocol_version", 0, deprecatedBelowProtocolVersion);
+  bind(rt, host, "parse_protocol_version", 1, parseProtocolVersion);
+  bind(rt, host, "compare_protocol_versions", 4, compareProtocolVersions);
+  bind(rt, host, "reserved_keys", 0, reservedKeys);
   bind(rt, host, "generate_replica_id", 0, generateReplicaId);
   bind(rt, host, "produce_get_secret_ids_versions_request_message", 4,
        produceGetSecretIdsVersionsRequestMessage);
@@ -1508,10 +1676,10 @@ void installPrimitives(jsi::Runtime& rt, jsi::Object& host) {
   bind(rt, host, "extract_store_share_response", 2, extractStoreShareResponse);
   bind(rt, host, "process_store_share_response_message", 2,
        processStoreShareResponseMessage);
-  bind(rt, host, "produce_unpair_request_message", 5,
+  bind(rt, host, "produce_unpair_request_message", 6,
        produceUnpairRequestMessage);
   bind(rt, host, "extract_unpair_request", 2, extractUnpairRequest);
-  bind(rt, host, "produce_unpair_response_message", 3,
+  bind(rt, host, "produce_unpair_response_message", 4,
        produceUnpairResponseMessage);
   bind(rt, host, "extract_unpair_response", 2, extractUnpairResponse);
   bind(rt, host, "process_unpair_response_message", 1,

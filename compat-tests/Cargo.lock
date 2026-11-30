@@ -458,9 +458,11 @@ version = "0.1.0"
 dependencies = [
  "derec-library 0.0.10",
  "derec-library 0.0.11",
+ "derec-library 0.1.0",
  "derec-library 1.0.0-alpha.1",
  "derec-proto 0.0.10",
  "derec-proto 0.0.11",
+ "derec-proto 0.1.0",
  "derec-proto 1.0.0-alpha.1",
  "prost",
  "serde_json",
@@ -495,6 +497,29 @@ name = "derec-cryptography"
 version = "0.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fa7e68d8f61e6596380f38c61824dc4696f0b35a2a4afc227397d027c1125c7f"
+dependencies = [
+ "aead",
+ "aes",
+ "aes-gcm",
+ "ark-bw6-761",
+ "ark-ec",
+ "ark-ff",
+ "ark-poly",
+ "ark-secp256k1",
+ "ark-serialize",
+ "ml-kem",
+ "rand 0.10.4",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "derec-cryptography"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15c4d15d98ceb1cf7bd2f23b91ae32d17f1767aeff293193488319d4af1f30cf"
 dependencies = [
  "aead",
  "aes",
@@ -596,6 +621,36 @@ dependencies = [
 
 [[package]]
 name = "derec-library"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68c150afc89b5357709eb84c3e7c5ccaf254bdf5c901152ab1efb1e51989feb5"
+dependencies = [
+ "ark-serialize",
+ "base64 0.22.1",
+ "console_error_panic_hook",
+ "derec-cryptography 0.1.0",
+ "derec-proto 0.1.0",
+ "flate2",
+ "getrandom",
+ "js-sys",
+ "prost",
+ "prost-types",
+ "rand 0.10.4",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_bytes",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "zeroize",
+]
+
+[[package]]
+name = "derec-library"
 version = "1.0.0-alpha.1"
 dependencies = [
  "ark-serialize",
@@ -640,6 +695,18 @@ name = "derec-proto"
 version = "0.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3870999d41105b5206a38c0ca9c36ece1d216b5399c5b5511f2049ef4d303b9a"
+dependencies = [
+ "prost",
+ "prost-build",
+ "prost-types",
+ "serde",
+]
+
+[[package]]
+name = "derec-proto"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8045585a28d65d0b6b75adf9fc1d94d6d9789e85b5170511b485d9fddd339970"
 dependencies = [
  "prost",
  "prost-build",

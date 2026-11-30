@@ -49,21 +49,30 @@ class StoreBindings : public std::enable_shared_from_this<StoreBindings> {
   /// `stores` must carry one property per store — `channelStore`,
   /// `shareStore`, `secretStore`, `userSecretStore`, `stateStore`,
   /// `transport` — each a JS object implementing the corresponding
-  /// interface from `src/types.ts`. Throws a `jsi::JSError` naming the first
-  /// missing store, and again if any callback struct ends up with an unset
-  /// member (a build-time contract violation, not a caller error, but
-  /// reported the same way since both are equally fatal to the handle).
+  /// interface from `src/types.ts`. A store that is absent, `null` or
+  /// `undefined` is left unset: its accessor below returns a null table,
+  /// which `derec_protocol_new` refuses with the library's own error. A
+  /// store that is present but not an object is refused via
+  /// `throwArgumentError`. Throws a `jsi::JSError` if any callback struct
+  /// ends up with an unset member (a build-time contract violation).
   static std::shared_ptr<StoreBindings> create(facebook::jsi::Runtime& rt,
                                                 facebook::jsi::Object& stores,
                                                 JsCallbackBridge& bridge,
                                                 std::shared_ptr<InstanceState> state);
 
-  const ChannelStoreCallbacks* channel() const { return &channelCallbacks_; }
-  const SecretStoreCallbacks* secret() const { return &secretCallbacks_; }
-  const ShareStoreCallbacks* share() const { return &shareCallbacks_; }
-  const UserSecretStoreCallbacks* userSecret() const { return &userSecretCallbacks_; }
-  const StateStoreCallbacks* state() const { return &stateCallbacks_; }
-  const TransportCallbacks* transport() const { return &transportCallbacks_; }
+  /// Each callback table, or null when its store was not given.
+  const ChannelStoreCallbacks* channel() const {
+    return channelStore_ ? &channelCallbacks_ : nullptr;
+  }
+  const SecretStoreCallbacks* secret() const { return secretStore_ ? &secretCallbacks_ : nullptr; }
+  const ShareStoreCallbacks* share() const { return shareStore_ ? &shareCallbacks_ : nullptr; }
+  const UserSecretStoreCallbacks* userSecret() const {
+    return userSecretStore_ ? &userSecretCallbacks_ : nullptr;
+  }
+  const StateStoreCallbacks* state() const { return stateStore_ ? &stateCallbacks_ : nullptr; }
+  const TransportCallbacks* transport() const {
+    return transport_ ? &transportCallbacks_ : nullptr;
+  }
 
   facebook::jsi::Runtime& runtime() const { return rt_; }
   JsCallbackBridge& bridge() const { return bridge_; }

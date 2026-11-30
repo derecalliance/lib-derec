@@ -558,7 +558,7 @@ mod tests {
             StateItem::PendingUnpair {
                 channel_id: ChannelId(9),
                 started_at: 100,
-                drop_on_rejection: true,
+                drop_on_rejection: false,
             },
             StateItem::PendingReplicaDiscovery {
                 local_version: 5,
@@ -578,6 +578,11 @@ mod tests {
                 keep_version: None,
                 threshold: None,
             })),
+            StateItem::PendingUnpair {
+                channel_id: ChannelId(10),
+                started_at: 100,
+                drop_on_rejection: true,
+            },
         ]
     }
 
@@ -766,6 +771,30 @@ mod tests {
             }
             other => panic!("decoded as {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_pending_unpair_row_carries_drop_on_rejection_only_when_set() {
+        let item = |drop_on_rejection| StateItem::PendingUnpair {
+            channel_id: ChannelId(9),
+            started_at: 100,
+            drop_on_rejection,
+        };
+        let set = serde_json::to_value(StateItemRecord::from(&item(true))).expect("encodes");
+        assert_eq!(set["drop_on_rejection"], true, "{set}");
+        let unset = serde_json::to_value(StateItemRecord::from(&item(false))).expect("encodes");
+        assert!(unset.get("drop_on_rejection").is_none(), "{unset}");
+
+        let older: StateItemRecord =
+            serde_json::from_str(r#"{"kind":2,"channel_id":"9","started_at":"100"}"#)
+                .expect("decodes");
+        assert!(matches!(
+            older.into_item().expect("valid row"),
+            StateItem::PendingUnpair {
+                drop_on_rejection: false,
+                ..
+            }
+        ));
     }
 
     #[test]

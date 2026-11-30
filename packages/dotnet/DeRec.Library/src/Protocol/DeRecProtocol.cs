@@ -32,6 +32,7 @@ public sealed class DeRecProtocol : IDisposable
     // ReSharper disable NotAccessedField.Local
     private readonly NP.ChannelStoreLoadDelegate _channelLoad;
     private readonly NP.ChannelStoreSaveDelegate _channelSave;
+    private readonly NP.ChannelStoreSaveManyDelegate _channelSaveMany;
     private readonly NP.ChannelStoreRemoveDelegate _channelRemove;
     private readonly NP.ChannelStoreRemoveManyDelegate _channelRemoveMany;
     private readonly NP.ChannelStoreListDelegate _channelListHelpers;
@@ -42,6 +43,7 @@ public sealed class DeRecProtocol : IDisposable
     private readonly NP.SecretStoreLoadDelegate _secretLoad;
     private readonly NP.SecretStoreLoadManyDelegate _secretLoadMany;
     private readonly NP.SecretStoreSaveDelegate _secretSave;
+    private readonly NP.SecretStoreSaveManyDelegate _secretSaveMany;
     private readonly NP.SecretStoreRemoveDelegate _secretRemove;
     private readonly NP.SecretStoreRemoveManyDelegate _secretRemoveMany;
     private readonly NP.FreeBufferDelegate _secretFreeBuffer;
@@ -50,6 +52,7 @@ public sealed class DeRecProtocol : IDisposable
     private readonly NP.ShareStoreLoadAllDelegate _shareLoadAll;
     private readonly NP.ShareStoreLatestVersionDelegate _shareLatest;
     private readonly NP.ShareStoreSaveDelegate _shareSave;
+    private readonly NP.ShareStoreSaveManyDelegate _shareSaveMany;
     private readonly NP.ShareStoreRemoveChannelDelegate _shareRemoveChannel;
     private readonly NP.ShareStoreRemoveVersionsDelegate _shareRemoveVersions;
     private readonly NP.ShareStoreRemoveVersionsManyDelegate _shareRemoveVersionsMany;
@@ -61,6 +64,7 @@ public sealed class DeRecProtocol : IDisposable
     private readonly NP.UserSecretStoreRemoveDelegate _userSecretRemove;
     private readonly NP.FreeBufferDelegate _userSecretFreeBuffer;
     private readonly NP.StateStoreSaveDelegate _stateSave;
+    private readonly NP.StateStoreSaveManyDelegate _stateSaveMany;
     private readonly NP.StateStoreLoadDelegate _stateLoad;
     private readonly NP.StateStoreRemoveDelegate _stateRemove;
     private readonly NP.StateStoreRemoveManyDelegate _stateRemoveMany;
@@ -94,24 +98,25 @@ public sealed class DeRecProtocol : IDisposable
     /// </summary>
     internal DeRecProtocol(
         ulong secretId,
-        IChannelStore channelStore,
-        IShareStore shareStore,
-        ISecretStore secretStore,
-        IUserSecretStore userSecretStore,
-        IStateStore stateStore,
-        ITransport transport,
+        IChannelStore? channelStore,
+        IShareStore? shareStore,
+        ISecretStore? secretStore,
+        IUserSecretStore? userSecretStore,
+        IStateStore? stateStore,
+        ITransport? transport,
         DeRecProtocolConfig config)
     {
         SecretId = secretId;
-        _channelStore = channelStore;
-        _shareStore = shareStore;
-        _secretStore = secretStore;
-        _userSecretStore = userSecretStore;
-        _stateStore = stateStore;
-        _transport = transport;
+        _channelStore = channelStore!;
+        _shareStore = shareStore!;
+        _secretStore = secretStore!;
+        _userSecretStore = userSecretStore!;
+        _stateStore = stateStore!;
+        _transport = transport!;
 
         _channelLoad = ChannelLoadImpl;
         _channelSave = ChannelSaveImpl;
+        _channelSaveMany = ChannelSaveManyImpl;
         _channelRemove = ChannelRemoveImpl;
         _channelRemoveMany = ChannelRemoveManyImpl;
         _channelListHelpers = ChannelListHelpersImpl;
@@ -123,6 +128,7 @@ public sealed class DeRecProtocol : IDisposable
         _secretLoad = SecretLoadImpl;
         _secretLoadMany = SecretLoadManyImpl;
         _secretSave = SecretSaveImpl;
+        _secretSaveMany = SecretSaveManyImpl;
         _secretRemove = SecretRemoveImpl;
         _secretRemoveMany = SecretRemoveManyImpl;
         _secretFreeBuffer = FreeBufferImpl;
@@ -132,6 +138,7 @@ public sealed class DeRecProtocol : IDisposable
         _shareLoadAll = ShareLoadAllImpl;
         _shareLatest = ShareLatestVersionImpl;
         _shareSave = ShareSaveImpl;
+        _shareSaveMany = ShareSaveManyImpl;
         _shareRemoveChannel = ShareRemoveChannelImpl;
         _shareRemoveVersions = ShareRemoveVersionsImpl;
         _shareRemoveVersionsMany = ShareRemoveVersionsManyImpl;
@@ -145,6 +152,7 @@ public sealed class DeRecProtocol : IDisposable
         _userSecretFreeBuffer = FreeBufferImpl;
 
         _stateSave = StateSaveImpl;
+        _stateSaveMany = StateSaveManyImpl;
         _stateLoad = StateLoadImpl;
         _stateRemove = StateRemoveImpl;
         _stateRemoveMany = StateRemoveManyImpl;
@@ -158,6 +166,7 @@ public sealed class DeRecProtocol : IDisposable
             UserData = IntPtr.Zero,
             Load = Marshal.GetFunctionPointerForDelegate(_channelLoad),
             Save = Marshal.GetFunctionPointerForDelegate(_channelSave),
+            SaveMany = Marshal.GetFunctionPointerForDelegate(_channelSaveMany),
             Remove = Marshal.GetFunctionPointerForDelegate(_channelRemove),
             RemoveMany = Marshal.GetFunctionPointerForDelegate(_channelRemoveMany),
             ListHelpers = Marshal.GetFunctionPointerForDelegate(_channelListHelpers),
@@ -172,6 +181,7 @@ public sealed class DeRecProtocol : IDisposable
             Load = Marshal.GetFunctionPointerForDelegate(_secretLoad),
             LoadMany = Marshal.GetFunctionPointerForDelegate(_secretLoadMany),
             Save = Marshal.GetFunctionPointerForDelegate(_secretSave),
+            SaveMany = Marshal.GetFunctionPointerForDelegate(_secretSaveMany),
             Remove = Marshal.GetFunctionPointerForDelegate(_secretRemove),
             RemoveMany = Marshal.GetFunctionPointerForDelegate(_secretRemoveMany),
             FreeBuffer = Marshal.GetFunctionPointerForDelegate(_secretFreeBuffer),
@@ -184,6 +194,7 @@ public sealed class DeRecProtocol : IDisposable
             LoadAll = Marshal.GetFunctionPointerForDelegate(_shareLoadAll),
             LatestVersion = Marshal.GetFunctionPointerForDelegate(_shareLatest),
             Save = Marshal.GetFunctionPointerForDelegate(_shareSave),
+            SaveMany = Marshal.GetFunctionPointerForDelegate(_shareSaveMany),
             RemoveChannel = Marshal.GetFunctionPointerForDelegate(_shareRemoveChannel),
             RemoveVersions = Marshal.GetFunctionPointerForDelegate(_shareRemoveVersions),
             RemoveVersionsMany = Marshal.GetFunctionPointerForDelegate(_shareRemoveVersionsMany),
@@ -203,6 +214,7 @@ public sealed class DeRecProtocol : IDisposable
         {
             UserData = IntPtr.Zero,
             Save = Marshal.GetFunctionPointerForDelegate(_stateSave),
+            SaveMany = Marshal.GetFunctionPointerForDelegate(_stateSaveMany),
             Load = Marshal.GetFunctionPointerForDelegate(_stateLoad),
             Remove = Marshal.GetFunctionPointerForDelegate(_stateRemove),
             RemoveMany = Marshal.GetFunctionPointerForDelegate(_stateRemoveMany),
@@ -221,11 +233,22 @@ public sealed class DeRecProtocol : IDisposable
         configJson["secret_id"] = secretId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         byte[] configJsonBytes = JsonSerializer.SerializeToUtf8Bytes(configJson, JsonOpts);
 
-        var result = NP.derec_protocol_new(
-            configJsonBytes, (UIntPtr)configJsonBytes.Length,
-            // communication_info travels in configJsonBytes; the proto buffer stays empty.
-            null, UIntPtr.Zero,
-            ref channelCb, ref secretCb, ref shareCb, ref userSecretCb, ref stateCb, ref transportCb);
+        // An unset store or transport crosses as a null table; the library
+        // refuses it with its own error.
+        NP.DeRecProtocolNewResult result;
+        unsafe
+        {
+            result = NP.derec_protocol_new(
+                configJsonBytes, (UIntPtr)configJsonBytes.Length,
+                // communication_info travels in configJsonBytes; the proto buffer stays empty.
+                null, UIntPtr.Zero,
+                channelStore is null ? null : &channelCb,
+                secretStore is null ? null : &secretCb,
+                shareStore is null ? null : &shareCb,
+                userSecretStore is null ? null : &userSecretCb,
+                stateStore is null ? null : &stateCb,
+                transport is null ? null : &transportCb);
+        }
 
         ThrowOnError(result.Error);
         _handle = result.Handle;
@@ -293,10 +316,11 @@ public sealed class DeRecProtocol : IDisposable
     public Task VerifyFingerprintAsync(ulong channelId, string fingerprint)
     {
         EnsureNotDisposed();
-        byte[] fpBytes = Encoding.UTF8.GetBytes(fingerprint + '\0');
+        ArgumentNullException.ThrowIfNull(fingerprint);
+        byte[] fpBytes = Encoding.UTF8.GetBytes(fingerprint);
         return Task.Run(() =>
         {
-            var err = NP.derec_protocol_verify_fingerprint(_handle, channelId, fpBytes);
+            var err = NP.derec_protocol_verify_fingerprint(_handle, channelId, fpBytes, (UIntPtr)fpBytes.Length);
             ThrowOnError(err);
         });
     }
@@ -550,6 +574,32 @@ public sealed class DeRecProtocol : IDisposable
     /// <see cref="ReplicaInfo.CommunicationInfo"/> may be <c>null</c> or
     /// absent; both mean the same thing — no entries.
     /// <para>
+    /// Restore never carries a recovered replica group forward: each member
+    /// is reported as a <see cref="PeerNotRestoredEvent"/> with
+    /// <see cref="NotRestoredReason.ReplicaGroupDropped"/>, in roster order,
+    /// and the next publish goes out as a lone owner's. Devices the owner
+    /// still has join again by pairing.
+    /// </para>
+    /// <para>
+    /// Each pair in <paramref name="keepRecoveryChannels"/> keeps a recovery
+    /// channel in place of its roster helper's old channel: the old channel
+    /// is not written, and the recovery channel stays paired with its own
+    /// endpoint and key, takes the roster entry's weight, and is not
+    /// unpaired. Every other channel at no roster id whose peer is a helper
+    /// is unpaired; a channel on which this device is a helper for another
+    /// owner is left alone. Under <c>UnpairAck.Required</c> each one is
+    /// unpairing until its helper answers (<c>ProcessAsync</c>) or the
+    /// acknowledgement window elapses (<c>TickAsync</c>); a helper's refusal
+    /// is reported as <see cref="UnpairRejectedEvent"/> and the channel is
+    /// unpaired anyway. Only this device holds a recovery channel's key, while every
+    /// lost device still holds the old one, so keeping it is what lets the
+    /// owner cut the lost devices off: publish once on the kept channels,
+    /// then retire each old channel with a linked unpair
+    /// (<see cref="UnpairParams.LinkedChannelId"/>). Helpers not named in any
+    /// pair are restored on their old channel; pass an empty list to keep
+    /// none.
+    /// </para>
+    /// <para>
     /// Recovery and restore are separate steps on purpose:
     /// <see cref="SecretRecoveredEvent"/> writes nothing. Show the user what
     /// was recovered, or ask them, before calling this, which commits it to
@@ -569,13 +619,22 @@ public sealed class DeRecProtocol : IDisposable
     /// <exception cref="DeRecException">
     /// Thrown with <see cref="DeRecCode.AlreadyRestored"/>,
     /// <see cref="DeRecCode.RestoreConflict"/>, <see cref="DeRecCode.Invariant"/>,
+    /// <see cref="DeRecCode.InvalidInput"/> (a <paramref name="newestVersion"/>
+    /// below <paramref name="version"/>, or a pair in
+    /// <paramref name="keepRecoveryChannels"/> naming a roster id that is not
+    /// a helper in the roster, a recovery id that is not a paired channel to a
+    /// helper outside the roster, or an id another pair names),
     /// or a store-category code on failure. On
     /// <see cref="DeRecCode.RestoreConflict"/>,
     /// <see cref="DeRecException.ConflictingChannelIds"/> lists the existing
     /// channels at ids restore is about to write; clear exactly those and
     /// retry.
     /// </exception>
-    public Task<IReadOnlyList<DeRecEvent>> RestoreAsync(Secret recoveredSecret, uint version, uint newestVersion)
+    public Task<IReadOnlyList<DeRecEvent>> RestoreAsync(
+        Secret recoveredSecret,
+        uint version,
+        uint newestVersion,
+        IReadOnlyList<KeepRecoveryChannel> keepRecoveryChannels)
     {
         EnsureNotDisposed();
         var dto = new RestoreParamsDto
@@ -583,6 +642,7 @@ public sealed class DeRecProtocol : IDisposable
             Version = version,
             NewestVersion = newestVersion,
             RecoveredSecret = recoveredSecret,
+            KeepRecoveryChannels = keepRecoveryChannels,
         };
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOpts);
         return Task.Run<IReadOnlyList<DeRecEvent>>(() =>
@@ -610,6 +670,7 @@ public sealed class DeRecProtocol : IDisposable
         [JsonPropertyName("version")] public required uint Version { get; init; }
         [JsonPropertyName("newest_version")] public required uint NewestVersion { get; init; }
         [JsonPropertyName("recovered_secret")] public required Secret RecoveredSecret { get; init; }
+        [JsonPropertyName("keep_recovery_channels")] public required IReadOnlyList<KeepRecoveryChannel> KeepRecoveryChannels { get; init; }
     }
 
     /// <summary>
@@ -648,6 +709,19 @@ public sealed class DeRecProtocol : IDisposable
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOpts);
         var err = NP.derec_protocol_set_own_transports(_handle, json, (UIntPtr)json.Length);
         ThrowOnError(err);
+    }
+
+    /// <summary>
+    /// The lowest protocol version this node advertises to its peers: the
+    /// configured <see cref="DeRecProtocolBuilder.WithMinProtocolVersion"/>
+    /// floor, raised to what the library itself supports.
+    /// </summary>
+    public ProtocolVersion EffectiveMinProtocolVersion()
+    {
+        EnsureNotDisposed();
+        var result = DeRec.Library.Native.ProtocolVersion.derec_protocol_effective_min_protocol_version(_handle);
+        ThrowOnError(result.Error);
+        return new ProtocolVersion(result.Version.Major, result.Version.Minor);
     }
 
     public void Dispose()
@@ -765,14 +839,40 @@ public sealed class DeRecProtocol : IDisposable
             Marshal.Copy(bytes, buf, 0, buf.Length);
             var dto = JsonSerializer.Deserialize<ChannelRecordDto>(buf, JsonOpts)
                 ?? throw new InvalidOperationException("null ChannelRecord JSON");
-            var record = (dto.Helper, dto.Replica) switch
-            {
-                ({ } h, null) => ChannelRecord.Of(FromDto(h)),
-                (null, { } r) => ChannelRecord.Of(FromDto(r)),
-                _ => throw new InvalidOperationException(
-                    "ChannelRecord JSON must carry exactly one of Helper / Replica"),
-            };
-            _channelStore.Save(secretId, record);
+            _channelStore.Save(secretId, FromDto(dto));
+            return 0;
+        }
+        catch { return -1; }
+    }
+
+    private static ChannelRecord FromDto(ChannelRecordDto dto) => (dto.Helper, dto.Replica) switch
+    {
+        ({ } h, null) => ChannelRecord.Of(FromDto(h)),
+        (null, { } r) => ChannelRecord.Of(FromDto(r)),
+        _ => throw new InvalidOperationException(
+            "ChannelRecord JSON must carry exactly one of Helper / Replica"),
+    };
+
+    private int ChannelSaveManyImpl(IntPtr userData, ulong secretId, IntPtr records, UIntPtr recordsLen)
+    {
+        try
+        {
+            var bytes = new byte[(int)recordsLen];
+            if (bytes.Length > 0)
+                Marshal.Copy(records, bytes, 0, bytes.Length);
+            var triples = JsonSerializer.Deserialize<List<string[]>>(bytes, JsonOpts)
+                          ?? new List<string[]>();
+            var parsed = triples
+                .Select(t =>
+                {
+                    ulong.Parse(t[0], System.Globalization.CultureInfo.InvariantCulture);
+                    ulong.Parse(t[1], System.Globalization.CultureInfo.InvariantCulture);
+                    return FromDto(
+                        JsonSerializer.Deserialize<ChannelRecordDto>(t[2], JsonOpts)
+                        ?? throw new InvalidOperationException("null ChannelRecord JSON"));
+                })
+                .ToList();
+            _channelStore.SaveMany(secretId, parsed);
             return 0;
         }
         catch { return -1; }
@@ -978,6 +1078,37 @@ public sealed class DeRecProtocol : IDisposable
         catch { return -1; }
     }
 
+    private int SecretSaveManyImpl(IntPtr userData, ulong secretId, IntPtr entries, UIntPtr entriesLen)
+    {
+        try
+        {
+            var bytes = new byte[(int)entriesLen];
+            if (bytes.Length > 0)
+                Marshal.Copy(entries, bytes, 0, bytes.Length);
+            var triples = bytes.Length == 0
+                ? new List<JsonElement[]>()
+                : JsonSerializer.Deserialize<List<JsonElement[]>>(bytes, JsonOpts)
+                  ?? new List<JsonElement[]>();
+            var parsed = triples
+                .Select(t =>
+                {
+                    var rec = JsonSerializer.Deserialize<SecretValueDto>(
+                                  t[2].GetString() ?? throw new InvalidOperationException("null SecretValue"),
+                                  JsonOpts)
+                              ?? throw new InvalidOperationException("null SecretValue");
+                    return (
+                        ChannelId: ulong.Parse(
+                            t[0].GetString() ?? throw new InvalidOperationException("null channel id"),
+                            System.Globalization.CultureInfo.InvariantCulture),
+                        Value: new SecretValue((SecretKind)rec.kind, rec.bytes));
+                })
+                .ToList();
+            _secretStore.SaveMany(secretId, parsed);
+            return 0;
+        }
+        catch { return -1; }
+    }
+
     private int SecretRemoveImpl(IntPtr userData, ulong secretId, ulong channelId, uint kind)
     {
         try { _secretStore.Remove(secretId, channelId, (SecretKind)kind); return 0; }
@@ -1105,6 +1236,38 @@ public sealed class DeRecProtocol : IDisposable
             var rec = JsonSerializer.Deserialize<ShareRecordDto>(buf, JsonOpts)
                 ?? throw new InvalidOperationException("null ShareRecord");
             _shareStore.Save(secretId, channelId, new Share(ulong.Parse(rec.secret_id), rec.version, rec.bytes, rec.subshares, rec.threshold));
+            return 0;
+        }
+        catch (ShareStoreRefusedException ex) { return RefusalCode(ex.Refusal); }
+        catch { return -1; }
+    }
+
+    private int ShareSaveManyImpl(IntPtr userData, ulong secretId, IntPtr entries, UIntPtr entriesLen)
+    {
+        try
+        {
+            var bytes = new byte[(int)entriesLen];
+            if (bytes.Length > 0)
+                Marshal.Copy(entries, bytes, 0, bytes.Length);
+            var pairs = bytes.Length == 0
+                ? new List<JsonElement[]>()
+                : JsonSerializer.Deserialize<List<JsonElement[]>>(bytes, JsonOpts)
+                  ?? new List<JsonElement[]>();
+            var parsed = pairs
+                .Select(p =>
+                {
+                    var rec = p[1].Deserialize<ShareRecordDto>(JsonOpts)
+                              ?? throw new InvalidOperationException("null ShareRecord");
+                    return (
+                        ChannelId: ulong.Parse(
+                            p[0].GetString() ?? throw new InvalidOperationException("null channel id"),
+                            System.Globalization.CultureInfo.InvariantCulture),
+                        Share: new Share(
+                            ulong.Parse(rec.secret_id, System.Globalization.CultureInfo.InvariantCulture),
+                            rec.version, rec.bytes, rec.subshares, rec.threshold));
+                })
+                .ToList();
+            _shareStore.SaveMany(secretId, parsed);
             return 0;
         }
         catch (ShareStoreRefusedException ex) { return RefusalCode(ex.Refusal); }
@@ -1309,7 +1472,7 @@ public sealed class DeRecProtocol : IDisposable
         item.ShareChannels?.Select(c => c.ToString()).ToArray(),
         item.KeepVersion,
         item.Threshold,
-        item.DropOnRejection ? true : null);
+        item.DropOnRejection);
 
     private static StateItem FromDto(StateItemDto dto)
     {
@@ -1351,7 +1514,7 @@ public sealed class DeRecProtocol : IDisposable
             kind, channelId, secretId, dto.version, startedAt, dto.bytes, dto.shares,
             pending, confirmed, failed, pendingReplicas, syncedReplicas, behindReplicas,
             dto.local_version, reported, shareChannels, dto.keep_version, dto.threshold,
-            dto.drop_on_rejection ?? false);
+            dto.drop_on_rejection);
     }
 
     private static StateKey ParseKeyBuffer(IntPtr ptr, UIntPtr len)
@@ -1413,6 +1576,28 @@ public sealed class DeRecProtocol : IDisposable
             var dto = JsonSerializer.Deserialize<StateItemDto>(buf, JsonOpts)
                 ?? throw new InvalidOperationException("null StateItem");
             _stateStore.Save(secretId, FromDto(dto));
+            return 0;
+        }
+        catch { return -1; }
+    }
+
+    private int StateSaveManyImpl(
+        IntPtr userData, ulong secretId, IntPtr itemsJsonPtr, UIntPtr itemsJsonLen)
+    {
+        try
+        {
+            byte[] buf = new byte[(int)itemsJsonLen];
+            var items = new List<StateItem>();
+            if (buf.Length > 0)
+            {
+                Marshal.Copy(itemsJsonPtr, buf, 0, buf.Length);
+                var dtos = JsonSerializer.Deserialize<List<StateItemDto>>(buf, JsonOpts)
+                    ?? throw new InvalidOperationException("null StateItem list");
+                items = dtos
+                    .Select(d => FromDto(d ?? throw new InvalidOperationException("null StateItem")))
+                    .ToList();
+            }
+            _stateStore.SaveMany(secretId, items);
             return 0;
         }
         catch { return -1; }
@@ -1607,6 +1792,21 @@ public enum UnpairAck
 {
     Required = 0,
     NotRequired = 1,
+}
+
+/// <summary>
+/// Whether this node advances channel keys. See
+/// <c>DeRecProtocolBuilder::with_key_rotation</c> on the Rust side.
+/// Integer values must match the Rust-side enum.
+/// </summary>
+public enum KeyRotation
+{
+    /// <summary>Keys are never advanced, and the peer is told rotation is disabled.</summary>
+    Off = 0,
+    /// <summary>Keys advance on every channel whose peer also rotates.</summary>
+    Preferred = 1,
+    /// <summary>Like <see cref="Preferred"/>, and a peer that does not rotate is refused at pairing.</summary>
+    Required = 2,
 }
 
 /// <summary>

@@ -59,6 +59,7 @@ const (
 	EventTypeNoOp                      = "NoOp"
 	EventTypeMessageIgnored            = "MessageIgnored"
 	EventTypePeerNotRestored           = "PeerNotRestored"
+	EventTypePeerVersionChanged        = "PeerVersionChanged"
 	EventTypePairingStarted            = "PairingStarted"
 	EventTypeDiscoveryStarted          = "DiscoveryStarted"
 	EventTypeDiscoveryFailed           = "DiscoveryFailed"
@@ -187,10 +188,12 @@ type Event struct {
 	// the body could not be decoded (FORMAT_ERROR). It is never answered.
 	//
 	// PairingRefused is this device refusing an inbound PairRequest under a
-	// protocol rule (INCOMPATIBLE_PARAMETER_RANGE or REPLICA_ID_CONFLICT),
-	// whatever the AutoAccept or AutoRespondOnFailure setting. The requester
-	// was sent a PairResponse carrying this Status and Memo, and no channel
-	// was created. It is returned by Process, not as an error. Memo is what
+	// protocol rule (INCOMPATIBLE_PARAMETER_RANGE, REPLICA_ID_CONFLICT or
+	// INCOMPATIBLE_PROTOCOL_VERSION), whatever the AutoAccept or
+	// AutoRespondOnFailure setting. The requester was sent a PairResponse
+	// carrying this Status and Memo, and no channel was created. A
+	// PrePairRequest from a peer whose protocol major version this device
+	// does not accept is refused the same way, with a PrePairResponse. It is returned by Process, not as an error. Memo is what
 	// the requester reads, written from its side; the local reason is in
 	// ErrorCode and Message, as on RequestFailed.
 	//
@@ -216,10 +219,10 @@ type Event struct {
 	// Memo, which it observes as ShareRejected. A refusal from the
 	// application's own share store does not raise it.
 	//
-	// ShareRejected carries the helper's own Status and Memo, except for a
-	// helper that did not answer within Timeouts.SharingRoundSecs: Tick then
-	// reports it with StatusEnum_FAIL and Memo "timeout". The memo of a
-	// helper's own answer is free text and can read the same.
+	// ShareRejected carries the helper's own Status and Memo when Reason is
+	// ShareRejectReasonRefused. With ShareRejectReasonTimedOut the helper did
+	// not answer within Timeouts.SharingRoundSecs, Tick reports it, and Status
+	// and Memo carry no answer from it.
 	//
 	// RequestFailed carries the status and memo this device sent, or would
 	// have sent; see Responded below.
@@ -234,12 +237,32 @@ type Event struct {
 	// PeerNotRestored — the replica group member Restore wrote no record for
 	// (ChannelID is then the group's channel); nil when the entry is a helper,
 	// whose channel ChannelID names.
+	//
+	// PeerVersionChanged — the replica group member the changed version
+	// belongs to; nil when the peer is a helper, whose channel ChannelID
+	// names.
 	ReplicaID *uint64 `json:"replica_id,string"`
 
-	// ReplicaSyncFailed — "timeout" when the member did not acknowledge
-	// within Timeouts.SharingRoundSecs (reported by Tick); otherwise the
-	// transport or encoding failure, rendered for display. Distinct from
-	// Error, which the flow-level *Failed events use.
+	// PeerVersionChanged — the protocol version stored for the peer before
+	// and after, as "major.minor". The stored version only ever rises.
+	From string `json:"from"`
+	To   string `json:"to"`
+
+	// ReplicaSyncFailed — why the member did not receive the sync, one of the
+	// ReplicaSyncFailureReason* constants: ReplicaSyncFailureReasonTimedOut
+	// when it did not acknowledge within Timeouts.SharingRoundSecs (reported
+	// by Tick), ReplicaSyncFailureReasonDispatchFailed when nothing could be
+	// sent to it. Error carries the failure, rendered for display.
+	//
+	// ShareRejected — whether the helper refused (ShareRejectReasonRefused)
+	// or did not answer in time (ShareRejectReasonTimedOut), one of the
+	// ShareRejectReason* constants.
+	//
+	// RecoverSecretFailed — why the helper will not contribute a share, one
+	// of the RecoverFailureReason* constants. RecoverFailureReasonTimedOut is
+	// a helper that did not answer within Timeouts.GetShareResponseSecs,
+	// reported by Tick; otherwise the request was never sent. Error carries
+	// the failure, rendered for display.
 	//
 	// MessageIgnored — why the message was dropped, one of the IgnoreReason*
 	// constants. The message changed no store and drew no reply.
@@ -309,8 +332,8 @@ type Event struct {
 	// A recovery reconstructs nothing until every helper it asked has
 	// answered (a share, a refusal or a corrupted share), or the
 	// get_share_response timeout has passed since the requests went out —
-	// each silent helper is then reported as RecoverSecretFailed with Error
-	// "timeout". It then decides exactly once: SecretRecovered (one secret
+	// each silent helper is then reported as RecoverSecretFailed with Reason
+	// RecoverFailureReasonTimedOut. It then decides exactly once: SecretRecovered (one secret
 	// reconstructs and every collected share is part of it),
 	// RecoveryDisputed (one secret reconstructs, but other helpers hold valid
 	// shares of a different split that does not), RecoveryConflict (two or
@@ -338,8 +361,14 @@ type Event struct {
 
 	// DiscoveryFailed, ProtectSecretFailed,
 	// VerifySharesFailed, RecoverSecretFailed, UnpairFailed,
-	// UpdateChannelInfoFailed.
+	// UpdateChannelInfoFailed, ReplicaSyncFailed.
 	Error string `json:"error"`
+
+	// Unpaired — whether both sides agreed to the unpair: the peer answered
+	// OK on the initiator, or this device answered OK on the responder. false
+	// when no acknowledgement was asked for, when it timed out, or when the
+	// peer refused the teardown of a recovery channel by Restore.
+	Acknowledged bool `json:"acknowledged"`
 
 	// RequestFailed — a request that arrived on an authenticated channel
 	// failed while it was being handled. Every such request is owed exactly
@@ -367,9 +396,9 @@ type Event struct {
 	//     token once: the library is stateless, so rejecting the same token
 	//     twice sends two responses.
 	//
-	// PairingRefused also sets ErrorCode (incompatible_parameter_range or
-	// replica_id_conflict) and Message, the local description of the
-	// refusal, never sent to the requester.
+	// PairingRefused also sets ErrorCode (incompatible_parameter_range,
+	// replica_id_conflict or incompatible_protocol_version) and Message, the
+	// local description of the refusal, never sent to the requester.
 	Responded bool   `json:"responded"`
 	ErrorCode string `json:"error_code"`
 	Message   string `json:"message"`
@@ -451,6 +480,14 @@ const (
 	// NotRestoredReasonNoTransports: the recovered roster names no endpoint
 	// for the peer.
 	NotRestoredReasonNoTransports = "NoTransports"
+	// NotRestoredReasonReplicaGroupDropped: the entry is a member of the
+	// recovered replica group, and Restore never carries a group forward.
+	// Restoring means the owner lost its devices; any it still has join this
+	// one again by pairing, and the rest are cut off from the helpers when
+	// the old helper channels are retired. The member's name and role are in
+	// the recovered Secret's Replicas, from the communication info it
+	// advertised when it paired.
+	NotRestoredReasonReplicaGroupDropped = "ReplicaGroupDropped"
 )
 
 // The label vocabulary for Event.Reason on a RecoveryShareCorrupted event.
@@ -480,6 +517,42 @@ const (
 	// VerifyFailureReasonDispatchFailed: the challenge could not be sent to
 	// the helper.
 	VerifyFailureReasonDispatchFailed = "DispatchFailed"
+)
+
+// The label vocabulary for Event.Reason on a RecoverSecretFailed event.
+// Matches the Rust RecoverFailureReason discriminants one-for-one.
+const (
+	// RecoverFailureReasonNoSharedKey: the channel has no shared key to
+	// encrypt the request to the helper with; nothing is sent.
+	RecoverFailureReasonNoSharedKey = "NoSharedKey"
+	// RecoverFailureReasonDispatchFailed: the request could not be prepared
+	// or sent to the helper.
+	RecoverFailureReasonDispatchFailed = "DispatchFailed"
+	// RecoverFailureReasonTimedOut: the helper did not answer within
+	// Timeouts.GetShareResponseSecs.
+	RecoverFailureReasonTimedOut = "TimedOut"
+)
+
+// The label vocabulary for Event.Reason on a ShareRejected event. Matches
+// the Rust ShareRejectReason discriminants one-for-one.
+const (
+	// ShareRejectReasonRefused: the helper answered with a non-OK status;
+	// Status and Memo are its answer.
+	ShareRejectReasonRefused = "Refused"
+	// ShareRejectReasonTimedOut: the helper did not answer within
+	// Timeouts.SharingRoundSecs.
+	ShareRejectReasonTimedOut = "TimedOut"
+)
+
+// The label vocabulary for Event.Reason on a ReplicaSyncFailed event.
+// Matches the Rust ReplicaSyncFailureReason discriminants one-for-one.
+const (
+	// ReplicaSyncFailureReasonDispatchFailed: nothing could be sent to the
+	// member; Error names the transport or encoding failure.
+	ReplicaSyncFailureReasonDispatchFailed = "DispatchFailed"
+	// ReplicaSyncFailureReasonTimedOut: the member did not acknowledge within
+	// Timeouts.SharingRoundSecs.
+	ReplicaSyncFailureReasonTimedOut = "TimedOut"
 )
 
 // Secret mirrors SecretWire in wire.rs — the typed secret snapshot carried
@@ -723,6 +796,9 @@ type DiscoveredSecret struct {
 type DiscoveredVersion struct {
 	Version     uint32 `json:"version"`
 	Description string `json:"description"`
+	// ChannelID is the channel this version's share is stored on, which on
+	// a recovery channel names the old channel it replaces.
+	ChannelID uint64 `json:"channel_id,string"`
 }
 
 // UnmarshalJSON implements json.Unmarshaler. Every field decodes through

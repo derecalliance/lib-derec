@@ -3,7 +3,7 @@
 
 use super::super::{
     ChannelRequest, DeRecChannelStore, DeRecEvent, DeRecShareStore, DeRecTransport, IgnoreReason,
-    MissingPolicy, PendingAction, Share, ShareStoreError,
+    KeyRotation, MissingPolicy, PendingAction, Share, ShareRejectReason, ShareStoreError,
 };
 use super::pairing::own_communication_info;
 use super::replicas::sharing as replica;
@@ -18,10 +18,11 @@ use crate::primitives::sharing::request::{
 };
 use crate::protocol::context::{Exchange, Local, Round};
 use crate::protocol::obligation::{deliver, refused, reported};
+use crate::protocol::peer_capabilities::{PeerCapabilities, roster_communication_info};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{
-    ChannelRecord, ChannelShare, ChannelStatus, HelperFilter, ReplicaFilter, ReplicaInfo,
-    ReplicaMember, ReplicaSecretPayload, Replicas, UserSecrets,
+    ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter,
+    ReplicaInfo, ReplicaMember, ReplicaSecretPayload, Replicas, UserSecrets,
 };
 use crate::protocol::{ChannelKey, DeRecUserSecretStore, KeyRing};
 use crate::types::ReplicaId;
@@ -170,68 +171,202 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     let (mut helpers, mut replicas) = load_all_paired_targets(stores, local).await?;
 
     let previous = stores.user_secrets.load_latest(secret_id).await?;
-    let round_threshold = threshold
-        .or(previous.as_ref().and_then(|s| s.threshold))
+    let plan = plan_round(
+        &helpers,
+        previous.as_ref(),
+        weights,
+        threshold,
+        default_threshold,
+        max_subshares,
+    )?;
+
+    // With no peer there is nothing to send, but the round still consumes a
+    // version and records its snapshot, so the publish that first reaches a
+    // peer shares it.
+    if helpers.is_empty() && replicas.is_empty() {
+        save_snapshot(stores, local, &plan, secrets, description).await?;
+        return Ok(None);
+    }
+
+    persist_reweights(stores, secret_id, &mut helpers, &plan.weighted_channels).await?;
+
+    // Every check that can refuse the round without sending runs before any
+    // channel moves, so a refused publish leaves every epoch where it was.
+    let group = load_replica_group(stores, local).await?;
+    let keep_version = if plan.splits {
+        Some(resolve_keep_version(stores, secret_id, plan.version).await?)
+    } else {
+        None
+    };
+
+    let mut moved_rings: Vec<(ChannelId, KeyRing)> = Vec::new();
+    advance_helper_rings(local, &plan, &group.roster, &mut helpers, &mut moved_rings);
+    let group_key = advance_group_ring(local, &plan, &group, &mut replicas, &mut moved_rings);
+
+    let built = build_and_split(
+        local,
+        round,
+        &plan,
+        &helpers,
+        &group,
+        secrets.clone(),
+        group_key.as_ref(),
+    )?;
+
+    let (outcomes, replica_outcomes) = commit_and_send(
+        stores,
+        local,
+        round,
+        &plan,
+        &helpers,
+        &replicas,
+        &moved_rings,
+        &built,
+        keep_version,
+        group.channel.zip(group_key.map(|key| key.key)),
+        description.as_deref().unwrap_or(""),
+    )
+    .await?;
+
+    save_snapshot(stores, local, &plan, secrets, description).await?;
+
+    Ok(Some(SharingRoundResult {
+        version: plan.version,
+        threshold: plan.recorded_threshold,
+        weights: plan.weighted_channels.into_iter().collect(),
+        outcomes,
+        replica_outcomes,
+        keep_version,
+    }))
+}
+
+/// What a round splits at and publishes under, settled before anything is
+/// written or sent.
+struct RoundPlan {
+    /// The threshold the round splits at.
+    threshold: usize,
+    /// `threshold` as stored on the round's snapshot and shares.
+    recorded_threshold: Option<u32>,
+    /// The weight this round gives every paired Helper, in `helpers` order.
+    weighted_channels: Vec<WeightedChannel>,
+    /// The version this round publishes: one past the latest snapshot's.
+    version: u32,
+    /// Whether the paired Helpers' subshares reach the threshold, so the
+    /// round splits and sends shares.
+    splits: bool,
+}
+
+/// Settle the round's threshold, weights and version, refusing the round
+/// before a version is chosen when any of them is invalid.
+///
+/// The threshold is `threshold` when given, otherwise the one on the
+/// `previous` snapshot, otherwise `default_threshold`. It is checked first,
+/// then every resolved weight against it, then the total subshares against
+/// `max_subshares`.
+fn plan_round(
+    helpers: &[(HelperChannel, KeyRing)],
+    previous: Option<&UserSecrets>,
+    weights: Option<&HashMap<ChannelId, u32>>,
+    threshold: Option<u32>,
+    default_threshold: usize,
+    max_subshares: Option<u64>,
+) -> Result<RoundPlan> {
+    let threshold = threshold
+        .or(previous.and_then(|s| s.threshold))
         .map_or(default_threshold, |t| t as usize);
-    validate_threshold(&helpers, round_threshold, max_subshares)?;
-    let weighted_channels = resolve_weights(&helpers, weights, round_threshold)?;
+    validate_threshold(helpers, threshold, max_subshares)?;
+    let weighted_channels = resolve_weights(helpers, weights, threshold)?;
     let subshares = total_subshares(&weighted_channels);
     if let Some(max) = max_subshares
         && subshares > max
     {
         return Err(SharingError::TooManySubshares { subshares, max }.into());
     }
-    let threshold = round_threshold;
-    let recorded_threshold = u32::try_from(threshold).ok();
+    Ok(RoundPlan {
+        threshold,
+        recorded_threshold: u32::try_from(threshold).ok(),
+        weighted_channels,
+        version: previous.map(|s| s.version + 1).unwrap_or(1),
+        splits: subshares >= threshold as u64,
+    })
+}
 
-    // With no peer there is nothing to send, but the round still consumes a
-    // version and records its snapshot, so the publish that first reaches a
-    // peer shares it.
-    if helpers.is_empty() && replicas.is_empty() {
-        stores
-            .user_secrets
-            .save_latest(
-                secret_id,
-                UserSecrets {
-                    version: previous.as_ref().map(|s| s.version + 1).unwrap_or(1),
-                    secrets,
-                    description,
-                    author_replica_id: local.replica_id,
-                    threshold: recorded_threshold,
-                },
-            )
-            .await?;
-        return Ok(None);
-    }
+/// Record the round's snapshot: the source of truth the next round reads its
+/// version and threshold from.
+async fn save_snapshot<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    plan: &RoundPlan,
+    secrets: Vec<UserSecret>,
+    description: Option<String>,
+) -> Result<()> {
+    stores
+        .user_secrets
+        .save_latest(
+            local.secret_id,
+            UserSecrets {
+                version: plan.version,
+                secrets,
+                description,
+                author_replica_id: local.replica_id,
+                threshold: plan.recorded_threshold,
+            },
+        )
+        .await?;
+    Ok(())
+}
 
-    for ((channel, _), &(_, weight)) in helpers.iter_mut().zip(&weighted_channels) {
+/// Write each Helper's resolved weight to its channel, in one store call, for
+/// every Helper whose weight this round changes.
+async fn persist_reweights<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    secret_id: u64,
+    helpers: &mut [(HelperChannel, KeyRing)],
+    weighted_channels: &[WeightedChannel],
+) -> Result<()> {
+    let mut reweighted = Vec::new();
+    for ((channel, _), &(_, weight)) in helpers.iter_mut().zip(weighted_channels) {
         if channel.weight != weight {
             channel.weight = weight;
-            stores
-                .channels
-                .save(secret_id, ChannelRecord::Helper(channel.clone()))
-                .await?;
+            reweighted.push(ChannelRecord::Helper(channel.clone()));
         }
     }
+    if !reweighted.is_empty() {
+        stores.channels.save_many(secret_id, reweighted).await?;
+    }
+    Ok(())
+}
 
-    let snapshot_secrets = secrets.clone();
-    let snapshot_description = description.clone();
+/// The replica group a round publishes: its roster, its channel and that
+/// channel's key ring.
+struct ReplicaGroup {
+    /// Every member, this device included, with this device's own row
+    /// stamped with what it advertises now.
+    roster: Vec<ReplicaMember>,
+    /// The group's channel; `None` when there is no group.
+    channel: Option<ChannelId>,
+    /// The group channel's key ring; set exactly when `channel` is.
+    ring: Option<KeyRing>,
+}
 
-    let version = previous.as_ref().map(|s| s.version + 1).unwrap_or(1);
-    let splits = subshares >= threshold as u64;
-
-    // Every check that can refuse the round without sending runs before any
-    // channel moves, so a refused publish leaves every epoch where it was.
-    // The roster names every member, including this device — a group whose
-    // members cannot name themselves is not reconstructible from the payload.
-    // The dispatch list above is the same set minus self.
+/// Load the replica group the round publishes.
+///
+/// The roster names every member, including this device — a group whose
+/// members cannot name themselves is not reconstructible from the payload.
+/// The dispatch list is the same set minus self. A group channel whose key
+/// the secret store cannot supply fails the round.
+async fn load_replica_group<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+) -> Result<ReplicaGroup> {
+    let secret_id = local.secret_id;
     let mut roster = stores
         .channels
         .replicas_matching(secret_id, ReplicaFilter::default())
         .await?;
     stamp_own_row(local, &mut roster);
-    let group_channel = group_channel_of(local, &roster)?;
-    let group_ring = match group_channel {
+    let channel = group_channel_of(local, &roster)?;
+    let ring = match channel {
         Some(channel_id) => Some(
             stores
                 .secrets
@@ -243,62 +378,129 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
         ),
         None => None,
     };
-    let keep_version = if splits {
-        Some(resolve_keep_version(stores, secret_id, version).await?)
-    } else {
-        None
-    };
+    Ok(ReplicaGroup {
+        roster,
+        channel,
+        ring,
+    })
+}
 
-    // Every Helper is sent a share under the epoch this round moves its
-    // channel to. The moved rings are built here and stored only once the
-    // secret naming the new keys is built and split, so a round that fails
-    // before sending moves no epoch. A response still in flight under the
-    // previous epoch stays decryptable, because the pin of the previous
-    // version keeps that key.
-    let mut moved_rings: Vec<(ChannelId, KeyRing)> = Vec::new();
-    if local.key_rotation && splits {
+/// Whether every member of the group other than this device advertised
+/// rotation and speaks 1.0 or later.
+///
+/// A channel's key is held by every device of the group, and a device that
+/// predates key epochs drops the epoch it is sent, so a channel rotates only
+/// when no member is such a device. A group with no other member satisfies it.
+fn group_follows_rotation(local: &Local<'_>, roster: &[ReplicaMember]) -> bool {
+    roster
+        .iter()
+        .filter(|member| Some(member.replica_id.0) != local.replica_id)
+        .all(|member| PeerCapabilities::from(&member.communication_info).follows_rotation())
+}
+
+/// Move every Helper channel to the epoch this round sends its share under,
+/// recording each moved ring in `moved_rings`.
+///
+/// A Helper channel moves only when this device rotates, the round splits,
+/// the Helper follows rotation and so does every replica group member; any
+/// other channel stays on its current key.
+///
+/// Every Helper is sent a share under the epoch this round moves its channel
+/// to. The moved rings are stored only once the secret naming the new keys is
+/// built and split, so a round that fails before sending moves no epoch. A
+/// response still in flight under the previous epoch stays decryptable,
+/// because the pin of the previous version keeps that key.
+fn advance_helper_rings(
+    local: &Local<'_>,
+    plan: &RoundPlan,
+    roster: &[ReplicaMember],
+    helpers: &mut [(HelperChannel, KeyRing)],
+    moved_rings: &mut Vec<(ChannelId, KeyRing)>,
+) {
+    if local.key_rotation != KeyRotation::Off
+        && plan.splits
+        && group_follows_rotation(local, roster)
+    {
         for (channel, ring) in helpers.iter_mut() {
+            if !PeerCapabilities::from(&channel.communication_info).follows_rotation() {
+                continue;
+            }
             if let Some(advanced) = ring.advanced() {
-                *ring = advanced.pinned(version, &advanced.current());
+                *ring = advanced.pinned(plan.version, &advanced.current());
                 moved_rings.push((channel.channel_id, ring.clone()));
             }
         }
     }
+}
 
-    let group_key = match group_channel.zip(group_ring) {
-        Some((channel_id, ring)) => {
-            // The group channel moves with each publish to its members, and
-            // pins the version before any member is sent it, so a reply under
-            // this epoch finds its key until the round that sent it closes.
-            let ring = if replicas.is_empty() {
-                ring
-            } else {
-                let moved = match ring.advanced().filter(|_| local.key_rotation) {
-                    Some(advanced) => advanced,
-                    None => ring.clone(),
-                };
-                let pinned = moved.pinned(version, &moved.current());
-                if pinned != ring {
-                    moved_rings.push((channel_id, pinned.clone()));
-                }
-                for (member, member_ring) in replicas.iter_mut() {
-                    if member.channel_id == channel_id {
-                        *member_ring = pinned.clone();
-                    }
-                }
-                pinned
-            };
-            Some(ring.current())
-        }
-        None => None,
+/// Move the group channel to the epoch this round publishes under, pin the
+/// round's version to it and stamp the result onto every member sent on that
+/// channel, recording the ring in `moved_rings` when it changed.
+///
+/// Returns the group key the round's secret names; `None` when there is no
+/// group. With no member to send to, the ring stays as it is.
+///
+/// The group channel moves with each publish to its members when it rotates,
+/// and otherwise only re-pins on its current key. It pins the version before
+/// any member is sent it, so a reply under this epoch finds
+/// its key until the round that sent it closes.
+fn advance_group_ring(
+    local: &Local<'_>,
+    plan: &RoundPlan,
+    group: &ReplicaGroup,
+    replicas: &mut [(ReplicaMember, KeyRing)],
+    moved_rings: &mut Vec<(ChannelId, KeyRing)>,
+) -> Option<ChannelKey> {
+    let (Some(channel_id), Some(ring)) = (group.channel, group.ring.as_ref()) else {
+        return None;
     };
+    if replicas.is_empty() {
+        return Some(ring.current());
+    }
+    let moved =
+        if local.key_rotation != KeyRotation::Off && group_follows_rotation(local, &group.roster) {
+            ring.advanced().unwrap_or_else(|| ring.clone())
+        } else {
+            ring.clone()
+        };
+    let pinned = moved.pinned(plan.version, &moved.current());
+    if pinned != *ring {
+        moved_rings.push((channel_id, pinned.clone()));
+    }
+    for (member, member_ring) in replicas.iter_mut() {
+        if member.channel_id == channel_id {
+            *member_ring = pinned.clone();
+        }
+    }
+    Some(pinned.current())
+}
+
+/// A round's published secret, the endpoints Helpers reply to, and the
+/// shares split from the secret when the round splits.
+struct BuiltRound {
+    secret: Secret,
+    helper_reply_to: Vec<TransportProtocol>,
+    split_result: Option<SplitResult>,
+}
+
+/// Build the round's secret and, when the round splits, split it into every
+/// Helper's shares.
+fn build_and_split(
+    local: &Local<'_>,
+    round: &Round<'_>,
+    plan: &RoundPlan,
+    helpers: &[(HelperChannel, KeyRing)],
+    group: &ReplicaGroup,
+    secrets: Vec<UserSecret>,
+    group_key: Option<&ChannelKey>,
+) -> Result<BuiltRound> {
     let secret = build_secret(
-        &helpers,
-        &roster,
+        helpers,
+        &group.roster,
         secrets,
-        group_channel,
-        group_key.as_ref(),
-        recorded_threshold,
+        group.channel,
+        group_key,
+        plan.recorded_threshold,
     )?;
 
     // A helper holds exactly one endpoint: the one it paired with. Every other
@@ -307,49 +509,71 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     // whoever paired — which for a member that joined later is the wrong
     // device entirely. Decided here, where the roster is known, rather than
     // left to the application's `auto_reply_to` setting.
-    let helper_reply_to: Vec<TransportProtocol> = if roster.is_empty() {
+    let helper_reply_to: Vec<TransportProtocol> = if group.roster.is_empty() {
         round.reply_to.to_vec()
     } else {
         vec![local.primary().clone()]
     };
-    let derec_secret_bytes = wrap_for_helper_split(&secret, threshold);
+    let derec_secret_bytes = wrap_for_helper_split(&secret, plan.threshold);
 
-    let description = description.as_deref().unwrap_or("").to_owned();
-
-    let split_result = if splits {
+    let split_result = if plan.splits {
         Some(split(
-            &weighted_channels,
-            secret_id,
-            version,
+            &plan.weighted_channels,
+            local.secret_id,
+            plan.version,
             &derec_secret_bytes,
-            threshold,
+            plan.threshold,
         )?)
     } else {
         None
     };
 
-    for (channel_id, ring) in &moved_rings {
-        stores
-            .secrets
-            .save_key_ring(secret_id, *channel_id, ring)
-            .await?;
-    }
+    Ok(BuiltRound {
+        secret,
+        helper_reply_to,
+        split_result,
+    })
+}
+
+/// Store the moved key rings, then send every Helper its share and every
+/// member the composite, returning each target's outcome.
+///
+/// Helpers are sent nothing when the round does not split. Per-target send
+/// failures are outcomes, not errors.
+#[allow(clippy::too_many_arguments)]
+async fn commit_and_send<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    round: &Round<'_>,
+    plan: &RoundPlan,
+    helpers: &[(HelperChannel, KeyRing)],
+    replicas: &[(ReplicaMember, KeyRing)],
+    moved_rings: &[(ChannelId, KeyRing)],
+    built: &BuiltRound,
+    keep_version: Option<u32>,
+    group_channel_key: Option<(ChannelId, SharedKey)>,
+    description: &str,
+) -> Result<(Vec<(ChannelId, Result<()>)>, Vec<(ReplicaId, Result<()>)>)> {
+    stores
+        .secrets
+        .save_key_rings(local.secret_id, moved_rings)
+        .await?;
 
     let mut outcomes: Vec<(ChannelId, Result<()>)> = Vec::new();
     let mut replica_outcomes: Vec<(ReplicaId, Result<()>)> = Vec::new();
 
-    if let (Some(result), Some(resolved)) = (&split_result, keep_version) {
+    if let (Some(result), Some(resolved)) = (&built.split_result, keep_version) {
         let helper_outcomes = distribute_shares(
             stores,
             local,
-            &helpers,
+            helpers,
             result,
             resolved,
-            version,
-            recorded_threshold,
-            &description,
+            plan.version,
+            plan.recorded_threshold,
+            description,
             &Round {
-                reply_to: &helper_reply_to,
+                reply_to: &built.helper_reply_to,
                 trace_id: round.trace_id,
             },
         )
@@ -358,44 +582,27 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     }
 
     if !replicas.is_empty() {
-        let composite =
-            build_replica_composite(&secret, split_result.as_ref(), version, local.replica_id);
+        let composite = build_replica_composite(
+            &built.secret,
+            built.split_result.as_ref(),
+            plan.version,
+            local.replica_id,
+        );
         let replica_results = distribute_composite_to_destinations(
             stores,
             local,
-            &replicas,
+            replicas,
             &composite,
-            group_channel.zip(group_key.map(|key| key.key)),
-            version,
-            &description,
+            group_channel_key,
+            plan.version,
+            description,
             round,
         )
         .await;
         replica_outcomes.extend(replica_results);
     }
 
-    stores
-        .user_secrets
-        .save_latest(
-            secret_id,
-            UserSecrets {
-                version,
-                secrets: snapshot_secrets,
-                description: snapshot_description,
-                author_replica_id: local.replica_id,
-                threshold: recorded_threshold,
-            },
-        )
-        .await?;
-
-    Ok(Some(SharingRoundResult {
-        version,
-        threshold: recorded_threshold,
-        weights: weighted_channels.into_iter().collect(),
-        outcomes,
-        replica_outcomes,
-        keep_version,
-    }))
+    Ok((outcomes, replica_outcomes))
 }
 
 /// Checks the round's threshold before any weight is judged against it.
@@ -404,7 +611,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
 /// [`crate::primitives::sharing::SharingError::InvalidThreshold`]. A threshold
 /// above the `max_subshares` cap could never be met by a round that splits.
 fn validate_threshold(
-    helpers: &[(crate::protocol::types::HelperChannel, KeyRing)],
+    helpers: &[(HelperChannel, KeyRing)],
     threshold: usize,
     max_subshares: Option<u64>,
 ) -> Result<()> {
@@ -440,8 +647,8 @@ fn validate_threshold(
 /// [`crate::primitives::sharing::SharingError::InvalidWeight`] does not depend
 /// on the map's iteration order.
 fn resolve_weights(
-    helpers: &[(crate::protocol::types::HelperChannel, KeyRing)],
-    weights: Option<&std::collections::HashMap<ChannelId, u32>>,
+    helpers: &[(HelperChannel, KeyRing)],
+    weights: Option<&HashMap<ChannelId, u32>>,
     threshold: usize,
 ) -> Result<Vec<WeightedChannel>> {
     if let Some(weights) = weights {
@@ -1028,6 +1235,7 @@ fn on_response(
                 Ok(vec![DeRecEvent::ShareRejected {
                     channel_id,
                     version,
+                    reason: ShareRejectReason::Refused,
                     status,
                     memo: memo.to_owned(),
                 }])
@@ -1041,10 +1249,7 @@ fn on_response(
 async fn load_all_paired_targets<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
-) -> Result<(
-    Vec<(crate::protocol::types::HelperChannel, KeyRing)>,
-    Vec<(crate::protocol::types::ReplicaMember, KeyRing)>,
-)> {
+) -> Result<(Vec<(HelperChannel, KeyRing)>, Vec<(ReplicaMember, KeyRing)>)> {
     let secret_id = local.secret_id;
 
     let helper_rows: Vec<_> = stores
@@ -1094,7 +1299,7 @@ async fn load_all_paired_targets<S: StoreSet>(
     // A publish names every target's key in the secret it builds, so a
     // channel whose key the store cannot supply fails the whole round before
     // anything is written or sent.
-    let keys: std::collections::HashMap<ChannelId, Option<KeyRing>> = stores
+    let keys: HashMap<ChannelId, Option<KeyRing>> = stores
         .secrets
         .key_rings_many(secret_id, &key_ids, MissingPolicy::Fail)
         .await?
@@ -1112,12 +1317,12 @@ async fn load_all_paired_targets<S: StoreSet>(
     let helpers = helper_rows
         .into_iter()
         .map(|c| key_of(&c.channel_id).map(|key| (c, key)))
-        .collect::<Result<Vec<(crate::protocol::types::HelperChannel, KeyRing)>>>()?;
+        .collect::<Result<Vec<(HelperChannel, KeyRing)>>>()?;
 
     let replicas = member_rows
         .into_iter()
         .map(|m| key_of(&m.channel_id).map(|key| (m, key)))
-        .collect::<Result<Vec<(crate::protocol::types::ReplicaMember, KeyRing)>>>()?;
+        .collect::<Result<Vec<(ReplicaMember, KeyRing)>>>()?;
 
     Ok((helpers, replicas))
 }
@@ -1129,8 +1334,8 @@ async fn load_all_paired_targets<S: StoreSet>(
 /// differs by channel, since a joiner sits on its ephemeral pairing channel
 /// until its first copy is sent.
 pub(in crate::protocol) fn build_secret(
-    paired_helpers: &[(crate::protocol::types::HelperChannel, KeyRing)],
-    roster: &[crate::protocol::types::ReplicaMember],
+    paired_helpers: &[(HelperChannel, KeyRing)],
+    roster: &[ReplicaMember],
     secrets: Vec<UserSecret>,
     group_channel: Option<ChannelId>,
     group_key: Option<&ChannelKey>,
@@ -1142,7 +1347,7 @@ pub(in crate::protocol) fn build_secret(
             channel_id: channel.channel_id.0,
             transports: channel.transports.clone(),
             shared_key: ring.current().key.as_bytes().to_vec(),
-            communication_info: channel.communication_info.clone(),
+            communication_info: roster_communication_info(&channel.communication_info),
             weight: channel.weight,
             key_epoch: ring.epoch(),
         })
@@ -1195,6 +1400,9 @@ fn stamp_own_row(local: &Local<'_>, roster: &mut [ReplicaMember]) {
     if let Some(member) = roster.iter_mut().find(|m| m.replica_id.0 == own) {
         member.transports = local.own_transports.to_vec();
         member.communication_info = own_communication_info(local);
+        member
+            .communication_info
+            .extend(HashMap::from(local.advertisement()));
     }
 }
 
@@ -1203,7 +1411,7 @@ fn build_replicas(
     roster: &[ReplicaMember],
     group_channel: Option<ChannelId>,
     group_key: Option<&ChannelKey>,
-) -> Result<Option<crate::protocol::types::Replicas>> {
+) -> Result<Option<Replicas>> {
     let (Some(group_channel), Some(group_key)) = (group_channel, group_key) else {
         return Ok(None);
     };
@@ -1221,7 +1429,7 @@ fn build_replicas(
             replica_id: member.replica_id.0,
             transports: member.transports.clone(),
             role: member.role as i32,
-            communication_info: member.communication_info.clone(),
+            communication_info: roster_communication_info(&member.communication_info),
         })
         .collect();
 
@@ -1291,8 +1499,8 @@ async fn resolve_keep_version<S: StoreSet>(
 async fn distribute_shares<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
-    paired_helpers: &[(crate::protocol::types::HelperChannel, KeyRing)],
-    split_result: &crate::primitives::sharing::request::SplitResult,
+    paired_helpers: &[(HelperChannel, KeyRing)],
+    split_result: &SplitResult,
     keep_version: u32,
     version: u32,
     threshold: Option<u32>,
@@ -1397,7 +1605,7 @@ pub(in crate::protocol) fn subshare_count(committed: &CommittedDeRecShare) -> Op
 async fn dispatch_share_to_helper<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
-    channel: &crate::protocol::types::HelperChannel,
+    channel: &HelperChannel,
     ring: &KeyRing,
     committed_share: &derec_proto::CommittedDeRecShare,
     keep_version: u32,
@@ -1451,15 +1659,14 @@ async fn dispatch_share_to_helper<S: StoreSet>(
 async fn distribute_composite_to_destinations<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
-    replicas: &[(crate::protocol::types::ReplicaMember, KeyRing)],
-    composite: &crate::protocol::types::ReplicaSecretPayload,
+    replicas: &[(ReplicaMember, KeyRing)],
+    composite: &ReplicaSecretPayload,
     group: Option<(ChannelId, SharedKey)>,
     version: u32,
     description: &str,
     round: &Round<'_>,
-) -> Vec<(crate::types::ReplicaId, Result<()>)> {
-    let mut results: Vec<(crate::types::ReplicaId, Result<()>)> =
-        Vec::with_capacity(replicas.len());
+) -> Vec<(ReplicaId, Result<()>)> {
+    let mut results: Vec<(ReplicaId, Result<()>)> = Vec::with_capacity(replicas.len());
     for (channel, channel_ring) in replicas {
         let outcome = dispatch_composite_to_destination(
             stores,
@@ -1522,9 +1729,9 @@ async fn distribute_composite_to_destinations<S: StoreSet>(
 async fn dispatch_composite_to_destination<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
-    channel: &crate::protocol::types::ReplicaMember,
+    channel: &ReplicaMember,
     channel_key: &ChannelKey,
-    composite: &crate::protocol::types::ReplicaSecretPayload,
+    composite: &ReplicaSecretPayload,
     group: Option<&(ChannelId, SharedKey)>,
     version: u32,
     description: &str,
@@ -3920,15 +4127,17 @@ mod owner_keep_version_tests {
 #[cfg(test)]
 mod group_conformance_tests {
     use crate::primitives::sharing::request;
+    use crate::protocol::KeyRotation;
     use crate::protocol::tests::LocalFixture;
     use crate::protocol::tests::StoreRig;
     use crate::protocol::tests::{InMemChannelStore, InMemSecretStore, run_async};
     use crate::protocol::types::{
-        ChannelRecord, ChannelShare, ChannelStatus, HelperInfo, ReplicaFilter, ReplicaInfo,
-        ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret, SecretValue,
+        ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperInfo, ReplicaFilter,
+        ReplicaInfo, ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret,
+        SecretValue,
     };
-    use crate::protocol::{DeRecChannelStore, DeRecEvent};
-    use crate::types::{ChannelId, ReplicaId};
+    use crate::protocol::{DeRecChannelStore, DeRecEvent, KeyRing};
+    use crate::types::{ChannelId, ChannelKey, ReplicaId, SharedKey};
     use derec_proto::{Protocol, SenderKind, TransportProtocol};
     use prost::Message;
     use std::collections::{HashMap, HashSet};
@@ -4584,6 +4793,92 @@ mod group_conformance_tests {
         });
     }
 
+    /// This device's own row carries what this device advertises now.
+    #[test]
+    fn the_own_row_carries_this_devices_advertisement() {
+        let lf = LocalFixture::with_replica(SECRET_ID, 1002);
+        let mut local = lf.local();
+        local.key_rotation = KeyRotation::Preferred;
+        let mut roster = vec![ReplicaMember {
+            channel_id: GROUP_CHANNEL,
+            replica_id: ReplicaId(1002),
+            transports: Vec::new(),
+            communication_info: HashMap::new(),
+            role: ReplicaRole::Source,
+            status: ChannelStatus::Paired,
+            created_at: 0,
+            handover_channel: None,
+        }];
+        super::stamp_own_row(&local, &mut roster);
+        let row = super::roster_communication_info(&roster[0].communication_info);
+        assert_eq!(row["derec.key_rotation"], "enabled");
+        assert_eq!(row["derec.protocol_version"], "1.0");
+        assert_eq!(row.len(), 4);
+    }
+
+    /// The roster carries each row's free-form entries and exactly the four
+    /// capability entries; every other reserved key stays on this device.
+    #[test]
+    fn the_roster_carries_exactly_the_four_capability_keys() {
+        run_async(async {
+            let stored = |name: &str| {
+                HashMap::from([
+                    ("name".to_owned(), name.to_owned()),
+                    ("derec.min_protocol_version".to_owned(), "0.0".to_owned()),
+                    ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+                    ("derec.deprecated_below".to_owned(), "0.0".to_owned()),
+                    ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                    ("derec.replica_id".to_owned(), "9".to_owned()),
+                    ("derec.future".to_owned(), "x".to_owned()),
+                ])
+            };
+            let helper = HelperChannel {
+                channel_id: ChannelId(77),
+                transports: vec![endpoint("https://helper")],
+                communication_info: stored("Helper"),
+                peer_role: SenderKind::Helper,
+                status: ChannelStatus::Paired,
+                created_at: 0,
+                weight: 1,
+            };
+            let member = ReplicaMember {
+                channel_id: GROUP_CHANNEL,
+                replica_id: ReplicaId(1002),
+                transports: vec![endpoint("https://alice-2")],
+                communication_info: stored("Alice-2"),
+                role: ReplicaRole::Source,
+                status: ChannelStatus::Paired,
+                created_at: 0,
+                handover_channel: None,
+            };
+
+            let secret = super::build_secret(
+                &[(helper, KeyRing::fresh(SharedKey::new([0x11; 32])))],
+                &[member],
+                Vec::new(),
+                Some(GROUP_CHANNEL),
+                Some(&ChannelKey::new(0, SharedKey::new([0x42; 32]))),
+                None,
+            )
+            .expect("secret builds");
+
+            let expected = |who: &str| {
+                HashMap::from([
+                    ("name".to_owned(), who.to_owned()),
+                    ("derec.min_protocol_version".to_owned(), "0.0".to_owned()),
+                    ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+                    ("derec.deprecated_below".to_owned(), "0.0".to_owned()),
+                    ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                ])
+            };
+            assert_eq!(secret.helpers[0].communication_info, expected("Helper"));
+            assert_eq!(
+                secret.replicas.expect("roster").members[0].communication_info,
+                expected("Alice-2")
+            );
+        });
+    }
+
     /// A joiner whose handshake finished but whose fingerprint this device
     /// has not confirmed: still `Pending`, on its own pairing channel.
     async fn seed_unconfirmed_joiner(channels: &mut InMemChannelStore, replica_id: u64) {
@@ -5041,6 +5336,7 @@ pub(in crate::protocol) async fn hydrate_catch_up<S: StoreSet>(
 #[cfg(test)]
 mod weighted_round_tests {
     use crate::primitives::sharing::SharingError;
+    use crate::protocol::KeyRotation;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::context::Round;
     use crate::protocol::tests::{
@@ -5057,6 +5353,7 @@ mod weighted_round_tests {
         DeRecSecretStore, DeRecUserSecretStore,
     };
     use crate::types::{ChannelId, ReplicaId};
+    use crate::utils::now_secs;
     use crate::{Error, Result};
     use derec_proto::{
         CommittedDeRecShare, ContactMode, DeRecShare, Protocol, SenderKind, TransportProtocol,
@@ -5073,6 +5370,14 @@ mod weighted_round_tests {
         }
     }
 
+    /// What a 1.0 peer with key rotation on advertises.
+    fn rotating_info() -> HashMap<String, String> {
+        HashMap::from([
+            ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+            ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+        ])
+    }
+
     async fn seed_helper(
         channels: &mut InMemChannelStore,
         secrets: &mut InMemSecretStore,
@@ -5084,7 +5389,7 @@ mod weighted_round_tests {
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: ChannelId(ch),
                     transports: vec![endpoint(ch)],
-                    communication_info: HashMap::new(),
+                    communication_info: rotating_info(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
                     peer_role: SenderKind::Helper,
@@ -5133,6 +5438,105 @@ mod weighted_round_tests {
             .await
             .expect("load snapshot")
             .map(|s| s.version)
+    }
+
+    /// A round that changes several helpers' weights stores every changed
+    /// channel record in one channel-store call.
+    #[test]
+    fn changed_weights_are_saved_in_one_call() {
+        run_async(async {
+            let mut rig = StoreRig::new();
+            for ch in [41, 42, 43] {
+                seed_helper(&mut rig.channels, &mut rig.secrets, ch).await;
+            }
+            let lf = LocalFixture::new(SECRET_ID);
+            let singles = *rig.channels.save_calls.lock().unwrap();
+            let weights = HashMap::from([(ChannelId(41), 2), (ChannelId(42), 3)]);
+
+            super::start(
+                &mut rig.stores(),
+                &lf.local(),
+                secrets(),
+                None,
+                Some(&weights),
+                None,
+                4,
+                None,
+                &Round {
+                    reply_to: &[],
+                    trace_id: 1,
+                },
+            )
+            .await
+            .expect("round starts");
+
+            assert_eq!(*rig.channels.save_calls.lock().unwrap(), singles);
+            assert_eq!(*rig.channels.save_many_calls.lock().unwrap(), 1);
+            for (ch, weight) in [(41, 2), (42, 3), (43, 1)] {
+                let helper = rig
+                    .channels
+                    .load(
+                        SECRET_ID,
+                        ChannelQuery::Helper {
+                            channel_id: ChannelId(ch),
+                        },
+                    )
+                    .await
+                    .expect("load")
+                    .and_then(|r| r.as_helper().cloned())
+                    .expect("a helper");
+                assert_eq!(helper.weight, weight, "channel {ch}");
+            }
+        });
+    }
+
+    /// With key rotation on, a round moves every helper channel to its next
+    /// epoch and stores all the moved key rings in one secret-store call.
+    #[test]
+    fn a_rotating_round_saves_every_moved_ring_in_one_call() {
+        run_async(async {
+            let mut rig = StoreRig::new();
+            for ch in [41, 42, 43] {
+                seed_helper(&mut rig.channels, &mut rig.secrets, ch).await;
+            }
+            let lf = LocalFixture::new(SECRET_ID);
+            let local = crate::protocol::context::Local {
+                key_rotation: KeyRotation::Preferred,
+                ..lf.local()
+            };
+            let singles = *rig.secrets.save_calls.lock().unwrap();
+
+            super::start(
+                &mut rig.stores(),
+                &local,
+                secrets(),
+                None,
+                None,
+                None,
+                2,
+                None,
+                &Round {
+                    reply_to: &[],
+                    trace_id: 1,
+                },
+            )
+            .await
+            .expect("round starts");
+
+            assert_eq!(*rig.secrets.save_calls.lock().unwrap(), singles);
+            assert_eq!(*rig.secrets.save_many_calls.lock().unwrap(), 1);
+            for ch in [41, 42, 43] {
+                let ring = {
+                    use crate::extensions::secret_store::SecretStoreExt as _;
+                    rig.secrets
+                        .key_ring(SECRET_ID, ChannelId(ch))
+                        .await
+                        .expect("read")
+                        .expect("a ring")
+                };
+                assert_eq!(ring.current().epoch, 1, "channel {ch} moved");
+            }
+        });
     }
 
     #[test]
@@ -5692,7 +6096,7 @@ mod weighted_round_tests {
                     transports: vec![endpoint(channel)],
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Pending,
-                    created_at: 0,
+                    created_at: now_secs(),
                     peer_role: SenderKind::Helper,
                     weight: 1,
                 }),
@@ -5764,6 +6168,201 @@ mod weighted_round_tests {
             for ch in [51, 52, 53] {
                 assert_eq!(stored_subshares(&rig.shares, ch, 2), 1);
             }
+        });
+    }
+
+    /// With sharing after pairing off, a completed pairing publishes nothing
+    /// and consumes no version.
+    #[test]
+    fn a_pairing_publishes_nothing_when_sharing_after_pairing_is_off() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51, 52], 2).await;
+            protect(&mut rig, &[]).await;
+            rig.protocol.sharing_after_pairing = false;
+
+            seed_helper(&mut rig.channels, &mut rig.secrets, 53).await;
+            let events = rig
+                .protocol
+                .maybe_auto_publish(&[paired(53)], &std::collections::HashSet::new())
+                .await
+                .expect("auto-publish runs");
+
+            assert!(events.is_empty(), "got {events:?}");
+            assert_eq!(snapshot_version(&rig).await, Some(1));
+        });
+    }
+
+    /// The fingerprint promotion of a `NoKeys` pairing follows the same
+    /// switch.
+    #[test]
+    fn a_fingerprint_promotion_publishes_nothing_when_sharing_after_pairing_is_off() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51, 52], 2).await;
+            protect(&mut rig, &[]).await;
+            rig.protocol.sharing_after_pairing = false;
+
+            seed_pending_helper(&mut rig, 53).await;
+            let fingerprint = rig.protocol.get_fingerprint(ChannelId(53)).await.unwrap();
+            rig.protocol
+                .verify_fingerprint(ChannelId(53), &fingerprint)
+                .await
+                .expect("verify_fingerprint");
+
+            assert_eq!(snapshot_version(&rig).await, Some(1));
+        });
+    }
+
+    /// The switch covers pairings only: removing a share holder still
+    /// republishes, so the Helpers that remain get a split the removed one
+    /// has no share of.
+    #[test]
+    fn an_unpair_still_republishes_when_sharing_after_pairing_is_off() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51, 52, 53], 2).await;
+            protect(&mut rig, &[]).await;
+            rig.protocol.sharing_after_pairing = false;
+
+            let events = rig
+                .protocol
+                .maybe_auto_publish(
+                    &[DeRecEvent::Unpaired {
+                        channel_id: ChannelId(53),
+                        acknowledged: true,
+                    }],
+                    &std::collections::HashSet::from([ChannelId(53)]),
+                )
+                .await
+                .expect("auto-publish runs");
+
+            assert!(!events.is_empty(), "the unpair republishes");
+            assert_eq!(snapshot_version(&rig).await, Some(2));
+        });
+    }
+
+    fn discovered(events: &[DeRecEvent]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                DeRecEvent::DiscoveryStarted { channel_id, .. } => Some(channel_id.0),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// With discovery after pairing on, the owner asks the new Helper, and
+    /// only it, for its catalog.
+    #[test]
+    fn a_pairing_sends_discovery_when_discovery_after_pairing_is_on() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51, 52], 2).await;
+            rig.protocol.discovery_after_pairing = true;
+
+            seed_helper(&mut rig.channels, &mut rig.secrets, 53).await;
+            let events = rig
+                .protocol
+                .maybe_discover_after_pairing(&[paired(53)])
+                .await
+                .expect("discovery runs");
+
+            assert_eq!(discovered(&events), vec![53]);
+            assert_eq!(
+                rig.protocol.transport.sent_uris(),
+                vec!["https://helper-53.example".to_owned()]
+            );
+        });
+    }
+
+    /// Every Helper a message pairs is asked, in one fan-out.
+    #[test]
+    fn two_pairings_in_one_message_send_discovery_to_each() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51], 2).await;
+            rig.protocol.discovery_after_pairing = true;
+
+            seed_helper(&mut rig.channels, &mut rig.secrets, 53).await;
+            seed_helper(&mut rig.channels, &mut rig.secrets, 54).await;
+            let events = rig
+                .protocol
+                .maybe_discover_after_pairing(&[paired(53), paired(54)])
+                .await
+                .expect("discovery runs");
+
+            let mut channels = discovered(&events);
+            channels.sort_unstable();
+            assert_eq!(channels, vec![53, 54]);
+            assert_eq!(rig.protocol.transport.sent_uris().len(), 2);
+        });
+    }
+
+    /// Off by default: a pairing sends no Discovery.
+    #[test]
+    fn a_pairing_sends_no_discovery_by_default() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51], 2).await;
+
+            seed_helper(&mut rig.channels, &mut rig.secrets, 53).await;
+            let events = rig
+                .protocol
+                .maybe_discover_after_pairing(&[paired(53)])
+                .await
+                .expect("discovery runs");
+
+            assert!(events.is_empty(), "got {events:?}");
+            assert!(rig.protocol.transport.sent_uris().is_empty());
+        });
+    }
+
+    /// Only the owner discovers: a Helper completing its side of a pairing
+    /// sends nothing.
+    #[test]
+    fn a_helper_side_pairing_sends_no_discovery() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51], 2).await;
+            rig.protocol.discovery_after_pairing = true;
+
+            let events = rig
+                .protocol
+                .maybe_discover_after_pairing(&[DeRecEvent::PairingCompleted {
+                    channel_id: ChannelId(51),
+                    pairing_channel_id: ChannelId(51),
+                    kind: SenderKind::Helper,
+                    peer_communication_info: HashMap::new(),
+                }])
+                .await
+                .expect("discovery runs");
+
+            assert!(events.is_empty(), "got {events:?}");
+            assert!(rig.protocol.transport.sent_uris().is_empty());
+        });
+    }
+
+    /// A `NoKeys` pairing is still `Pending` when it completes: Discovery
+    /// waits for the fingerprint confirmation.
+    #[test]
+    fn a_no_keys_pairing_sends_discovery_on_fingerprint_confirmation() {
+        run_async(async {
+            let mut rig = protocol_rig(&[51, 52], 2).await;
+            rig.protocol.discovery_after_pairing = true;
+            rig.protocol.sharing_after_pairing = false;
+
+            seed_pending_helper(&mut rig, 53).await;
+            let events = rig
+                .protocol
+                .maybe_discover_after_pairing(&[paired(53)])
+                .await
+                .expect("discovery runs");
+            assert!(events.is_empty(), "nothing while Pending: {events:?}");
+
+            let fingerprint = rig.protocol.get_fingerprint(ChannelId(53)).await.unwrap();
+            rig.protocol
+                .verify_fingerprint(ChannelId(53), &fingerprint)
+                .await
+                .expect("verify_fingerprint");
+
+            assert_eq!(
+                rig.protocol.transport.sent_uris(),
+                vec!["https://helper-53.example".to_owned()]
+            );
         });
     }
 
@@ -5891,7 +6490,7 @@ mod weighted_round_tests {
                         transports: vec![endpoint(53)],
                         communication_info: HashMap::new(),
                         status: ChannelStatus::Pending,
-                        created_at: 0,
+                        created_at: now_secs(),
                         peer_role: SenderKind::Helper,
                         weight: 1,
                     }),
@@ -6229,7 +6828,7 @@ mod weighted_round_tests {
             let mut restored = device(None, "https://restored").await;
             restored
                 .protocol
-                .restore(&recovered, 1, 1)
+                .restore(&recovered, 1, 1, &[])
                 .await
                 .expect("restore succeeds");
             assert_eq!(stored_weight(&restored.channels, 51).await, 2);
@@ -6916,5 +7515,374 @@ mod weighted_round_tests {
             assert!(round.confirmed.contains(&ChannelId(51)));
             assert!(!round.pending.contains(&ChannelId(51)));
         });
+    }
+}
+
+#[cfg(test)]
+mod round_phase_tests {
+    use super::{ReplicaGroup, RoundPlan, advance_group_ring, advance_helper_rings, plan_round};
+    use crate::protocol::tests::LocalFixture;
+    use crate::protocol::types::{
+        ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole, UserSecrets,
+    };
+    use crate::protocol::{KeyRing, KeyRotation};
+    use crate::types::{ChannelId, ReplicaId, SharedKey};
+    use derec_proto::SenderKind;
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0x9A5E;
+    const GROUP: ChannelId = ChannelId(90);
+
+    fn advertising(rotation: &str, version: &str) -> HashMap<String, String> {
+        HashMap::from([
+            ("derec.protocol_version".to_owned(), version.to_owned()),
+            ("derec.key_rotation".to_owned(), rotation.to_owned()),
+        ])
+    }
+
+    fn rotating() -> HashMap<String, String> {
+        advertising("enabled", "1.0")
+    }
+
+    fn helper(channel: u64, weight: u32) -> (HelperChannel, KeyRing) {
+        helper_with(channel, weight, rotating())
+    }
+
+    fn helper_with(
+        channel: u64,
+        weight: u32,
+        communication_info: HashMap<String, String>,
+    ) -> (HelperChannel, KeyRing) {
+        (
+            HelperChannel {
+                channel_id: ChannelId(channel),
+                transports: Vec::new(),
+                communication_info,
+                status: ChannelStatus::Paired,
+                created_at: 0,
+                peer_role: SenderKind::Helper,
+                weight,
+            },
+            KeyRing::fresh(SharedKey::new([channel as u8; 32])),
+        )
+    }
+
+    fn member(replica_id: u64) -> (ReplicaMember, KeyRing) {
+        member_with(replica_id, rotating())
+    }
+
+    fn member_with(
+        replica_id: u64,
+        communication_info: HashMap<String, String>,
+    ) -> (ReplicaMember, KeyRing) {
+        (
+            ReplicaMember {
+                channel_id: GROUP,
+                replica_id: ReplicaId(replica_id),
+                transports: Vec::new(),
+                communication_info,
+                role: ReplicaRole::Destination,
+                status: ChannelStatus::Paired,
+                created_at: 0,
+                handover_channel: None,
+            },
+            KeyRing::fresh(SharedKey::new([0xEE; 32])),
+        )
+    }
+
+    fn snapshot(version: u32, threshold: Option<u32>) -> UserSecrets {
+        UserSecrets {
+            version,
+            secrets: Vec::new(),
+            description: None,
+            author_replica_id: None,
+            threshold,
+        }
+    }
+
+    fn plan(version: u32, splits: bool) -> RoundPlan {
+        RoundPlan {
+            threshold: 2,
+            recorded_threshold: Some(2),
+            weighted_channels: Vec::new(),
+            version,
+            splits,
+        }
+    }
+
+    fn group() -> ReplicaGroup {
+        group_of(Vec::new())
+    }
+
+    fn group_of(roster: Vec<ReplicaMember>) -> ReplicaGroup {
+        ReplicaGroup {
+            roster,
+            channel: Some(GROUP),
+            ring: Some(KeyRing::fresh(SharedKey::new([0x90; 32]))),
+        }
+    }
+
+    /// The round's threshold is the explicit one, else the previous
+    /// snapshot's, else the default; its version is one past the previous
+    /// snapshot's, or `1` with none.
+    #[test]
+    fn the_plan_takes_its_threshold_and_version_from_the_previous_snapshot() {
+        let helpers = [helper(1, 1), helper(2, 1), helper(3, 1)];
+
+        let first = plan_round(&helpers, None, None, None, 2, None).expect("plan");
+        assert_eq!((first.threshold, first.version), (2, 1));
+        assert_eq!(first.recorded_threshold, Some(2));
+
+        let previous = snapshot(4, Some(3));
+        let next = plan_round(&helpers, Some(&previous), None, None, 2, None).expect("plan");
+        assert_eq!((next.threshold, next.version), (3, 5));
+
+        let explicit = plan_round(&helpers, Some(&previous), None, Some(2), 3, None).expect("plan");
+        assert_eq!((explicit.threshold, explicit.version), (2, 5));
+        assert_eq!(
+            explicit.weighted_channels,
+            vec![(ChannelId(1), 1), (ChannelId(2), 1), (ChannelId(3), 1)]
+        );
+    }
+
+    /// A round splits exactly when its total subshares reach the threshold.
+    #[test]
+    fn the_plan_splits_once_the_subshares_reach_the_threshold() {
+        let helpers = [helper(1, 1), helper(2, 1)];
+        let at = plan_round(&helpers, None, None, None, 2, None).expect("plan");
+        assert!(at.splits);
+        let below = plan_round(&helpers, None, None, None, 3, None).expect("plan");
+        assert!(!below.splits);
+        let none = plan_round(&[], None, None, None, 2, None).expect("plan");
+        assert!(!none.splits);
+        assert_eq!(none.version, 1);
+    }
+
+    /// Helper channels move one epoch, pinned to the round's version, only
+    /// with key rotation on and a round that splits.
+    #[test]
+    fn helper_rings_move_only_on_a_rotating_round_that_splits() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+
+        for (rotation, splits) in [(KeyRotation::Off, true), (KeyRotation::Preferred, false)] {
+            local.key_rotation = rotation;
+            let mut helpers = vec![helper(1, 1)];
+            let mut moved = Vec::new();
+            advance_helper_rings(&local, &plan(7, splits), &[], &mut helpers, &mut moved);
+            assert!(moved.is_empty(), "{rotation:?}, splits {splits}");
+            assert_eq!(helpers[0].1.epoch(), 0);
+        }
+
+        local.key_rotation = KeyRotation::Preferred;
+        let mut helpers = vec![helper(1, 1)];
+        let mut moved = Vec::new();
+        advance_helper_rings(&local, &plan(7, true), &[], &mut helpers, &mut moved);
+        assert_eq!(helpers[0].1.epoch(), 1);
+        assert_eq!(helpers[0].1.pins(), &[(7, 1)]);
+        assert_eq!(moved, vec![(ChannelId(1), helpers[0].1.clone())]);
+    }
+
+    /// With members to send to, the group ring pins the round's version —
+    /// moving one epoch first only with key rotation on — and every member on
+    /// the group channel takes that ring. With no member it stays as it is.
+    #[test]
+    fn the_group_ring_pins_the_version_for_its_members() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+
+        let mut replicas: Vec<(ReplicaMember, KeyRing)> = Vec::new();
+        let mut moved = Vec::new();
+        let key = advance_group_ring(&local, &plan(7, true), &group(), &mut replicas, &mut moved);
+        assert_eq!(key.map(|k| k.epoch), Some(0));
+        assert!(moved.is_empty(), "no member: the ring is not moved");
+
+        for (rotation, epoch) in [(KeyRotation::Off, 0), (KeyRotation::Preferred, 1)] {
+            local.key_rotation = rotation;
+            let mut replicas = vec![member(2), member(3)];
+            let mut moved = Vec::new();
+            let key =
+                advance_group_ring(&local, &plan(7, false), &group(), &mut replicas, &mut moved)
+                    .expect("a group key");
+            assert_eq!(key.epoch, epoch, "{rotation:?}");
+            assert_eq!(moved.len(), 1, "{rotation:?}");
+            let (channel, ring) = &moved[0];
+            assert_eq!(*channel, GROUP);
+            assert_eq!(ring.pins(), &[(7, epoch)]);
+            assert!(replicas.iter().all(|(_, r)| r == ring), "{rotation:?}");
+        }
+
+        let no_group = ReplicaGroup {
+            roster: Vec::new(),
+            channel: None,
+            ring: None,
+        };
+        let mut replicas = vec![member(2)];
+        let mut moved = Vec::new();
+        assert!(
+            advance_group_ring(&local, &plan(7, true), &no_group, &mut replicas, &mut moved)
+                .is_none()
+        );
+        assert!(moved.is_empty());
+    }
+
+    fn rotate_helpers(
+        rotation: KeyRotation,
+        roster: &[ReplicaMember],
+        mut helpers: Vec<(HelperChannel, KeyRing)>,
+    ) -> Vec<u32> {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = rotation;
+        let mut moved = Vec::new();
+        advance_helper_rings(&local, &plan(7, true), roster, &mut helpers, &mut moved);
+        helpers.iter().map(|(_, ring)| ring.epoch()).collect()
+    }
+
+    /// A record without the reserved keys is a 0.x peer, which never rotates.
+    #[test]
+    fn a_record_without_keys_never_rotates() {
+        let epochs = rotate_helpers(
+            KeyRotation::Preferred,
+            &[],
+            vec![helper_with(1, 1, HashMap::new())],
+        );
+        assert_eq!(epochs, vec![0]);
+    }
+
+    #[test]
+    fn an_enabled_1_0_helper_rotates() {
+        assert_eq!(
+            rotate_helpers(KeyRotation::Preferred, &[], vec![helper(1, 1)]),
+            vec![1]
+        );
+        assert_eq!(
+            rotate_helpers(KeyRotation::Required, &[], vec![helper(1, 1)]),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn a_disabled_helper_does_not_rotate_but_an_enabled_one_beside_it_does() {
+        let epochs = rotate_helpers(
+            KeyRotation::Preferred,
+            &[],
+            vec![
+                helper_with(1, 1, advertising("disabled", "1.0")),
+                helper(2, 1),
+                helper_with(3, 1, advertising("enabled", "0.9")),
+            ],
+        );
+        assert_eq!(epochs, vec![0, 1, 0]);
+    }
+
+    #[test]
+    fn off_never_rotates() {
+        assert_eq!(
+            rotate_helpers(KeyRotation::Off, &[], vec![helper(1, 1)]),
+            vec![0]
+        );
+    }
+
+    /// A replica member that cannot follow freezes every channel the group
+    /// holds, the Helper channels included.
+    #[test]
+    fn a_0x_replica_member_freezes_helper_channels_too() {
+        let roster = [member(2).0, member_with(3, HashMap::new()).0];
+        assert_eq!(
+            rotate_helpers(KeyRotation::Preferred, &roster, vec![helper(1, 1)]),
+            vec![0]
+        );
+
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+        let mut replicas = vec![member(2), member_with(3, HashMap::new())];
+        let mut moved = Vec::new();
+        let key = advance_group_ring(
+            &local,
+            &plan(7, true),
+            &group_of(roster.to_vec()),
+            &mut replicas,
+            &mut moved,
+        )
+        .expect("a group key");
+        assert_eq!(key.epoch, 0);
+    }
+
+    /// This device's own row carries no peer capabilities and is not a peer.
+    #[test]
+    fn the_own_row_is_not_judged() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+        local.replica_id = Some(1);
+        let roster = [member_with(1, HashMap::new()).0, member(2).0];
+        let mut helpers = vec![helper(5, 1)];
+        let mut moved = Vec::new();
+        advance_helper_rings(&local, &plan(7, true), &roster, &mut helpers, &mut moved);
+        assert_eq!(helpers[0].1.epoch(), 1);
+    }
+
+    /// The group channel moves only when every member advertised rotation.
+    #[test]
+    fn the_group_channel_rotates_only_when_every_member_follows() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+
+        let epoch_with = |second: HashMap<String, String>| {
+            let mut replicas = vec![member(2), member_with(3, second.clone())];
+            let roster = vec![member(2).0, member_with(3, second).0];
+            let mut moved = Vec::new();
+            advance_group_ring(
+                &local,
+                &plan(7, true),
+                &group_of(roster),
+                &mut replicas,
+                &mut moved,
+            )
+            .expect("a group key")
+            .epoch
+        };
+
+        assert_eq!(epoch_with(advertising("disabled", "1.0")), 0);
+        assert_eq!(epoch_with(rotating()), 1);
+    }
+
+    /// An epoch already reached is kept when a member that cannot follow
+    /// joins; the channel does not return to the pairing key.
+    #[test]
+    fn an_advanced_group_channel_stays_when_a_member_that_cannot_follow_joins() {
+        let fixture = LocalFixture::new(SECRET_ID);
+        let mut local = fixture.local();
+        local.key_rotation = KeyRotation::Preferred;
+
+        let mut replicas = vec![member(2)];
+        let mut moved = Vec::new();
+        let first = advance_group_ring(
+            &local,
+            &plan(7, true),
+            &group_of(vec![member(2).0]),
+            &mut replicas,
+            &mut moved,
+        )
+        .expect("a group key");
+        assert_eq!(first.epoch, 1);
+
+        let (_, advanced) = moved.pop().expect("the moved ring");
+        let later = ReplicaGroup {
+            roster: vec![member(2).0, member_with(3, HashMap::new()).0],
+            channel: Some(GROUP),
+            ring: Some(advanced),
+        };
+        let mut replicas = vec![member(2), member_with(3, HashMap::new())];
+        let mut moved = Vec::new();
+        let key = advance_group_ring(&local, &plan(8, true), &later, &mut replicas, &mut moved)
+            .expect("a group key");
+        assert_eq!(key.epoch, 1, "the epoch holds");
+        let (_, ring) = &moved[0];
+        assert_eq!(ring.epoch(), 1);
+        assert!(replicas.iter().all(|(_, r)| r.epoch() == 1));
     }
 }

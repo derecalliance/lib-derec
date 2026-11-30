@@ -302,10 +302,28 @@ func TestDecodeEvents_ShareRejected(t *testing.T) {
 		"type": "ShareRejected",
 		"channel_id": "11",
 		"version": 1,
+		"reason": "Refused",
 		"status": 3,
-		"memo": "timeout"
+		"memo": "over quota"
 	}`)
-	if ev.Type != EventTypeShareRejected || ev.Status != derecpb.StatusEnum_SIZE_LIMIT_EXCEEDED || ev.Memo != "timeout" {
+	if ev.Type != EventTypeShareRejected || ev.Reason != ShareRejectReasonRefused ||
+		ev.Status != derecpb.StatusEnum_SIZE_LIMIT_EXCEEDED || ev.Memo != "over quota" {
+		t.Fatalf("got %+v", ev)
+	}
+}
+
+func TestDecodeEvents_ShareRejectedTimedOut(t *testing.T) {
+	ev := decodeOne(t, `{"type": "ShareRejected", "channel_id": "11", "version": 1, "reason": "TimedOut", "status": 1, "memo": "timeout"}`)
+	if ev.Type != EventTypeShareRejected || ev.Reason != ShareRejectReasonTimedOut {
+		t.Fatalf("got %+v", ev)
+	}
+}
+
+func TestDecodeEvents_ReplicaSyncFailed(t *testing.T) {
+	ev := decodeOne(t, `{"type": "ReplicaSyncFailed", "replica_id": "9", "version": 5, "reason": "DispatchFailed", "error": "connection refused"}`)
+	if ev.Type != EventTypeReplicaSyncFailed || ev.ReplicaID == nil || *ev.ReplicaID != 9 ||
+		ev.Version == nil || *ev.Version != 5 ||
+		ev.Reason != ReplicaSyncFailureReasonDispatchFailed || ev.Error != "connection refused" {
 		t.Fatalf("got %+v", ev)
 	}
 }
@@ -398,7 +416,7 @@ func TestDecodeEvents_SecretsDiscovered(t *testing.T) {
 		"type": "SecretsDiscovered",
 		"channel_id": "11",
 		"secrets": [
-			{"secret_id": "42", "versions": [{"version": 1, "description": "first"}, {"version": 2, "description": ""}]}
+			{"secret_id": "42", "versions": [{"version": 1, "description": "first", "channel_id": "18446744073709551615"}, {"version": 2, "description": "", "channel_id": "11"}]}
 		]
 	}`)
 	if ev.Type != EventTypeSecretsDiscovered {
@@ -409,7 +427,9 @@ func TestDecodeEvents_SecretsDiscovered(t *testing.T) {
 	}
 	if len(ev.Secrets[0].Versions) != 2 ||
 		ev.Secrets[0].Versions[0].Version != 1 || ev.Secrets[0].Versions[0].Description != "first" ||
-		ev.Secrets[0].Versions[1].Version != 2 || ev.Secrets[0].Versions[1].Description != "" {
+		ev.Secrets[0].Versions[0].ChannelID != 18446744073709551615 ||
+		ev.Secrets[0].Versions[1].Version != 2 || ev.Secrets[0].Versions[1].Description != "" ||
+		ev.Secrets[0].Versions[1].ChannelID != 11 {
 		t.Fatalf("Versions: got %+v", ev.Secrets[0].Versions)
 	}
 }
@@ -574,8 +594,12 @@ func TestDecodeEvents_ReplicaSecretRefused(t *testing.T) {
 }
 
 func TestDecodeEvents_Unpaired(t *testing.T) {
-	ev := decodeOne(t, `{"type": "Unpaired", "channel_id": "11"}`)
-	if ev.Type != EventTypeUnpaired || ev.ChannelID != 11 {
+	ev := decodeOne(t, `{"type": "Unpaired", "channel_id": "11", "acknowledged": true}`)
+	if ev.Type != EventTypeUnpaired || ev.ChannelID != 11 || !ev.Acknowledged {
+		t.Fatalf("got %+v", ev)
+	}
+	ev = decodeOne(t, `{"type": "Unpaired", "channel_id": "11", "acknowledged": false}`)
+	if ev.Type != EventTypeUnpaired || ev.ChannelID != 11 || ev.Acknowledged {
 		t.Fatalf("got %+v", ev)
 	}
 }
@@ -609,6 +633,18 @@ func TestDecodeEvents_PairingRefused(t *testing.T) {
 		ev.Status != derecpb.StatusEnum_REPLICA_ID_CONFLICT || ev.Memo != "replica id in use" ||
 		ev.ErrorCode != "replica_id_conflict" ||
 		ev.Message != "replica id 7 is already in use by another member of the group" {
+		t.Fatalf("got %+v", ev)
+	}
+}
+
+func TestDecodeEvents_PairingRefused_IncompatibleProtocolVersion(t *testing.T) {
+	ev := decodeOne(t, `{"type": "PairingRefused", "channel_id": "8", "status": 15, "memo": "the sender's protocol version is not supported",
+		"error_code": "incompatible_protocol_version", "message": "the peer speaks protocol version 0.9, which this device does not accept"}`)
+	if ev.Type != EventTypePairingRefused || ev.ChannelID != 8 ||
+		ev.Status != derecpb.StatusEnum_INCOMPATIBLE_PROTOCOL_VERSION ||
+		ev.Memo != "the sender's protocol version is not supported" ||
+		ev.ErrorCode != "incompatible_protocol_version" ||
+		ev.Message != "the peer speaks protocol version 0.9, which this device does not accept" {
 		t.Fatalf("got %+v", ev)
 	}
 }
@@ -956,8 +992,8 @@ func TestDecodeEvents_RecoverSecretStarted(t *testing.T) {
 }
 
 func TestDecodeEvents_RecoverSecretFailed(t *testing.T) {
-	ev := decodeOne(t, `{"type": "RecoverSecretFailed", "channel_id": "11", "version": 1, "error": "no quorum"}`)
-	if ev.Type != EventTypeRecoverSecretFailed || ev.Error != "no quorum" {
+	ev := decodeOne(t, `{"type": "RecoverSecretFailed", "channel_id": "11", "version": 1, "reason": "TimedOut", "error": "timeout"}`)
+	if ev.Type != EventTypeRecoverSecretFailed || ev.Reason != RecoverFailureReasonTimedOut || ev.Error != "timeout" {
 		t.Fatalf("got %+v", ev)
 	}
 }
@@ -1074,7 +1110,7 @@ func TestDecodeEvents_IDsAboveFloat64Precision_RoundTripToRestore(t *testing.T) 
 		t.Fatalf("ids lost precision: %+v", ev.Secret)
 	}
 
-	got, err := json.Marshal(restoreParamsWire{Version: 1, NewestVersion: 1, RecoveredSecret: *ev.Secret})
+	got, err := marshalRestoreParams(*ev.Secret, 1, 1, nil)
 	if err != nil {
 		t.Fatalf("marshal restore params: %v", err)
 	}
@@ -1115,7 +1151,7 @@ func TestDecodeEvents_SecretRecoveredHelperWeight_RoundTripsToRestore(t *testing
 	if ev.Secret.Helpers[0].Weight != 3 {
 		t.Fatalf("Weight = %d, want 3", ev.Secret.Helpers[0].Weight)
 	}
-	got, err := json.Marshal(restoreParamsWire{Version: 1, NewestVersion: 1, RecoveredSecret: *ev.Secret})
+	got, err := marshalRestoreParams(*ev.Secret, 1, 1, nil)
 	if err != nil {
 		t.Fatalf("marshal restore params: %v", err)
 	}
@@ -1146,7 +1182,7 @@ func TestDecodeEvents_SecretRecoveredKeyEpoch_RoundTripsToRestore(t *testing.T) 
 	if ev.Secret.Replicas == nil || ev.Secret.Replicas.KeyEpoch != 3 {
 		t.Fatalf("replicas KeyEpoch = %+v, want 3", ev.Secret.Replicas)
 	}
-	got, err := json.Marshal(restoreParamsWire{Version: 1, NewestVersion: 1, RecoveredSecret: *ev.Secret})
+	got, err := marshalRestoreParams(*ev.Secret, 1, 1, nil)
 	if err != nil {
 		t.Fatalf("marshal restore params: %v", err)
 	}
@@ -1193,7 +1229,7 @@ func TestDecodeEvents_SecretRecoveredThreshold_RoundTripsToRestore(t *testing.T)
 	if ev.Secret.Threshold == nil || *ev.Secret.Threshold != 3 {
 		t.Fatalf("Threshold = %v, want 3", ev.Secret.Threshold)
 	}
-	got, err := json.Marshal(restoreParamsWire{Version: 1, NewestVersion: 1, RecoveredSecret: *ev.Secret})
+	got, err := marshalRestoreParams(*ev.Secret, 1, 1, nil)
 	if err != nil {
 		t.Fatalf("marshal restore params: %v", err)
 	}
@@ -1201,7 +1237,7 @@ func TestDecodeEvents_SecretRecoveredThreshold_RoundTripsToRestore(t *testing.T)
 		t.Fatalf("restore params must carry the threshold: %s", got)
 	}
 	ev = decodeOne(t, `{"type": "SecretRecovered", "secret": {"helpers": [], "secrets": []}}`)
-	got, err = json.Marshal(restoreParamsWire{Version: 1, NewestVersion: 1, RecoveredSecret: *ev.Secret})
+	got, err = marshalRestoreParams(*ev.Secret, 1, 1, nil)
 	if err != nil {
 		t.Fatalf("marshal restore params: %v", err)
 	}
@@ -1321,11 +1357,11 @@ func TestDecodeEvents_PeerNotRestored(t *testing.T) {
 		t.Fatalf("helper entry: got %+v", helper)
 	}
 
-	member := decodeOne(t, `{"type": "PeerNotRestored", "channel_id": "21", "replica_id": "18446744073709551615", "reason": "NoTransports"}`)
+	member := decodeOne(t, `{"type": "PeerNotRestored", "channel_id": "21", "replica_id": "18446744073709551615", "reason": "ReplicaGroupDropped"}`)
 	if member.Type != EventTypePeerNotRestored ||
 		member.ChannelID != 21 ||
 		member.ReplicaID == nil || *member.ReplicaID != 18446744073709551615 ||
-		member.Reason != NotRestoredReasonNoTransports {
+		member.Reason != NotRestoredReasonReplicaGroupDropped {
 		t.Fatalf("member entry: got %+v", member)
 	}
 }

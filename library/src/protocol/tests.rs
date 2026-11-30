@@ -9,6 +9,7 @@
 //! trait), and inspect the persisted state afterwards.
 
 use crate::Error;
+use crate::protocol::KeyRotation;
 use crate::protocol::Refusal;
 use crate::protocol::SecretStoreError;
 use crate::protocol::ShareStoreError;
@@ -24,6 +25,7 @@ use crate::protocol::types::{
     ReplicaMember, SecretKind, SecretValue, Share, UserSecrets,
 };
 use crate::protocol::{DeRecStateStore, StateItem, StateKey, StateKind, StateStoreFuture};
+use crate::protocol_version::MIN_SUPPORTED;
 use crate::transport::TransportPolicy;
 use crate::types::ChannelId;
 use derec_proto::ParameterRange;
@@ -48,6 +50,30 @@ pub(crate) struct InMemChannelStore {
     pub(crate) links: Arc<Mutex<HashMap<(u64, u64), Vec<u64>>>>,
     /// When set, `remove_many` fails and removes nothing.
     pub(crate) fail_remove_many: Arc<Mutex<bool>>,
+    /// When set, `save` fails and writes nothing.
+    pub(crate) fail_save: Arc<Mutex<bool>>,
+    /// How many times `save` and `save_many` were called.
+    pub(crate) save_calls: Arc<Mutex<usize>>,
+    pub(crate) save_many_calls: Arc<Mutex<usize>>,
+}
+
+impl InMemChannelStore {
+    fn insert(&self, sid: u64, record: ChannelRecord) {
+        match record {
+            ChannelRecord::Helper(h) => {
+                self.helper_rows
+                    .lock()
+                    .unwrap()
+                    .insert((sid, h.channel_id.0), h);
+            }
+            ChannelRecord::Replica(r) => {
+                self.member_rows
+                    .lock()
+                    .unwrap()
+                    .insert((sid, r.replica_id.0), r);
+            }
+        }
+    }
 }
 
 impl DeRecChannelStore for InMemChannelStore {
@@ -72,19 +98,20 @@ impl DeRecChannelStore for InMemChannelStore {
     }
 
     fn save(&mut self, sid: u64, record: ChannelRecord) -> ChannelStoreFuture<'_, ()> {
-        match record {
-            ChannelRecord::Helper(h) => {
-                self.helper_rows
-                    .lock()
-                    .unwrap()
-                    .insert((sid, h.channel_id.0), h);
-            }
-            ChannelRecord::Replica(r) => {
-                self.member_rows
-                    .lock()
-                    .unwrap()
-                    .insert((sid, r.replica_id.0), r);
-            }
+        *self.save_calls.lock().unwrap() += 1;
+        if *self.fail_save.lock().unwrap() {
+            return Box::pin(std::future::ready(Err(
+                crate::protocol::ChannelStoreError::Backend("channel store unavailable".into()),
+            )));
+        }
+        self.insert(sid, record);
+        Box::pin(future::ready(Ok(())))
+    }
+
+    fn save_many(&mut self, sid: u64, records: Vec<ChannelRecord>) -> ChannelStoreFuture<'_, ()> {
+        *self.save_many_calls.lock().unwrap() += 1;
+        for record in records {
+            self.insert(sid, record);
         }
         Box::pin(future::ready(Ok(())))
     }
@@ -197,6 +224,26 @@ impl DeRecChannelStore for InMemChannelStore {
 pub(crate) struct InMemSecretStore {
     #[allow(clippy::type_complexity)]
     pub(crate) data: Arc<Mutex<HashMap<(u64, u64, u8), SecretValue>>>,
+    /// How many times `save` and `save_many` were called.
+    pub(crate) save_calls: Arc<Mutex<usize>>,
+    pub(crate) save_many_calls: Arc<Mutex<usize>>,
+    /// When set, `save_many` fails and writes nothing.
+    pub(crate) fail_save_many: Arc<Mutex<bool>>,
+    /// How many times `remove` and `remove_many` were called.
+    pub(crate) remove_calls: Arc<Mutex<usize>>,
+    pub(crate) remove_many_calls: Arc<Mutex<usize>>,
+}
+
+impl InMemSecretStore {
+    fn insert(&self, sid: u64, cid: ChannelId, value: SecretValue) {
+        let k = match &value {
+            SecretValue::SharedKey(_) => SecretKind::SharedKey as u8,
+            SecretValue::PairingSecret(_) => SecretKind::PairingSecret as u8,
+            SecretValue::PairingContact(_) => SecretKind::PairingContact as u8,
+            SecretValue::KeyRing(_) => SecretKind::KeyRing as u8,
+        };
+        self.data.lock().unwrap().insert((sid, cid.0, k), value);
+    }
 }
 
 impl DeRecSecretStore for InMemSecretStore {
@@ -240,16 +287,28 @@ impl DeRecSecretStore for InMemSecretStore {
         Box::pin(future::ready(Ok(out)))
     }
     fn save(&mut self, sid: u64, cid: ChannelId, value: SecretValue) -> SecretStoreFuture<'_, ()> {
-        let k = match &value {
-            SecretValue::SharedKey(_) => SecretKind::SharedKey as u8,
-            SecretValue::PairingSecret(_) => SecretKind::PairingSecret as u8,
-            SecretValue::PairingContact(_) => SecretKind::PairingContact as u8,
-            SecretValue::KeyRing(_) => SecretKind::KeyRing as u8,
-        };
-        self.data.lock().unwrap().insert((sid, cid.0, k), value);
+        *self.save_calls.lock().unwrap() += 1;
+        self.insert(sid, cid, value);
+        Box::pin(future::ready(Ok(())))
+    }
+    fn save_many(
+        &mut self,
+        sid: u64,
+        entries: Vec<(ChannelId, SecretValue)>,
+    ) -> SecretStoreFuture<'_, ()> {
+        *self.save_many_calls.lock().unwrap() += 1;
+        if *self.fail_save_many.lock().unwrap() {
+            return Box::pin(future::ready(Err(SecretStoreError::Backend(
+                "secret store unavailable".into(),
+            ))));
+        }
+        for (cid, value) in entries {
+            self.insert(sid, cid, value);
+        }
         Box::pin(future::ready(Ok(())))
     }
     fn remove(&mut self, sid: u64, cid: ChannelId, kind: SecretKind) -> SecretStoreFuture<'_, ()> {
+        *self.remove_calls.lock().unwrap() += 1;
         self.data.lock().unwrap().remove(&(sid, cid.0, kind as u8));
         Box::pin(future::ready(Ok(())))
     }
@@ -258,6 +317,7 @@ impl DeRecSecretStore for InMemSecretStore {
         sid: u64,
         entries: &[(ChannelId, SecretKind)],
     ) -> SecretStoreFuture<'_, ()> {
+        *self.remove_many_calls.lock().unwrap() += 1;
         let mut data = self.data.lock().unwrap();
         for &(cid, kind) in entries {
             data.remove(&(sid, cid.0, kind as u8));
@@ -285,6 +345,10 @@ pub(crate) struct InMemShareStore {
     pub(crate) load_many_calls: Arc<Mutex<usize>>,
     /// How many times [`DeRecShareStore::remove_versions_many`] was called.
     pub(crate) remove_versions_many_calls: Arc<Mutex<usize>>,
+    /// How many times the single-share [`DeRecShareStore::save`] and the bulk
+    /// [`DeRecShareStore::save_many`] were called.
+    pub(crate) save_calls: Arc<Mutex<usize>>,
+    pub(crate) save_many_calls: Arc<Mutex<usize>>,
     /// When set, every [`DeRecShareStore::load_many`] fails with a backend
     /// error.
     pub(crate) fail_load_many: Arc<Mutex<bool>>,
@@ -351,11 +415,28 @@ impl DeRecShareStore for InMemShareStore {
         Box::pin(future::ready(Ok(None)))
     }
     fn save(&mut self, sid: u64, cid: ChannelId, share: Share) -> ShareStoreFuture<'_, ()> {
+        *self.save_calls.lock().unwrap() += 1;
         let v = share.version;
         self.data.lock().unwrap().insert((sid, cid.0, v), share);
         Box::pin(future::ready(Ok(())))
     }
-    fn remove_channel(&mut self, _: u64, _: ChannelId) -> ShareStoreFuture<'_, ()> {
+    fn save_many(
+        &mut self,
+        sid: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()> {
+        *self.save_many_calls.lock().unwrap() += 1;
+        let mut data = self.data.lock().unwrap();
+        for (cid, share) in entries {
+            data.insert((sid, cid.0, share.version), share);
+        }
+        Box::pin(future::ready(Ok(())))
+    }
+    fn remove_channel(&mut self, sid: u64, cid: ChannelId) -> ShareStoreFuture<'_, ()> {
+        self.data
+            .lock()
+            .unwrap()
+            .retain(|(s, c, _), _| !(*s == sid && *c == cid.0));
         Box::pin(future::ready(Ok(())))
     }
     fn remove_versions(
@@ -483,6 +564,21 @@ impl DeRecShareStore for RefusingShareStore {
         }
         self.inner.save(secret_id, channel_id, share)
     }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()> {
+        if let Some(refusal) = *self.save_refusal.lock().unwrap() {
+            return Box::pin(future::ready(Err(ShareStoreError::Refused(refusal))));
+        }
+        if *self.save_backend_error.lock().unwrap() {
+            return Box::pin(future::ready(Err(ShareStoreError::Backend(
+                "share store backend unavailable".to_owned().into(),
+            ))));
+        }
+        self.inner.save_many(secret_id, entries)
+    }
     fn remove_channel(
         &mut self,
         secret_id: u64,
@@ -557,6 +653,9 @@ impl DeRecStateStore for InMemStateStore {
     fn save(&mut self, _: u64, _: StateItem) -> StateStoreFuture<'_, ()> {
         Box::pin(future::ready(Ok(())))
     }
+    fn save_many(&mut self, _: u64, _: Vec<StateItem>) -> StateStoreFuture<'_, ()> {
+        Box::pin(future::ready(Ok(())))
+    }
     fn load(&self, _: u64, _: StateKey) -> StateStoreFuture<'_, Option<StateItem>> {
         Box::pin(future::ready(Ok(None)))
     }
@@ -581,10 +680,12 @@ pub(crate) struct InMemPersistedStateStore {
     pub(crate) data: Arc<Mutex<HashMap<(u64, StateKey), StateItem>>>,
     /// How many times `load_all` was asked for each kind.
     pub(crate) load_all_calls: Arc<Mutex<HashMap<StateKind, usize>>>,
-    /// When set, every `save`, `remove` and `remove_many` fails with a
-    /// backend error and changes nothing.
+    /// When set, every `save`, `save_many`, `remove` and `remove_many` fails
+    /// with a backend error and changes nothing.
     pub(crate) fail_writes: Arc<Mutex<bool>>,
-    /// How many times `remove_many` was called.
+    /// How many times `save`, `save_many` and `remove_many` were called.
+    pub(crate) save_calls: Arc<Mutex<usize>>,
+    pub(crate) save_many_calls: Arc<Mutex<usize>>,
     pub(crate) remove_many_calls: Arc<Mutex<usize>>,
 }
 impl InMemPersistedStateStore {
@@ -598,10 +699,22 @@ impl InMemPersistedStateStore {
 }
 impl DeRecStateStore for InMemPersistedStateStore {
     fn save(&mut self, sid: u64, item: StateItem) -> StateStoreFuture<'_, ()> {
+        *self.save_calls.lock().unwrap() += 1;
         if let Some(refused) = self.refused() {
             return refused;
         }
         self.data.lock().unwrap().insert((sid, item.key()), item);
+        Box::pin(future::ready(Ok(())))
+    }
+    fn save_many(&mut self, sid: u64, items: Vec<StateItem>) -> StateStoreFuture<'_, ()> {
+        *self.save_many_calls.lock().unwrap() += 1;
+        if let Some(refused) = self.refused() {
+            return refused;
+        }
+        let mut data = self.data.lock().unwrap();
+        for item in items {
+            data.insert((sid, item.key()), item);
+        }
         Box::pin(future::ready(Ok(())))
     }
     fn load(&self, sid: u64, key: StateKey) -> StateStoreFuture<'_, Option<StateItem>> {
@@ -909,7 +1022,8 @@ impl LocalFixture {
             policy: self.policy,
             communication_info: &self.communication_info,
             parameter_range: self.parameter_range.as_ref(),
-            key_rotation: false,
+            key_rotation: KeyRotation::Off,
+            min_protocol_version: MIN_SUPPORTED,
         }
     }
 }

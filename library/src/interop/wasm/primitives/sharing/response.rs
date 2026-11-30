@@ -7,7 +7,7 @@ use crate::{
             helpers::{from_js, parse_shared_key, to_js},
             sharing::request::{CommittedDeRecShare, StoreShareRequestMessage},
         },
-        ts_bindings_utils::js_error_from_lib,
+        ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
     },
     primitives::sharing::response,
     types::ChannelId,
@@ -35,13 +35,15 @@ pub struct ExtractResult {
 
 #[wasm_bindgen(js_name = "sharing_response_produce")]
 pub fn produce(
-    channel_id: u64,
+    channel_id: i128,
     request: JsValue,
     shared_key: &[u8],
     // The epoch of `shared_key` in the channel's key chain, stamped into
     // the envelope's `sequence` so the receiver can pick the key.
-    epoch: u32,
+    epoch: f64,
 ) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
+    let epoch = u32_arg(epoch, "epoch")?;
     let shared_key = parse_shared_key(shared_key)?;
     let request: StoreShareRequestMessage = from_js(request)?;
     let request_proto: derec_proto::StoreShareRequestMessage = request.into();
@@ -71,7 +73,8 @@ pub fn extract(envelope_bytes: &[u8], shared_key: &[u8]) -> Result<JsValue, JsVa
 }
 
 #[wasm_bindgen(js_name = "sharing_response_process")]
-pub fn process(version: u32, response: JsValue) -> Result<(), JsValue> {
+pub fn process(version: f64, response: JsValue) -> Result<(), JsValue> {
+    let version = u32_arg(version, "version")?;
     let response: StoreShareResponseMessage = from_js(response)?;
     let response_proto: derec_proto::StoreShareResponseMessage = response.into();
     response::process(version, &response_proto).map_err(js_error_from_lib)

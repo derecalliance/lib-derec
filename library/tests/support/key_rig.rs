@@ -18,7 +18,7 @@ use derec_library::protocol::types::{
 };
 use derec_library::protocol::{
     AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecFlow, DeRecProtocol,
-    DeRecProtocolBuilder, DeRecSecretStore as _, SecretKind,
+    DeRecProtocolBuilder, DeRecSecretStore as _, KeyRotation, SecretKind,
 };
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{SenderKind, TransportProtocol};
@@ -92,6 +92,14 @@ pub struct RingView {
     pub old: Vec<(u32, [u8; 32])>,
 }
 
+/// What a 1.0 peer with key rotation on advertises at pairing.
+pub fn rotating_peer() -> HashMap<String, String> {
+    HashMap::from([
+        ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+        ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+    ])
+}
+
 impl RingView {
     pub fn decode(bytes: &[u8]) -> Self {
         let u32_at = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
@@ -146,7 +154,7 @@ pub struct Party {
     pub uri: &'static str,
     pub replica_id: Option<u64>,
     /// Whether this party advances a channel's key on each new version.
-    pub rotation: bool,
+    pub rotation: KeyRotation,
     /// The actions this party accepts without the application; `None`
     /// accepts StoreShare and VerifyShare.
     pub auto_accept: Option<AutoAcceptPolicy>,
@@ -165,7 +173,7 @@ impl Party {
     pub fn rotating(uri: &'static str) -> Self {
         Self {
             uri,
-            rotation: true,
+            rotation: KeyRotation::Preferred,
             ..Default::default()
         }
     }
@@ -201,7 +209,7 @@ impl Party {
                 ChannelRecord::Helper(HelperChannel {
                     channel_id,
                     transports: endpoint(uri),
-                    communication_info: HashMap::new(),
+                    communication_info: rotating_peer(),
                     peer_role,
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -233,7 +241,7 @@ impl Party {
                         channel_id,
                         replica_id: ReplicaId(*replica_id),
                         transports: endpoint(uri),
-                        communication_info: HashMap::new(),
+                        communication_info: rotating_peer(),
                         role: *role,
                         status: ChannelStatus::Paired,
                         created_at: 0,

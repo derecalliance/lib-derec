@@ -330,8 +330,8 @@ type Share struct {
 	Threshold *uint32
 }
 
-// ShareEntry is one ShareStore.LoadMany result: a share paired with the
-// channel it is stored under.
+// ShareEntry is a share paired with the channel it is stored under: one
+// ShareStore.LoadMany result, or one ShareStore.SaveMany entry.
 type ShareEntry struct {
 	ChannelID uint64
 	Share     Share
@@ -437,10 +437,10 @@ type StateItem struct {
 	// before 0.0.9 carry none, and the library judges such a round against
 	// the builder's threshold.
 	Threshold *uint32
-	// DropOnRejection is PendingUnpair only: true when the channel is dropped
-	// whatever the Helper answers, so a refused unpair still removes it.
-	// Rows written before 0.1.0 carry none and read as false.
-	DropOnRejection bool
+	// DropOnRejection is set on a pending unpair whose channel is dropped
+	// whatever the Helper answers. Nil when unset; rows written before
+	// 1.0.0 carry none, and the library reads them as false.
+	DropOnRejection *bool
 	// LocalVersion is the version this device held when a catch-up started.
 	LocalVersion *uint32
 	// Reported maps each member that has answered a catch-up to the version
@@ -508,6 +508,13 @@ type UserSecrets struct {
 type SecretEntry struct {
 	ChannelID uint64
 	Kind      SecretKind
+}
+
+// SecretValueEntry is one secret to save the way SecretStore.Save's
+// arguments name it: the value under ChannelID, at Value.Kind.
+type SecretValueEntry struct {
+	ChannelID uint64
+	Value     SecretValue
 }
 
 // ChannelQuery addresses one record the way ChannelStore.Remove's arguments

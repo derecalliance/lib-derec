@@ -28,7 +28,10 @@ use crate::protocol::{
     Action, ChannelRequest, DeRecEvent, PendingAction,
     types::{ChannelShare, Secret},
 };
-use crate::protocol::{CorruptionReason, IgnoreReason, NotRestoredReason, VerifyFailureReason};
+use crate::protocol::{
+    CorruptionReason, IgnoreReason, NotRestoredReason, RecoverFailureReason,
+    ReplicaSyncFailureReason, ShareRejectReason, VerifyFailureReason,
+};
 use crate::utils::is_zero;
 use derec_proto::TransportProtocol;
 use serde::Serialize;
@@ -114,7 +117,10 @@ pub(crate) enum Event {
     ReplicaSyncFailed {
         replica_id: String,
         version: u32,
+        /// [`replica_sync_failure_reason_label`] — `"DispatchFailed"` or
+        /// `"TimedOut"`.
         reason: String,
+        error: String,
     },
     /// A member left the group; its roster row was dropped. Fires on the
     /// members that remain.
@@ -163,6 +169,8 @@ pub(crate) enum Event {
     ShareRejected {
         channel_id: String,
         version: u32,
+        /// [`share_reject_reason_label`] — `"Refused"` or `"TimedOut"`.
+        reason: String,
         status: i32,
         memo: String,
     },
@@ -241,6 +249,7 @@ pub(crate) enum Event {
     },
     Unpaired {
         channel_id: String,
+        acknowledged: bool,
     },
     UnpairRejected {
         channel_id: String,
@@ -298,7 +307,11 @@ pub(crate) enum Event {
         unpair_memo: Option<String>,
         /// The communication info the peer is replacing its stored map with
         /// (UpdateChannelInfo only, and only when the update carries one —
-        /// an empty map clears it).
+        /// an empty map clears its free-form entries): those free-form
+        /// entries and the `derec.min_protocol_version`,
+        /// `derec.deprecated_below` and `derec.key_rotation` it states
+        /// readably, normalised. Its version, replica id, any other reserved
+        /// key and any unreadable value are not shown, as none is stored.
         #[serde(skip_serializing_if = "Option::is_none")]
         updated_communication_info: Option<HashMap<String, String>>,
         /// The endpoints the peer is moving to (UpdateChannelInfo only;
@@ -362,8 +375,21 @@ pub(crate) enum Event {
         /// helper.
         #[serde(skip_serializing_if = "Option::is_none")]
         replica_id: Option<String>,
-        /// [`not_restored_reason_label`] — `"NoTransports"`.
+        /// [`not_restored_reason_label`] — `"NoTransports"` or
+        /// `"ReplicaGroupDropped"`.
         reason: String,
+    },
+    /// The stored version of a peer was raised.
+    PeerVersionChanged {
+        channel_id: String,
+        /// Decimal `replica_id` of a replica group member; absent for a
+        /// helper.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replica_id: Option<String>,
+        /// `"<major>.<minor>"`.
+        from: String,
+        /// `"<major>.<minor>"`.
+        to: String,
     },
     PairingStarted {
         channel_id: String,
@@ -411,6 +437,9 @@ pub(crate) enum Event {
     RecoverSecretFailed {
         channel_id: String,
         version: u32,
+        /// [`recover_failure_reason_label`] — `"NoSharedKey"`,
+        /// `"DispatchFailed"` or `"TimedOut"`.
+        reason: String,
         error: String,
     },
     UnpairFailed {
@@ -441,6 +470,9 @@ pub struct DiscoveredSecret {
 pub struct DiscoveredVersion {
     pub version: u32,
     pub description: String,
+    /// Decimal id of the channel this version's share is stored on, which
+    /// on a recovery channel names the old channel it replaces.
+    pub channel_id: String,
 }
 
 #[derive(Serialize)]
@@ -492,8 +524,8 @@ pub struct ReplicasWire {
     /// Every member of the group, including the source and the writer. The
     /// source is the member whose `role` is `Source`.
     pub members: Vec<Replica>,
-    /// 32-byte replica group key. Required by `DeRecProtocol::restore`
-    /// to rebuild replica channel state.
+    /// 32-byte replica group key. `DeRecProtocol::restore` checks its size
+    /// but never writes the group back.
     #[serde(with = "serde_bytes")]
     pub shared_key: Vec<u8>,
     /// The epoch of `shared_key` on the group channel, omitted when `0`.
@@ -727,10 +759,12 @@ impl Event {
                 replica_id,
                 version,
                 reason,
+                error,
             } => Self::ReplicaSyncFailed {
                 replica_id: encode_replica_id(replica_id),
                 version,
-                reason,
+                reason: replica_sync_failure_reason_label(reason).to_owned(),
+                error,
             },
             DeRecEvent::ReplicaRemoved { replica_id } => Self::ReplicaRemoved {
                 replica_id: encode_replica_id(replica_id),
@@ -800,11 +834,13 @@ impl Event {
             DeRecEvent::ShareRejected {
                 channel_id,
                 version,
+                reason,
                 status,
                 memo,
             } => Self::ShareRejected {
                 channel_id: channel_id.0.to_string(),
                 version,
+                reason: share_reject_reason_label(reason).to_owned(),
                 status,
                 memo,
             },
@@ -863,6 +899,7 @@ impl Event {
                             .map(|v| DiscoveredVersion {
                                 version: v.version,
                                 description: v.description,
+                                channel_id: v.channel_id.0.to_string(),
                             })
                             .collect(),
                     })
@@ -933,8 +970,12 @@ impl Event {
                 version,
                 shares_received: shares_received as u32,
             },
-            DeRecEvent::Unpaired { channel_id } => Self::Unpaired {
+            DeRecEvent::Unpaired {
+                channel_id,
+                acknowledged,
+            } => Self::Unpaired {
                 channel_id: channel_id.0.to_string(),
+                acknowledged,
             },
             DeRecEvent::UnpairRejected {
                 channel_id,
@@ -989,20 +1030,15 @@ impl Event {
                     Action::Request(ChannelRequest::Unpair(request)) => Some(request.memo.clone()),
                     _ => None,
                 };
-                let (updated_communication_info, updated_transports) = match action.action() {
-                    Action::Request(ChannelRequest::UpdateChannelInfo(request)) => (
-                        request.communication_info.as_ref().map(|info| {
-                            use crate::extensions::communication_info::CommunicationInfoExt as _;
-                            info.to_map()
-                        }),
-                        request
-                            .supported_transports
-                            .iter()
-                            .cloned()
-                            .map(Into::into)
-                            .collect(),
-                    ),
-                    _ => (None, Vec::new()),
+                let updated_communication_info = action.updated_communication_info();
+                let updated_transports = match action.action() {
+                    Action::Request(ChannelRequest::UpdateChannelInfo(request)) => request
+                        .supported_transports
+                        .iter()
+                        .cloned()
+                        .map(Into::into)
+                        .collect(),
+                    _ => Vec::new(),
                 };
                 let action_bytes = pending_action_wire::serialize(action)?;
                 Self::ActionRequired {
@@ -1081,6 +1117,17 @@ impl Event {
                 replica_id: replica_id.map(encode_replica_id),
                 reason: not_restored_reason_label(reason).to_owned(),
             },
+            DeRecEvent::PeerVersionChanged {
+                channel_id,
+                replica_id,
+                from,
+                to,
+            } => Self::PeerVersionChanged {
+                channel_id: channel_id.0.to_string(),
+                replica_id: replica_id.map(encode_replica_id),
+                from: from.to_string(),
+                to: to.to_string(),
+            },
             DeRecEvent::PairingStarted {
                 channel_id,
                 kind,
@@ -1155,10 +1202,12 @@ impl Event {
             DeRecEvent::RecoverSecretFailed {
                 channel_id,
                 version,
+                reason,
                 error,
             } => Self::RecoverSecretFailed {
                 channel_id: channel_id.0.to_string(),
                 version,
+                reason: recover_failure_reason_label(reason).to_owned(),
                 error,
             },
             DeRecEvent::UnpairStarted {
@@ -1218,11 +1267,41 @@ pub(crate) fn verify_failure_reason_label(reason: VerifyFailureReason) -> &'stat
     }
 }
 
+/// Wire label for a [`RecoverFailureReason`](crate::protocol::RecoverFailureReason):
+/// the variant name, matching `library/tests/fixtures/enums.json`.
+pub(crate) fn recover_failure_reason_label(reason: RecoverFailureReason) -> &'static str {
+    match reason {
+        RecoverFailureReason::NoSharedKey => "NoSharedKey",
+        RecoverFailureReason::DispatchFailed => "DispatchFailed",
+        RecoverFailureReason::TimedOut => "TimedOut",
+    }
+}
+
+/// Wire label for a [`ShareRejectReason`](crate::protocol::ShareRejectReason):
+/// the variant name, matching `library/tests/fixtures/enums.json`.
+pub(crate) fn share_reject_reason_label(reason: ShareRejectReason) -> &'static str {
+    match reason {
+        ShareRejectReason::Refused => "Refused",
+        ShareRejectReason::TimedOut => "TimedOut",
+    }
+}
+
+/// Wire label for a
+/// [`ReplicaSyncFailureReason`](crate::protocol::ReplicaSyncFailureReason): the
+/// variant name, matching `library/tests/fixtures/enums.json`.
+pub(crate) fn replica_sync_failure_reason_label(reason: ReplicaSyncFailureReason) -> &'static str {
+    match reason {
+        ReplicaSyncFailureReason::DispatchFailed => "DispatchFailed",
+        ReplicaSyncFailureReason::TimedOut => "TimedOut",
+    }
+}
+
 /// Wire label for a [`NotRestoredReason`](crate::protocol::NotRestoredReason):
 /// the variant name, matching `library/tests/fixtures/enums.json`.
 pub(crate) fn not_restored_reason_label(reason: NotRestoredReason) -> &'static str {
     match reason {
         NotRestoredReason::NoTransports => "NoTransports",
+        NotRestoredReason::ReplicaGroupDropped => "ReplicaGroupDropped",
     }
 }
 
@@ -1303,9 +1382,11 @@ fn extract_share_metadata(action: &PendingAction) -> (Option<u32>, Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extensions::communication_info::CommunicationInfoExt as _;
 
     use crate::protocol::types::HelperInfo;
-    use crate::types::ChannelId;
+    use crate::protocol::{ChannelKey, FailedRequest, ReplyTarget};
+    use crate::types::{ChannelId, SharedKey};
 
     use derec_proto::StatusEnum;
 
@@ -1333,9 +1414,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["share_size"], 1234);
@@ -1356,9 +1437,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["share_secret_id"], "42");
@@ -1471,9 +1552,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["unpair_memo"], "moving devices");
@@ -1483,7 +1564,6 @@ mod tests {
     /// update re-routes all later traffic on the channel.
     #[test]
     fn an_update_channel_info_action_shows_what_would_change() {
-        use crate::extensions::communication_info::CommunicationInfoExt as _;
         let json = action_required(
             PendingAction::request(
                 ChannelId(7),
@@ -1499,9 +1579,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["updated_communication_info"]["name"], "Alice");
@@ -1525,12 +1605,48 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert!(json.get("updated_communication_info").is_none());
+    }
+
+    /// The application is shown only what the update can change in storage:
+    /// the peer's version, replica id and unreadable statements are not
+    /// stored, so they are not shown.
+    #[test]
+    fn an_update_channel_info_action_shows_only_what_would_be_stored() {
+        let json = action_required(
+            PendingAction::request(
+                ChannelId(7),
+                9,
+                ChannelRequest::UpdateChannelInfo(derec_proto::UpdateChannelInfoRequestMessage {
+                    communication_info: Some(derec_proto::CommunicationInfo::from_map(
+                        &HashMap::from([
+                            ("name".to_owned(), "Alice".to_owned()),
+                            ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                            ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+                            ("derec.replica_id".to_owned(), "5".to_owned()),
+                            (
+                                "derec.min_protocol_version".to_owned(),
+                                "garbage".to_owned(),
+                            ),
+                        ]),
+                    )),
+                    ..Default::default()
+                }),
+            )
+            .sealed_with(&ChannelKey {
+                epoch: 0,
+                key: SharedKey::new([0; 32]),
+            }),
+        );
+        assert_eq!(
+            json["updated_communication_info"],
+            serde_json::json!({ "name": "Alice", "derec.key_rotation": "enabled" })
+        );
     }
 
     /// Both the FFI and WASM bridges serialize through
@@ -1604,6 +1720,87 @@ mod tests {
             assert_eq!(json["version"], 5);
             assert_eq!(json["reason"], label);
             assert_eq!(json["error"], "cause");
+        }
+    }
+
+    #[test]
+    fn recover_secret_failed_maps_reason_and_error() {
+        for (reason, label) in [
+            (RecoverFailureReason::NoSharedKey, "NoSharedKey"),
+            (RecoverFailureReason::DispatchFailed, "DispatchFailed"),
+            (RecoverFailureReason::TimedOut, "TimedOut"),
+        ] {
+            let mapped = Event::from_event(DeRecEvent::RecoverSecretFailed {
+                channel_id: ChannelId(u64::MAX),
+                version: 5,
+                reason,
+                error: "cause".to_owned(),
+            })
+            .expect("RecoverSecretFailed must map");
+
+            let json = serde_json::to_value(&mapped).expect("serializes");
+            assert_eq!(json["type"], "RecoverSecretFailed");
+            assert_eq!(json["reason"], label);
+            assert_eq!(json["error"], "cause");
+        }
+    }
+
+    #[test]
+    fn share_rejected_maps_reason_status_and_memo() {
+        for (reason, label) in [
+            (ShareRejectReason::Refused, "Refused"),
+            (ShareRejectReason::TimedOut, "TimedOut"),
+        ] {
+            let mapped = Event::from_event(DeRecEvent::ShareRejected {
+                channel_id: ChannelId(7),
+                version: 5,
+                reason,
+                status: StatusEnum::Fail as i32,
+                memo: "memo".to_owned(),
+            })
+            .expect("ShareRejected must map");
+
+            let json = serde_json::to_value(&mapped).expect("serializes");
+            assert_eq!(json["type"], "ShareRejected");
+            assert_eq!(json["reason"], label);
+            assert_eq!(json["status"], StatusEnum::Fail as i32);
+            assert_eq!(json["memo"], "memo");
+        }
+    }
+
+    #[test]
+    fn replica_sync_failed_maps_reason_and_error() {
+        for (reason, label) in [
+            (ReplicaSyncFailureReason::DispatchFailed, "DispatchFailed"),
+            (ReplicaSyncFailureReason::TimedOut, "TimedOut"),
+        ] {
+            let mapped = Event::from_event(DeRecEvent::ReplicaSyncFailed {
+                replica_id: 9,
+                version: 5,
+                reason,
+                error: "cause".to_owned(),
+            })
+            .expect("ReplicaSyncFailed must map");
+
+            let json = serde_json::to_value(&mapped).expect("serializes");
+            assert_eq!(json["type"], "ReplicaSyncFailed");
+            assert_eq!(json["reason"], label);
+            assert_eq!(json["error"], "cause");
+        }
+    }
+
+    #[test]
+    fn unpaired_maps_acknowledged() {
+        for acknowledged in [true, false] {
+            let mapped = Event::from_event(DeRecEvent::Unpaired {
+                channel_id: ChannelId(7),
+                acknowledged,
+            })
+            .expect("Unpaired must map");
+
+            let json = serde_json::to_value(&mapped).expect("serializes");
+            assert_eq!(json["type"], "Unpaired");
+            assert_eq!(json["acknowledged"], acknowledged);
         }
     }
 
@@ -1739,14 +1936,14 @@ mod tests {
             Event::from_event(DeRecEvent::PeerNotRestored {
                 channel_id: ChannelId(21),
                 replica_id: Some(u64::MAX),
-                reason: NotRestoredReason::NoTransports,
+                reason: NotRestoredReason::ReplicaGroupDropped,
             })
             .expect("PeerNotRestored must map"),
         )
         .expect("serializes");
         assert_eq!(member["channel_id"], "21");
         assert_eq!(member["replica_id"], u64::MAX.to_string());
-        assert_eq!(member["reason"], "NoTransports");
+        assert_eq!(member["reason"], "ReplicaGroupDropped");
     }
 
     /// An unanswered failure carries the token the application passes to
@@ -1757,15 +1954,15 @@ mod tests {
         let action = PendingAction::failure(
             ChannelId(u64::MAX),
             9,
-            crate::protocol::ReplyTarget {
+            ReplyTarget {
                 channel_id: ChannelId(u64::MAX),
                 endpoints: Vec::new(),
             },
-            crate::protocol::FailedRequest::Undecodable,
+            FailedRequest::Undecodable,
         )
-        .sealed_with(&crate::protocol::ChannelKey {
+        .sealed_with(&ChannelKey {
             epoch: 0,
-            key: crate::types::SharedKey::new([0; 32]),
+            key: SharedKey::new([0; 32]),
         });
         let expected_bytes = pending_action_wire::serialize(action.clone()).expect("serializes");
         let mapped = Event::from_event(DeRecEvent::RequestFailed {

@@ -53,6 +53,24 @@ function baseBuilder() {
     .withOwnTransports([{ uri: 'https://example.com/derec', protocol: 'https' }]);
 }
 
+describe('DeRecProtocol.effectiveMinProtocolVersion', () => {
+  it('forwards to the host and returns its value unchanged', async () => {
+    const reported = { major: 0, minor: 1 };
+    let calls = 0;
+    // @ts-expect-error test-only global
+    globalThis.__DeRec.protocol_new = () => ({
+      secretId: () => 7n,
+      effectiveMinProtocolVersion: async () => {
+        calls += 1;
+        return reported;
+      },
+    });
+    const protocol = baseBuilder().build();
+    expect(await protocol.effectiveMinProtocolVersion()).toBe(reported);
+    expect(calls).toBe(1);
+  });
+});
+
 describe('DeRecProtocolBuilder', () => {
   it('sends secret_id as a decimal string', () => {
     baseBuilder().build();
@@ -102,17 +120,19 @@ describe('DeRecProtocolBuilder', () => {
   });
 
   // F4: `ProtocolConfig` (library/src/interop/ffi/protocol/handle/mod.rs) now has a
-  // `#[serde(default = "...")]` on each of these six fields, reading the same
+  // `#[serde(default = "...")]` on each of these eight fields, reading the same
   // constants `DeRecProtocolBuilder::new` does. This SDK must not reintroduce
   // its own copy of those defaults — omitting the key when the caller never
   // called the setter is what lets serde's default (and therefore any future
   // change to it) apply. Pinning the *absence* of the key here means a
   // regression back to hardcoding a value shows up as a failing test.
-  it('omits the six Rust-defaulted keys from the config when their setters are never called', () => {
+  it('omits the eight Rust-defaulted keys from the config when their setters are never called', () => {
     baseBuilder().build();
     expect(lastConfig).not.toHaveProperty('threshold');
     expect(lastConfig).not.toHaveProperty('auto_respond_on_failure');
     expect(lastConfig).not.toHaveProperty('key_rotation');
+    expect(lastConfig).not.toHaveProperty('sharing_after_pairing');
+    expect(lastConfig).not.toHaveProperty('discovery_after_pairing');
     expect(lastConfig).not.toHaveProperty('unpair_ack');
     expect(lastConfig).not.toHaveProperty('auto_reply_to');
     expect(lastConfig).not.toHaveProperty('auto_accept');
@@ -121,18 +141,22 @@ describe('DeRecProtocolBuilder', () => {
   // Complements the omission test above: a caller who *does* call the
   // setter must still see its exact value on the wire — omission only
   // applies to the unset case, never to an explicit caller-supplied value.
-  it('forwards the six Rust-defaulted keys verbatim when the caller sets them', () => {
+  it('forwards the eight Rust-defaulted keys verbatim when the caller sets them', () => {
     baseBuilder()
       .withThreshold(5)
       .withAutoRespondOnFailure(true)
-      .withKeyRotation(true)
+      .withKeyRotation('preferred')
+      .withSharingAfterPairing(false)
+      .withDiscoveryAfterPairing(true)
       .withUnpairAck('not_required')
       .withAutoReplyTo(true)
       .withAutoAccept({ pairing: true })
       .build();
     expect(lastConfig!.threshold).toBe(5);
     expect(lastConfig!.auto_respond_on_failure).toBe(true);
-    expect(lastConfig!.key_rotation).toBe(true);
+    expect(lastConfig!.key_rotation).toBe('preferred');
+    expect(lastConfig!.sharing_after_pairing).toBe(false);
+    expect(lastConfig!.discovery_after_pairing).toBe(true);
     expect(lastConfig!.unpair_ack).toBe('not_required');
     expect(lastConfig!.auto_reply_to).toBe(true);
     // Only the named flow crosses; the library defaults every other one.
@@ -766,6 +790,7 @@ describe('event byte fields', () => {
       },
       1,
       1,
+      [],
     )) as Array<Extract<DeRecEvent, {type: 'PeerNotRestored'}>>;
 
     // An empty endpoint list is Rust's to judge; the shim forwards it as is.
@@ -776,5 +801,74 @@ describe('event byte fields', () => {
     expect(decoded[1].channel_id).toBe('21');
     expect(decoded[1].replica_id).toBe('18446744073709551615');
     expect(decoded[1].reason).toBe('NoTransports');
+  });
+
+  it('passes a ReplicaGroupDropped PeerNotRestored per member through unchanged', async () => {
+    const events = [
+      {type: 'PeerNotRestored', channel_id: '33', replica_id: '44', reason: 'ReplicaGroupDropped'},
+      {type: 'PeerNotRestored', channel_id: '33', replica_id: '66', reason: 'ReplicaGroupDropped'},
+    ];
+    host.restore = () => Promise.resolve(utf8(JSON.stringify(events)).buffer);
+
+    const { DeRecProtocol } = await import('../src/protocol');
+    const protocol = DeRecProtocol.fromHost(nativeHost() as never);
+    const decoded = await protocol.restore({helpers: [], secrets: []}, 1, 1, []);
+
+    expect(decoded).toEqual(events);
+  });
+
+  it('forwards the kept recovery channels to restore verbatim', async () => {
+    let sent: unknown;
+    host.restore = (params: Uint8Array) => {
+      sent = JSON.parse(String.fromCharCode(...Array.from(params)));
+      return Promise.resolve(utf8('[]').buffer);
+    };
+
+    const { DeRecProtocol } = await import('../src/protocol');
+    const protocol = DeRecProtocol.fromHost(nativeHost() as never);
+    await protocol.restore({helpers: [], secrets: []}, 1, 1, [
+      {roster_channel_id: '18446744073709551615', recovery_channel_id: '0'},
+    ]);
+
+    // A recovery id of 0 is Rust's to refuse; the shim forwards it as is.
+    expect((sent as {keep_recovery_channels: unknown}).keep_recovery_channels).toEqual([
+      {roster_channel_id: '18446744073709551615', recovery_channel_id: '0'},
+    ]);
+  });
+
+  it('sends an empty keep list as [] rather than omitting it', async () => {
+    let sent: unknown;
+    host.restore = (params: Uint8Array) => {
+      sent = JSON.parse(String.fromCharCode(...Array.from(params)));
+      return Promise.resolve(utf8('[]').buffer);
+    };
+
+    const { DeRecProtocol } = await import('../src/protocol');
+    const protocol = DeRecProtocol.fromHost(nativeHost() as never);
+    await protocol.restore({helpers: [], secrets: []}, 1, 1, []);
+
+    expect((sent as {keep_recovery_channels: unknown}).keep_recovery_channels).toEqual([]);
+  });
+
+  it('forwards an Unpair linked_channel_id verbatim and omits it when absent', async () => {
+    const sent: unknown[] = [];
+    host.start = (_kind: number, params: Uint8Array) => {
+      sent.push(JSON.parse(String.fromCharCode(...Array.from(params))));
+      return Promise.resolve(utf8('[]').buffer);
+    };
+
+    const { DeRecProtocol } = await import('../src/protocol');
+    const protocol = DeRecProtocol.fromHost(nativeHost() as never);
+    await protocol.start(FlowKind.Unpair, {
+      channel_id: '9',
+      memo: 'retire',
+      linked_channel_id: '18446744073709551615',
+    });
+    await protocol.start(FlowKind.Unpair, {channel_id: '9'});
+
+    expect(sent).toEqual([
+      {channel_id: '9', memo: 'retire', linked_channel_id: '18446744073709551615'},
+      {channel_id: '9'},
+    ]);
   });
 });

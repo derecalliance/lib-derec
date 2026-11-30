@@ -4,6 +4,7 @@
 use derec_library::protocol::types::Timeouts;
 use derec_library::protocol::{
     AutoAcceptPolicy, DeRecEvent, DeRecProtocol, DeRecProtocolBuilder, ExpiredChannelCleanup,
+    KeyRotation,
 };
 use derec_proto::TransportProtocol;
 use std::mem;
@@ -87,7 +88,7 @@ impl Peer {
             PeerOptions::default(),
             policy,
             None,
-            false,
+            KeyRotation::Off,
         )
     }
 
@@ -110,7 +111,7 @@ impl Peer {
                 expired_channels: policy,
                 ..Default::default()
             }),
-            false,
+            KeyRotation::Off,
         )
     }
 
@@ -127,21 +128,32 @@ impl Peer {
             options,
             AutoAcceptPolicy::default(),
             None,
-            false,
+            KeyRotation::Off,
         )
     }
 
-    /// Construct a peer that advances each helper channel one key epoch per
-    /// sharing round that reaches the threshold.
+    /// Construct a peer with key rotation `Preferred`. As an owner it advances
+    /// each helper channel one key epoch per sharing round that reaches the
+    /// threshold, as long as every peer it shares with rotates too.
     pub fn rotating(client: SharedClient, label: &'static str, uri: &str) -> Self {
+        Self::with_key_rotation(client, label, uri, KeyRotation::Preferred)
+    }
+
+    /// Construct a peer with the given key-rotation stance.
+    pub fn with_key_rotation(
+        client: SharedClient,
+        label: &'static str,
+        uri: &str,
+        key_rotation: KeyRotation,
+    ) -> Self {
         Self::with_full_options(
             client,
             label,
             uri,
             PeerOptions::default(),
-            derec_library::protocol::AutoAcceptPolicy::default(),
+            AutoAcceptPolicy::default(),
             None,
-            true,
+            key_rotation,
         )
     }
 
@@ -152,7 +164,7 @@ impl Peer {
         options: PeerOptions,
         auto_accept: AutoAcceptPolicy,
         timeouts: Option<Timeouts>,
-        key_rotation: bool,
+        key_rotation: KeyRotation,
     ) -> Self {
         let transport = InProcessTransport::new();
         let channel_store = PostgresChannelStore::new(client.clone());

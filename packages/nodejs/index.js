@@ -28,7 +28,7 @@ const ContactMode = Object.freeze({ InlineKeys: 0, HashedKeys: 1, NoKeys: 2 });
 
 const FlowKind = Object.freeze({ Pairing: 0, Discovery: 1, ProtectSecret: 2, VerifyShares: 3, RecoverSecret: 4, Unpair: 5, UpdateChannelInfo: 6, ReplicaDiscovery: 7, UnpairReplica: 8 });
 
-const StatusEnum = Object.freeze({ Ok: 0, Partial: 1, Fail: 2, SizeLimitExceeded: 3, TooFrequent: 4, UnknownSecretId: 5, UnknownShareVersion: 6, DecryptionFailed: 7, VerificationFailed: 8, FormatError: 9, Rejected: 10, IncompatibleParameterRange: 11, UnsupportedTransportProtocol: 12, VersionConflict: 13, ReplicaIdConflict: 14, RequestToClose: 99 });
+const StatusEnum = Object.freeze({ Ok: 0, Partial: 1, Fail: 2, SizeLimitExceeded: 3, TooFrequent: 4, UnknownSecretId: 5, UnknownShareVersion: 6, DecryptionFailed: 7, VerificationFailed: 8, FormatError: 9, Rejected: 10, IncompatibleParameterRange: 11, UnsupportedTransportProtocol: 12, VersionConflict: 13, ReplicaIdConflict: 14, IncompatibleProtocolVersion: 15, IncompatibleKeyRotation: 16, RequestToClose: 99 });
 
 const primitives = {
   discovery: {
@@ -155,6 +155,26 @@ function protocol_version() {
   return wasm.protocol_version();
 }
 
+function minSupportedProtocolVersion() {
+  return wasm.minSupportedProtocolVersion();
+}
+
+function deprecatedBelowProtocolVersion() {
+  return wasm.deprecatedBelowProtocolVersion();
+}
+
+function parseProtocolVersion(text) {
+  return wasm.parseProtocolVersion(text);
+}
+
+function compareProtocolVersions(a, b) {
+  return wasm.compareProtocolVersions(a, b);
+}
+
+function reservedKeys() {
+  return wasm.reservedKeys();
+}
+
 function generate_replica_id() {
   return wasm.generate_replica_id();
 }
@@ -168,6 +188,11 @@ module.exports = {
   channelFilterMatches,
   advertisedEndpoints,
   protocol_version,
+  minSupportedProtocolVersion,
+  deprecatedBelowProtocolVersion,
+  parseProtocolVersion,
+  compareProtocolVersions,
+  reservedKeys,
   generate_replica_id,
   shareStoreRefusal,
   envelope,

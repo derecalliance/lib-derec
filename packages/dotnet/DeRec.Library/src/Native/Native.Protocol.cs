@@ -34,6 +34,10 @@ internal static class Protocol
         IntPtr bytes, UIntPtr len);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int ChannelStoreSaveManyDelegate(
+        IntPtr userData, ulong secretId, IntPtr records, UIntPtr recordsLen);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int ChannelStoreRemoveDelegate(
         IntPtr userData, ulong secretId, ulong channelId, ulong replicaId,
         out uint outExisted);
@@ -67,6 +71,7 @@ internal static class Protocol
         public IntPtr UserData;
         public IntPtr Load;
         public IntPtr Save;
+        public IntPtr SaveMany;
         public IntPtr Remove;
         public IntPtr RemoveMany;
         public IntPtr ListHelpers;
@@ -93,6 +98,10 @@ internal static class Protocol
         IntPtr bytes, UIntPtr len);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int SecretStoreSaveManyDelegate(
+        IntPtr userData, ulong secretId, IntPtr entries, UIntPtr entriesLen);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int SecretStoreRemoveDelegate(
         IntPtr userData, ulong secretId, ulong channelId, uint kind);
 
@@ -107,6 +116,7 @@ internal static class Protocol
         public IntPtr Load;
         public IntPtr LoadMany;
         public IntPtr Save;
+        public IntPtr SaveMany;
         public IntPtr Remove;
         public IntPtr RemoveMany;
         public IntPtr FreeBuffer;
@@ -142,6 +152,10 @@ internal static class Protocol
         IntPtr shareJsonPtr, UIntPtr shareJsonLen);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int ShareStoreSaveManyDelegate(
+        IntPtr userData, ulong secretId, IntPtr entries, UIntPtr entriesLen);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int ShareStoreRemoveChannelDelegate(
         IntPtr userData, ulong secretId, ulong channelId);
 
@@ -172,6 +186,7 @@ internal static class Protocol
         public IntPtr LoadAll;
         public IntPtr LatestVersion;
         public IntPtr Save;
+        public IntPtr SaveMany;
         public IntPtr RemoveChannel;
         public IntPtr RemoveVersions;
         public IntPtr RemoveVersionsMany;
@@ -210,6 +225,11 @@ internal static class Protocol
         IntPtr itemJsonPtr, UIntPtr itemJsonLen);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int StateStoreSaveManyDelegate(
+        IntPtr userData, ulong secretId,
+        IntPtr itemsJsonPtr, UIntPtr itemsJsonLen);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int StateStoreLoadDelegate(
         IntPtr userData, ulong secretId,
         IntPtr keyJsonPtr, UIntPtr keyJsonLen,
@@ -236,6 +256,7 @@ internal static class Protocol
     {
         public IntPtr UserData;
         public IntPtr Save;
+        public IntPtr SaveMany;
         public IntPtr Load;
         public IntPtr Remove;
         public IntPtr RemoveMany;
@@ -280,15 +301,15 @@ internal static class Protocol
     /// single call.
     /// </summary>
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
-    internal static extern DeRecProtocolNewResult derec_protocol_new(
+    internal static extern unsafe DeRecProtocolNewResult derec_protocol_new(
         byte[] configJson, UIntPtr configJsonLen,
         byte[]? communicationInfo, UIntPtr communicationInfoLen,
-        ref ChannelStoreCallbacks channelStoreCb,
-        ref SecretStoreCallbacks secretStoreCb,
-        ref ShareStoreCallbacks shareStoreCb,
-        ref UserSecretStoreCallbacks userSecretStoreCb,
-        ref StateStoreCallbacks stateStoreCb,
-        ref TransportCallbacks transportCb);
+        ChannelStoreCallbacks* channelStoreCb,
+        SecretStoreCallbacks* secretStoreCb,
+        ShareStoreCallbacks* shareStoreCb,
+        UserSecretStoreCallbacks* userSecretStoreCb,
+        StateStoreCallbacks* stateStoreCb,
+        TransportCallbacks* transportCb);
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void derec_protocol_free(IntPtr handle);
@@ -299,7 +320,7 @@ internal static class Protocol
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern DeRecError derec_protocol_verify_fingerprint(
-        IntPtr handle, ulong channelId, byte[] fingerprintUtf8);
+        IntPtr handle, ulong channelId, byte[] fingerprintUtf8, UIntPtr fingerprintUtf8Len);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct DeRecRemovedChannelsResult

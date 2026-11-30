@@ -112,6 +112,8 @@ vocabulary! {
         RestoreConflict = 15 => "restore_conflict",
         ReplicaIdConflict = 16 => "replica_id_conflict",
         FingerprintMismatch = 17 => "fingerprint_mismatch",
+        IncompatibleProtocolVersion = 18 => "incompatible_protocol_version",
+        UnsupportedByPeer = 19 => "unsupported_by_peer",
         Encryption = 20 => "encryption",
         Keygen = 21 => "keygen",
         FinishPairingInitiator = 22 => "finish_pairing_initiator",
@@ -126,6 +128,7 @@ vocabulary! {
         IncompatibleParameterRange = 47 => "incompatible_parameter_range",
         FingerprintCommitmentMismatch = 48 => "fingerprint_commitment_mismatch",
         PairingExpired = 49 => "pairing_expired",
+        IncompatibleKeyRotation = 50 => "incompatible_key_rotation",
         EmptyChannels = 60 => "empty_channels",
         DuplicateChannelId = 61 => "duplicate_channel_id",
         InvalidThreshold = 62 => "invalid_threshold",
@@ -189,6 +192,10 @@ pub(crate) fn classify(err: &Error) -> (Category, Code) {
         E::RoleMismatch { .. } => (Category::InvalidInput, Code::RoleMismatch),
         E::ReplicaIdNotConfigured => (Category::InvalidInput, Code::ReplicaIdNotConfigured),
         E::ReplicaIdConflict { .. } => (Category::InvalidInput, Code::ReplicaIdConflict),
+        E::IncompatibleProtocolVersion { .. } => {
+            (Category::InvalidInput, Code::IncompatibleProtocolVersion)
+        }
+        E::UnsupportedByPeer { .. } => (Category::InvalidInput, Code::UnsupportedByPeer),
         E::ChannelAlreadyPaired { .. } => (Category::InvalidInput, Code::ChannelAlreadyPaired),
         E::FingerprintMismatch { .. } => (Category::Pairing, Code::FingerprintMismatch),
         E::Restore(e) => {
@@ -197,6 +204,7 @@ pub(crate) fn classify(err: &Error) -> (Category, Code) {
                 RestoreError::AlreadyRestored => (Category::InvalidInput, Code::AlreadyRestored),
                 RestoreError::Conflict(_) => (Category::InvalidInput, Code::RestoreConflict),
                 RestoreError::Invariant(_) => (Category::Invariant, Code::Invariant),
+                RestoreError::InvalidKeptChannel(_) => (Category::InvalidInput, Code::InvalidInput),
             }
         }
     }
@@ -216,6 +224,7 @@ fn pairing_code(e: &PairingError) -> Code {
         PairingError::MissingReplicaId { .. } => Code::MissingReplicaId,
         PairingError::UnexpectedReplicaId { .. } => Code::UnexpectedReplicaId,
         PairingError::IncompatibleParameterRange { .. } => Code::IncompatibleParameterRange,
+        PairingError::IncompatibleKeyRotation { .. } => Code::IncompatibleKeyRotation,
         PairingError::Invariant(_) => Code::Invariant,
         PairingError::ContactMessageKeygen { .. } => Code::Keygen,
         PairingError::PairRequestKeygen { .. } => Code::Keygen,

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use derec_library::protocol::events::DeRecEvent;
 use derec_library::protocol::types::{Target, UserSecret};
-use derec_library::protocol::{DeRecFlow, IgnoreReason};
+use derec_library::protocol::{DeRecFlow, IgnoreReason, KeyRotation};
 use derec_library::types::ChannelId;
 use prost::Message as _;
 
@@ -28,12 +28,12 @@ pub async fn run() {
     let helper_a_db = Database::open_isolated().await;
     let helper_b_db = Database::open_isolated().await;
     let mut owner = Peer::rotating(owner_db.client(), "Owner", OWNER_URI);
-    let mut helper_a = Peer::new(
+    let mut helper_a = Peer::rotating(
         helper_a_db.client(),
         "HelperA",
         "https://helper-a-rotation.example.com",
     );
-    let mut helper_b = Peer::new(
+    let mut helper_b = Peer::rotating(
         helper_b_db.client(),
         "HelperB",
         "https://helper-b-rotation.example.com",
@@ -155,7 +155,7 @@ pub async fn run() {
     let mut device = Peer::rotating(device_db.client(), "Device", OWNER_URI);
     device
         .protocol
-        .restore(&recovered, 2, 2)
+        .restore(&recovered, 2, 2, &[])
         .await
         .expect("restore on a fresh device must succeed");
     for cid in [cid_a, cid_b] {
@@ -187,4 +187,65 @@ pub async fn run() {
         assert_eq!(key_ring_epoch(&helper_db.client(), sid, cid.0).await, 3);
     }
     println!("  the restored device publishes v3 → both helpers confirm, KeyRing epoch 3  ✓");
+
+    run_off_stance().await;
+}
+
+/// A channel advances only when both ends rotate: a `Preferred` owner moves a
+/// channel to a `Preferred` helper one epoch, and leaves the channel to an
+/// `Off` helper at epoch 0 on both ends.
+async fn run_off_stance() {
+    let owner_db = Database::open_isolated().await;
+    let rotating_db = Database::open_isolated().await;
+    let off_db = Database::open_isolated().await;
+    let mut owner = Peer::rotating(owner_db.client(), "Owner", OWNER_URI);
+    let mut rotating = Peer::with_key_rotation(
+        rotating_db.client(),
+        "Rotating",
+        "https://helper-preferred-rotation.example.com",
+        KeyRotation::Preferred,
+    );
+    let mut off = Peer::with_key_rotation(
+        off_db.client(),
+        "Off",
+        "https://helper-off-rotation.example.com",
+        KeyRotation::Off,
+    );
+    let cid_rotating = pair_owner_helper(&mut owner, &mut rotating, ChannelId(11)).await;
+    let cid_off = pair_owner_helper(&mut owner, &mut off, ChannelId(12)).await;
+    let sid = DEFAULT_TEST_SECRET_ID;
+
+    owner
+        .protocol
+        .start(DeRecFlow::ProtectSecret {
+            secrets: vec![UserSecret {
+                id: vec![22],
+                name: "mixed".to_owned(),
+                data: vec![1],
+            }],
+            description: None,
+            weights: HashMap::new(),
+            threshold: None,
+        })
+        .await
+        .expect("owner start(ProtectSecret) failed");
+    let events = pump_many(&mut [&mut owner, &mut rotating, &mut off]).await;
+    let confirmed = events
+        .iter()
+        .filter(|e| matches!(e, DeRecEvent::ShareConfirmed { version: 1, .. }))
+        .count();
+    assert_eq!(confirmed, 2, "both helpers confirm v1");
+    assert_eq!(
+        key_ring_epoch(&owner_db.client(), sid, cid_rotating.0).await,
+        1
+    );
+    assert_eq!(
+        key_ring_epoch(&rotating_db.client(), sid, cid_rotating.0).await,
+        1
+    );
+    assert_eq!(key_ring_epoch(&owner_db.client(), sid, cid_off.0).await, 0);
+    assert_eq!(key_ring_epoch(&off_db.client(), sid, cid_off.0).await, 0);
+    println!(
+        "  Preferred advances a channel with a Preferred helper and leaves an Off helper at epoch 0  ✓"
+    );
 }

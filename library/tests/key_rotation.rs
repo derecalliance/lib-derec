@@ -15,8 +15,8 @@ mod protocol_doubles;
 
 use derec_library::protocol::types::{HelperInfo, ReplicaRole, Secret, Target, UserSecret};
 use derec_library::protocol::{
-    Action, AutoAcceptPolicy, ChannelRequest, DeRecEvent, DeRecFlow, IgnoreReason, PendingAction,
-    SecretKind, VerifyFailureReason,
+    Action, AutoAcceptPolicy, ChannelRequest, DeRecEvent, DeRecFlow, IgnoreReason, KeyRotation,
+    PendingAction, SecretKind, VerifyFailureReason,
 };
 use derec_library::types::ChannelId;
 use derec_proto::SenderKind;
@@ -25,6 +25,7 @@ use key_rig::{
     OWNER_URI, Party, SOURCE, SOURCE_URI, deliver_clean, k0, key_at, recover, sequence_of,
 };
 use protocol_doubles::run_async;
+use std::collections::HashMap;
 
 const HELPERS: [(ChannelId, &str); 3] = [(A, HELPER_A_URI), (B, HELPER_B_URI), (C, HELPER_C_URI)];
 
@@ -137,7 +138,7 @@ fn turning_rotation_off_keeps_the_current_key_not_k0() {
         round(&owner, &helpers).await;
         round(&owner, &helpers).await;
 
-        owner.rotation = false;
+        owner.rotation = KeyRotation::Off;
         owner.protect().await;
         for (channel_id, helper) in &helpers {
             let ring = owner.ring(*channel_id);
@@ -196,7 +197,7 @@ fn a_restore_after_rotations_talks_to_helpers() {
         let restored = fresh_owner();
         restored
             .build()
-            .restore(&secret, 3, 3)
+            .restore(&secret, 3, 3, &[])
             .await
             .expect("restore succeeds");
         for (channel_id, _) in &helpers {
@@ -211,6 +212,170 @@ fn a_restore_after_rotations_talks_to_helpers() {
             assert_eq!(helper.ring(*channel_id).epoch, 4);
         }
         verified(&restored, &helpers, 4).await;
+    });
+}
+
+/// The recovered roster carries each helper's capabilities, so the restored
+/// owner stores them and its next round advances every channel with no
+/// action from the application.
+#[test]
+fn a_restored_owner_resumes_rotating_from_the_roster() {
+    run_async(async {
+        let (owner, helpers) = fleet(Party::rotating(OWNER_URI), 2).await;
+        round(&owner, &helpers).await;
+        let holders: Vec<(&Party, ChannelId)> = helpers.iter().map(|(c, h)| (h, *c)).collect();
+        let secret = recover(&holders, 1);
+        for helper in &secret.helpers {
+            let mut stored: Vec<_> = helper.communication_info.keys().cloned().collect();
+            stored.sort();
+            assert_eq!(
+                stored,
+                vec![
+                    "derec.deprecated_below",
+                    "derec.key_rotation",
+                    "derec.min_protocol_version",
+                    "derec.protocol_version"
+                ]
+            );
+        }
+
+        let restored = fresh_owner();
+        restored
+            .build()
+            .restore(&secret, 1, 1, &[])
+            .await
+            .expect("restore succeeds");
+        for helper in restored.channels.helper_rows.lock().unwrap().values() {
+            assert_eq!(
+                helper.communication_info,
+                HashMap::from([
+                    ("derec.min_protocol_version".to_owned(), "0.0".to_owned()),
+                    ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+                    ("derec.deprecated_below".to_owned(), "0.0".to_owned()),
+                    ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+                ])
+            );
+        }
+
+        round(&restored, &helpers).await;
+        for (channel_id, helper) in &helpers {
+            assert_eq!(restored.ring(*channel_id).epoch, 2);
+            assert_eq!(helper.ring(*channel_id).epoch, 2);
+        }
+    });
+}
+
+/// A roster that states no capabilities, or states unreadable ones, reads as
+/// a peer that cannot follow, and any other reserved entry is dropped.
+#[test]
+fn a_roster_row_is_normalised_when_it_is_stored() {
+    run_async(async {
+        let (owner, helpers) = fleet(Party::rotating(OWNER_URI), 2).await;
+        round(&owner, &helpers).await;
+        let holders: Vec<(&Party, ChannelId)> = helpers.iter().map(|(c, h)| (h, *c)).collect();
+        let mut secret = recover(&holders, 1);
+        secret.helpers[0].communication_info = HashMap::from([
+            ("name".to_owned(), "helper".to_owned()),
+            ("derec.key_rotation".to_owned(), "maybe".to_owned()),
+            ("derec.future".to_owned(), "x".to_owned()),
+        ]);
+
+        let restored = fresh_owner();
+        restored
+            .build()
+            .restore(&secret, 1, 1, &[])
+            .await
+            .expect("restore succeeds");
+        let rows = restored.channels.helper_rows.lock().unwrap();
+        let row = &rows[&(key_rig::SECRET_ID, secret.helpers[0].channel_id)];
+        assert_eq!(row.communication_info["name"], "helper");
+        assert_eq!(row.communication_info["derec.key_rotation"], "unsupported");
+        assert_eq!(row.communication_info["derec.protocol_version"], "0.0");
+        assert!(!row.communication_info.contains_key("derec.future"));
+    });
+}
+
+/// A destination hydrated from the source's secret stores each member's
+/// capabilities, the source's own row included, and the group channel keeps
+/// rotating on the source's publishes.
+#[test]
+fn hydrated_members_carry_the_capabilities_and_the_group_channel_rotates() {
+    run_async(async {
+        let (source, destinations) = source_with(&[(D1, D1_URI)]).await;
+        let d1 = &destinations[0];
+        for epoch in 1..=2 {
+            source.protect().await;
+            deliver_clean(&source, d1).await;
+            deliver_clean(d1, &source).await;
+            assert_eq!(source.ring(GROUP).epoch, epoch);
+            assert_eq!(d1.ring(GROUP).epoch, epoch);
+        }
+
+        let members = d1.channels.member_rows.lock().unwrap();
+        assert_eq!(members.len(), 2, "the source and this destination");
+        for member in members.values() {
+            let info = &member.communication_info;
+            assert_eq!(info["derec.protocol_version"], "1.0", "{member:?}");
+            assert_eq!(info["derec.key_rotation"], "enabled", "{member:?}");
+            assert!(info.contains_key("derec.min_protocol_version"));
+            assert!(info.contains_key("derec.deprecated_below"));
+        }
+    });
+}
+
+/// A destination promoted to source publishes from what it hydrated: every
+/// helper channel and the group channel advance one epoch.
+#[test]
+fn a_hydrated_device_that_publishes_advances_every_channel() {
+    run_async(async {
+        let (source, destinations) = source_with(&[(D1, D1_URI)]).await;
+        let d1 = Party {
+            rotation: KeyRotation::Preferred,
+            ..destinations[0].clone()
+        };
+        for _ in 0..2 {
+            source.protect().await;
+            deliver_clean(&source, &d1).await;
+            deliver_clean(&d1, &source).await;
+        }
+        for member in d1.channels.member_rows.lock().unwrap().values_mut() {
+            member.role = ReplicaRole::Source;
+        }
+        for channel_id in [A, B, GROUP] {
+            assert_eq!(d1.ring(channel_id).epoch, 2, "{channel_id:?}");
+        }
+
+        d1.protect().await;
+
+        for channel_id in [A, B, GROUP] {
+            assert_eq!(d1.ring(channel_id).epoch, 3, "{channel_id:?}");
+        }
+    });
+}
+
+/// A 1.0 member that has rotation disabled keeps every channel of the group
+/// on its current key: no helper channel and not the group channel advances.
+#[test]
+fn a_member_with_rotation_disabled_freezes_every_channel() {
+    run_async(async {
+        let (source, _) = source_with(&[(D1, D1_URI)]).await;
+        source.protect().await;
+        for channel_id in [A, B, GROUP] {
+            assert_eq!(source.ring(channel_id).epoch, 1, "{channel_id:?}");
+        }
+
+        for member in source.channels.member_rows.lock().unwrap().values_mut() {
+            if member.replica_id.0 == D1 {
+                member
+                    .communication_info
+                    .insert("derec.key_rotation".to_owned(), "disabled".to_owned());
+            }
+        }
+        source.protect().await;
+
+        for channel_id in [A, B, GROUP] {
+            assert_eq!(source.ring(channel_id).epoch, 1, "{channel_id:?}");
+        }
     });
 }
 
@@ -237,7 +402,7 @@ fn a_restore_after_rotations_brings_a_helper_that_missed_a_round_forward() {
         let restored = fresh_owner();
         restored
             .build()
-            .restore(&secret, 3, 3)
+            .restore(&secret, 3, 3, &[])
             .await
             .expect("restore succeeds");
         assert_eq!(restored.ring(C).epoch, 3);
@@ -277,7 +442,7 @@ async fn restored_at_v1_while_helpers_are_at_16() -> (Party, Vec<(ChannelId, Par
     let restored = fresh_owner();
     restored
         .build()
-        .restore(&secret, 1, 16)
+        .restore(&secret, 1, 16, &[])
         .await
         .expect("restore succeeds");
     for (channel_id, _) in &helpers {
@@ -803,6 +968,7 @@ fn a_secret_without_epoch_fields_restores_at_epoch_zero() {
                     transports: key_rig::endpoint(helper.uri),
                     shared_key: k0(*channel_id).as_bytes().to_vec(),
                     weight: 1,
+                    communication_info: key_rig::rotating_peer(),
                     ..Default::default()
                 })
                 .collect(),
@@ -821,7 +987,7 @@ fn a_secret_without_epoch_fields_restores_at_epoch_zero() {
         let restored = fresh_owner();
         restored
             .build()
-            .restore(&secret, 1, 1)
+            .restore(&secret, 1, 1, &[])
             .await
             .expect("restore succeeds");
         for (channel_id, _) in &helpers {
@@ -874,7 +1040,7 @@ fn a_publish_that_fails_before_sending_moves_no_helper_epoch() {
                             data: b"a secret".to_vec(),
                         }],
                         description: None,
-                        weights: std::collections::HashMap::new(),
+                        weights: HashMap::new(),
                         threshold: None,
                     })
                     .await;
@@ -937,10 +1103,7 @@ fn a_misfiled_ring_fails_its_channel_in_each_fan_out() {
             },
             DeRecFlow::UpdateChannelInfo {
                 target: Target::All,
-                communication_info: Some(std::collections::HashMap::from([(
-                    "name".to_owned(),
-                    "owner".to_owned(),
-                )])),
+                communication_info: Some(HashMap::from([("name".to_owned(), "owner".to_owned())])),
                 own_transports: Vec::new(),
             },
             DeRecFlow::RecoverSecret {
@@ -974,7 +1137,7 @@ fn a_misfiled_ring_refuses_a_publish_without_panicking() {
                     data: b"a secret".to_vec(),
                 }],
                 description: None,
-                weights: std::collections::HashMap::new(),
+                weights: HashMap::new(),
                 threshold: None,
             })
             .await;

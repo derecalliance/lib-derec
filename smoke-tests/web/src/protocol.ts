@@ -8,7 +8,7 @@
 // resolve them by BFS closure, key shares for lookup, and record transport
 // calls for assertions; they are Map-backed instead of localStorage-backed.
 
-import { channelFilterMatches, ContactMode, DeRecProtocol, DeRecProtocolBuilder, envelope, FlowKind, SenderKind, StatusEnum, generate_replica_id, primitives, shareStoreRefusal } from "@derec-alliance/web";
+import { channelFilterMatches, ContactMode, DeRecProtocol, DeRecProtocolBuilder, envelope, FlowKind, SenderKind, StatusEnum, generate_replica_id, primitives, shareStoreRefusal, protocol_version, minSupportedProtocolVersion, deprecatedBelowProtocolVersion, parseProtocolVersion, compareProtocolVersions, reservedKeys } from "@derec-alliance/web";
 import type {
   ChannelStatusName,
   ChannelStore,
@@ -17,6 +17,8 @@ import type {
   DeRecEvent,
   DeRecProtocolConfig,
   HelperFilter,
+  KeepRecoveryChannel,
+  KeyRotation,
   ParameterRange,
   ReplicaFilter,
   ReplicaRoleName,
@@ -96,6 +98,15 @@ class InMemorySecretStore implements SecretStore {
     this.data.set(this.key(secretId, channelId, kind), value);
   }
 
+  async saveMany(
+    secretId: string,
+    entries: [channelId: string, kind: 0 | 1 | 2 | 3, value: Uint8Array][],
+  ): Promise<void> {
+    for (const [channelId, kind, value] of entries) {
+      await this.save(secretId, channelId, kind, value);
+    }
+  }
+
   async remove(secretId: string, channelId: string, kind: 0 | 1 | 2 | 3): Promise<void> {
     this.data.delete(this.key(secretId, channelId, kind));
   }
@@ -155,6 +166,15 @@ class InMemoryChannelStore implements ChannelStore {
       this.key(secretId, this.idFor(channelId, replicaId)),
       bytes,
     );
+  }
+
+  async saveMany(
+    secretId: string,
+    records: [channelId: string, replicaId: string, bytes: Uint8Array][],
+  ): Promise<void> {
+    for (const [channelId, replicaId, bytes] of records) {
+      await this.save(secretId, channelId, replicaId, bytes);
+    }
   }
 
   async remove(
@@ -287,6 +307,15 @@ class InMemoryShareStore implements ShareStore {
       this.data.set(k, byVersion);
     }
     byVersion.set(share.version, share);
+  }
+
+  async saveMany(
+    secretId: string,
+    entries: [channelId: string, share: Share][],
+  ): Promise<void> {
+    for (const [channelId, share] of entries) {
+      await this.save(secretId, channelId, share);
+    }
   }
 
   async loadMany(
@@ -427,6 +456,13 @@ class InMemoryStateStore implements StateStore {
     this.data.set(this.compositeKey(secretId, rec), itemJson);
   }
 
+  async saveMany(secretId: string, itemsJson: Uint8Array): Promise<void> {
+    const items: StateRecord[] = JSON.parse(new TextDecoder().decode(itemsJson));
+    for (const rec of items) {
+      this.data.set(this.compositeKey(secretId, rec), new TextEncoder().encode(JSON.stringify(rec)));
+    }
+  }
+
   async load(secretId: string, keyJson: Uint8Array): Promise<Uint8Array | null> {
     const rec = this.parseBlob(keyJson);
     return this.data.get(this.compositeKey(secretId, rec)) ?? null;
@@ -523,7 +559,9 @@ function makeNode(
     parameterRange?: Partial<ParameterRange>;
     channelStore?: InMemoryChannelStore;
     autoRespondOnFailure?: boolean;
-    keyRotation?: boolean;
+    keyRotation?: KeyRotation;
+    sharingAfterPairing?: boolean;
+    discoveryAfterPairing?: boolean;
     timeouts?: import("@derec-alliance/web").Timeouts;
     minProtocolVersion?: { major: number; minor: number };
   } = {},
@@ -568,6 +606,12 @@ function makeNode(
   }
   if (options.keyRotation !== undefined) {
     builder = builder.withKeyRotation(options.keyRotation);
+  }
+  if (options.sharingAfterPairing !== undefined) {
+    builder = builder.withSharingAfterPairing(options.sharingAfterPairing);
+  }
+  if (options.discoveryAfterPairing !== undefined) {
+    builder = builder.withDiscoveryAfterPairing(options.discoveryAfterPairing);
   }
   if (options.timeouts !== undefined) {
     builder = builder.withTimeouts(options.timeouts);
@@ -667,6 +711,15 @@ function drainOne(node: Node, label: string): Uint8Array {
   return msg.message;
 }
 
+/** Drains the queued outbound messages and requires there to be exactly one. */
+function drainExactlyOne(node: Node, label: string): Uint8Array {
+  const sent = node.transport.drain();
+  if (sent.length !== 1) {
+    throw new Error(`${label}: expected exactly one outbound message, got ${sent.length}`);
+  }
+  return sent[0]!.message;
+}
+
 /**
  * Performs a full pairing handshake.
  *
@@ -730,6 +783,20 @@ async function doPair(
   console.log(
     `  [${label}/Initiator]     process(PairResponse) → PairingCompleted(kind=${kindName(initiatorPairing.kind)})`,
   );
+
+  for (const [side, pairing] of [
+    ["ContactCreator", creatorPairing],
+    ["Initiator", initiatorPairing],
+  ] as const) {
+    const reserved = Object.keys(pairing.peer_communication_info ?? {}).filter((k) =>
+      k.startsWith("derec."),
+    );
+    if (reserved.length !== 0) {
+      throw new Error(
+        `${label}/${side}: PairingCompleted.peer_communication_info must omit the reserved derec.* entries, got ${reserved.join(", ")}`,
+      );
+    }
+  }
   // Both peers rotate to the same long-term id at handshake completion —
   // return it so downstream assertions can key on it instead of the
   // transient pairing_channel_id, which is removed once the rekey lands.
@@ -785,7 +852,7 @@ async function runFingerprintMismatchFlow(): Promise<void> {
       communication_info: {},
       role: "Destination",
       status: "Pending",
-      created_at: 1700000000,
+      created_at: Math.floor(Date.now() / 1000),
     },
   };
   const nodeSid = String(node.protocol.secretId());
@@ -849,9 +916,10 @@ async function runNoKeysFingerprintMismatchFlow(): Promise<void> {
   const ownerSid = String(owner.protocol.secretId());
   const helperSid = String(helper.protocol.secretId());
 
+  const fingerprint = await owner.protocol.getFingerprint(BigInt(longTermChannelId));
   let caught: { code?: string; category?: string; channel_id?: string } | null = null;
   try {
-    await owner.protocol.verifyFingerprint(BigInt(longTermChannelId), "0000-0000-0000-0000");
+    await owner.protocol.verifyFingerprint(BigInt(longTermChannelId), `${fingerprint}\u0000junk`);
   } catch (e) {
     caught = e as { code?: string; category?: string; channel_id?: string };
   }
@@ -863,7 +931,7 @@ async function runNoKeysFingerprintMismatchFlow(): Promise<void> {
   if (caught.channel_id !== String(longTermChannelId)) {
     throw new Error(`NoKeys verifyFingerprint(wrong) must name channel ${longTermChannelId}, got ${String(caught.channel_id)}`);
   }
-  console.log("  verifyFingerprint(wrong) fails with fingerprint_mismatch  ✓");
+  console.log("  verifyFingerprint(correct + NUL suffix) fails with fingerprint_mismatch  ✓");
 
   const ownerRecord = await owner.channelStore.load(ownerSid, longTermChannelId, "0");
   if (ownerRecord) {
@@ -1121,6 +1189,20 @@ async function doPairViaPrePair(
   console.log(
     `  [${label}/Initiator]     process(PairResponse) → PairingCompleted(kind=${kindName(initiatorPairing.kind)})`,
   );
+
+  for (const [side, pairing] of [
+    ["ContactCreator", creatorPairing],
+    ["Initiator", initiatorPairing],
+  ] as const) {
+    const reserved = Object.keys(pairing.peer_communication_info ?? {}).filter((k) =>
+      k.startsWith("derec."),
+    );
+    if (reserved.length !== 0) {
+      throw new Error(
+        `${label}/${side}: PairingCompleted.peer_communication_info must omit the reserved derec.* entries, got ${reserved.join(", ")}`,
+      );
+    }
+  }
   // Both peers rotate to the same long-term id at handshake completion —
   // return it so downstream assertions can key on it instead of the
   // transient pairing_channel_id, which is removed once the rekey lands.
@@ -1698,7 +1780,7 @@ async function runStickyThresholdFlow(): Promise<void> {
   // The helpers may hold versions newer than the one recovered: the snapshot
   // is recorded at the newest one, so the next publish numbers above it.
   const newest = v3 + 2;
-  await restored.protocol.restore(recovered.secret, v3, newest);
+  await restored.protocol.restore(recovered.secret, v3, newest, []);
   const restoredSnapshot = await restored.userSecretStore.loadLatest(secretId.toString());
   if (restoredSnapshot?.threshold !== 3) {
     throw new Error("restore must keep t=3");
@@ -2318,7 +2400,7 @@ async function runDiscoveryAndRecoveryFlow(): Promise<void> {
   if (recovered.threshold !== THRESHOLD) {
     throw new Error(`the recovered roster must carry t=${THRESHOLD}, got ${recovered.threshold}`);
   }
-  await restored.protocol.restore(recovered, 1, 1);
+  await restored.protocol.restore(recovered, 1, 1, []);
 
   const restoredSnapshot = await restored.userSecretStore.loadLatest(
     ownerSecretId.toString(),
@@ -2363,7 +2445,7 @@ async function runDiscoveryAndRecoveryFlow(): Promise<void> {
   // and a conflict names the channels that block it.
   const restoreError = async (label: string): Promise<DeRecError> => {
     try {
-      await restored.protocol.restore(recovered, 1, 1);
+      await restored.protocol.restore(recovered, 1, 1, []);
     } catch (e) {
       return e as DeRecError;
     }
@@ -2481,15 +2563,15 @@ async function runSilentHelperRecoveryFlow(): Promise<void> {
   if (failed.version !== version) {
     throw new Error(`RecoverSecretFailed.version: expected ${version}, got ${failed.version}`);
   }
-  if (failed.error !== "timeout") {
-    throw new Error(`RecoverSecretFailed.error: expected "timeout", got "${failed.error}"`);
+  if (failed.reason !== "TimedOut") {
+    throw new Error(`RecoverSecretFailed.reason: expected "TimedOut", got "${failed.reason}"`);
   }
   const recoveredSecret = recovered.secret.secrets.find((s) => s.id.length === 1 && s.id[0] === 9);
   if (!recoveredSecret || !byteArraysEqual(recoveredSecret.data, secretData)) {
     throw new Error("recovered secret must carry the protected bytes");
   }
   console.log(
-    `  [Owner]  after the window, tick() → RecoverSecretFailed(${channelC}, "timeout"), SecretRecovered("${recoveredSecret.name}")  ✓`,
+    `  [Owner]  after the window, tick() → RecoverSecretFailed(${channelC}, TimedOut), SecretRecovered("${recoveredSecret.name}")  ✓`,
   );
 
   const closed = await owner.protocol.tick();
@@ -2740,7 +2822,7 @@ async function runRestoreKeepsHelperDutiesFlow(): Promise<void> {
   const recovered = requireEvent(recoveryEvents, "SecretRecovered", "Device").secret;
   console.log("  [Device]  recovers its own secret over fresh recovery channels  ✓");
 
-  const restoreEvents = await device.node.protocol.restore(recovered, version, version);
+  const restoreEvents = await device.node.protocol.restore(recovered, version, version, []);
   const touched = restoreEvents.flatMap((e) =>
     e.type === "UnpairStarted" || e.type === "Unpaired" || e.type === "UnpairFailed" ? [e.channel_id] : [],
   );
@@ -2755,7 +2837,59 @@ async function runRestoreKeepsHelperDutiesFlow(): Promise<void> {
     }
   }
   console.log("  [Device]  restore unpairs both recovery channels, never the duty channel  ✓");
-  await pumpAll([device, helperA, helperB]);
+  if (restoreEvents.some((e) => e.type === "Unpaired")) {
+    throw new Error(
+      `restore must wait for the recovery helpers' answers: [${restoreEvents.map((e) => e.type).join(", ")}]`,
+    );
+  }
+  expectSame(
+    "restore starts unpairing both recovery channels",
+    restoreEvents.flatMap((e) => (e.type === "UnpairStarted" ? [e.channel_id] : [])).sort(),
+    [...recoveryChannels].sort(),
+  );
+  for (const recoveryChannel of recoveryChannels) {
+    const bytes = await device.node.channelStore.load(deviceSid, recoveryChannel, "0");
+    const status = bytes ? JSON.parse(new TextDecoder().decode(bytes)).Helper.status : undefined;
+    if (status !== "Unpairing") {
+      throw new Error(`recovery channel ${recoveryChannel} must be Unpairing until its helper answers, got ${status}`);
+    }
+  }
+  console.log("  [Device]  no Unpaired yet: UnpairStarted and Unpairing on both recovery channels  ✓");
+
+  // helper-a accepts its unpair; helper-b's application refuses its own.
+  const [recoveryA, recoveryB] = recoveryChannels as [string, string];
+  for (const { endpoint, message } of device.node.transport.drain()) {
+    if (endpoint.uri === helperA.uri) {
+      await processAll(helperA.node, message);
+      continue;
+    }
+    if (endpoint.uri !== helperB.uri) {
+      throw new Error(`restore sends nothing to ${endpoint.uri}`);
+    }
+    const asked = requireEvent(await helperB.node.protocol.process(message), "ActionRequired", "helper-b");
+    await helperB.node.protocol.reject(asked.action, StatusEnum.Fail, "not now");
+  }
+  const answers = await pumpAll([device, helperA, helperB]);
+  const answerTypes = `[${answers.map((e) => e.type).join(", ")}]`;
+  const unpairedAt = (channelId: string, acknowledged: boolean): number =>
+    answers.findIndex((e) => e.type === "Unpaired" && e.channel_id === channelId && e.acknowledged === acknowledged);
+  if (unpairedAt(recoveryA, true) < 0) {
+    throw new Error(`helper-a's acceptance unpairs its recovery channel, got ${answerTypes}`);
+  }
+  const rejectedAt = answers.findIndex((e) => e.type === "UnpairRejected" && e.channel_id === recoveryB);
+  if (rejectedAt < 0 || unpairedAt(recoveryB, false) <= rejectedAt) {
+    throw new Error(
+      `helper-b's refusal is reported, then its recovery channel is unpaired anyway, got ${answerTypes}`,
+    );
+  }
+  for (const recoveryChannel of recoveryChannels) {
+    if (await device.node.channelStore.load(deviceSid, recoveryChannel, "0")) {
+      throw new Error(`recovery channel ${recoveryChannel} is gone whatever its helper answered`);
+    }
+  }
+  console.log(
+    "  [Device]  restore unpairs the recovery channels whatever their helpers answer (accept → Unpaired acknowledged, refuse → UnpairRejected + Unpaired unacknowledged)  ✓",
+  );
 
   const dutyBytes = await device.node.channelStore.load(deviceSid, dutyChannel, "0");
   if (!dutyBytes) throw new Error("the channel to the other owner survives restore");
@@ -2782,6 +2916,242 @@ async function runRestoreKeepsHelperDutiesFlow(): Promise<void> {
   console.log("  [Other]   VerifyShares → ShareVerified on the duty channel  ✓");
 
   console.log("\n✓ Restore keeps helper duties flow passed.\n");
+}
+
+/**
+ * Recover on a new device, restore keeping the recovery channels, publish,
+ * then retire the old channels with a linked unpair. Every version Discovery
+ * reports names the old channel it is stored on, which maps each recovery
+ * channel to the roster helper it replaces. The recovered replica group is
+ * dropped, and the old devices — which still hold the old channels' keys —
+ * reach no helper afterwards. Mirrors `run_restore_on_recovery_channels_flow`
+ * in `smoke-tests/rust/src/protocol.rs`.
+ */
+async function runRestoreOnRecoveryChannelsFlow(): Promise<void> {
+  console.log("=== [Protocol] Restore On Recovery Channels Flow ===\n");
+
+  const secretId = 0x2E6n;
+  const source: AddressedNode = {
+    node: makeNode("lost-source", "https://lost-source.example.com", { secretId, replicaId: 0x5011n }),
+    uri: "https://lost-source.example.com",
+  };
+  const replica: AddressedNode = {
+    node: makeNode("lost-replica", "https://lost-replica.example.com", { secretId, replicaId: 0x5012n }),
+    uri: "https://lost-replica.example.com",
+  };
+  const helperA: AddressedNode = {
+    node: makeNode("helper-a", "https://helper-a-keep.example.com"),
+    uri: "https://helper-a-keep.example.com",
+  };
+  const helperB: AddressedNode = {
+    node: makeNode("helper-b", "https://helper-b-keep.example.com"),
+    uri: "https://helper-b-keep.example.com",
+  };
+  const { longTermChannelId: oldA } = await doPair(helperA.node, source.node, 1n, "Lost↔HelperA");
+  const { longTermChannelId: oldB } = await doPair(helperB.node, source.node, 2n, "Lost↔HelperB");
+  const { rekeyed: group } = await pairReplicaHandshake(source, replica, 3n);
+  await crossConfirmFingerprint(source.node, replica.node, group);
+  await pumpAll([source, replica, helperA, helperB]);
+  const version = await protectAcross(source, [replica, helperA, helperB], "kept secret");
+
+  // Both devices are lost. A new one pairs with each helper afresh, and
+  // each helper links the owner's old channel to the new one.
+  const device: AddressedNode = {
+    node: makeNode("device", "https://device-keep.example.com", { secretId }),
+    uri: "https://device-keep.example.com",
+  };
+  const deviceSid = secretId.toString();
+  const { longTermChannelId: recoveryA } = await doPair(helperA.node, device.node, 100n, "Device↔HelperA");
+  const { longTermChannelId: recoveryB } = await doPair(helperB.node, device.node, 101n, "Device↔HelperB");
+  for (const [helper, old, recovery] of [
+    [helperA, oldA, recoveryA],
+    [helperB, oldB, recoveryB],
+  ] as const) {
+    await helper.node.channelStore.linkChannel(String(helper.node.protocol.secretId()), old, recovery);
+  }
+
+  await device.node.protocol.start(FlowKind.Discovery, { target: [BigInt(recoveryA), BigInt(recoveryB)] });
+  const owning = new Map<string, string>();
+  for (const event of await pumpAll([device, helperA, helperB])) {
+    if (event.type !== "SecretsDiscovered") continue;
+    const entry = event.secrets.find((s) => s.secret_id === secretId.toString());
+    if (!entry) throw new Error(`the helper on ${event.channel_id} reports the owner's secret`);
+    const held = entry.versions.find((v) => v.version === version);
+    if (!held) throw new Error(`the helper on ${event.channel_id} reports v${version}`);
+    owning.set(event.channel_id, held.channel_id);
+  }
+  expectSame(
+    "each version names the old channel its share is stored on",
+    [...owning.entries()].sort(),
+    [[recoveryA, oldA], [recoveryB, oldB]].sort(),
+  );
+  console.log("  Discovery maps each recovery channel to the old channel it replaces  ✓");
+
+  await device.node.protocol.start(FlowKind.RecoverSecret, { secretId, version });
+  const recovered = requireEvent(await pumpAll([device, helperA, helperB]), "SecretRecovered", "device").secret;
+  if (!recovered.replicas) throw new Error("the recovered roster carries the replica group");
+
+  const keep: KeepRecoveryChannel[] = [...owning.entries()].map(([recovery, old]) => ({
+    roster_channel_id: old,
+    recovery_channel_id: recovery,
+  }));
+  const restoreEvents = await device.node.protocol.restore(recovered, version, version, keep);
+  const dropped = restoreEvents
+    .flatMap((e) =>
+      e.type === "PeerNotRestored" && e.reason === "ReplicaGroupDropped" && e.replica_id !== undefined
+        ? [BigInt(e.replica_id)]
+        : [],
+    )
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  expectSame("every member of the recovered group is reported as dropped", dropped.map(String), ["20497", "20498"]);
+  if (restoreEvents.some((e) => e.type === "UnpairStarted")) {
+    throw new Error(`the kept recovery channels are not unpaired, got [${restoreEvents.map((e) => e.type).join(", ")}]`);
+  }
+  for (const [recovery, old] of [
+    [recoveryA, oldA],
+    [recoveryB, oldB],
+  ] as const) {
+    const kept = await device.node.channelStore.load(deviceSid, recovery, "0");
+    if (!kept) throw new Error(`the recovery channel ${recovery} is kept`);
+    const status = JSON.parse(new TextDecoder().decode(kept)).Helper.status;
+    if (status !== "Paired") throw new Error(`the kept channel ${recovery} is Paired, got ${status}`);
+    if (await device.node.channelStore.load(deviceSid, old, "0")) {
+      throw new Error(`the old channel ${old} is not written`);
+    }
+  }
+  const members = new TextDecoder().decode(await device.node.channelStore.listReplicas(deviceSid, { ids: [], status: [], role: null, exclude: [] }));
+  if (members !== "[]") throw new Error(`no replica group is written, got ${members}`);
+  console.log("  restore keeps both recovery channels and drops the replica group  ✓");
+
+  const published = await protectAcross(device, [helperA, helperB], "kept secret");
+  for (const channelId of [recoveryA, recoveryB]) {
+    const rows = await device.node.shareStore.load(deviceSid, channelId, [published]);
+    if (rows.length !== 1) throw new Error(`the publish reached ${channelId}: got ${rows.length} share(s)`);
+  }
+  console.log(`  the restored device publishes v${published} on the kept channels as a lone owner  ✓`);
+
+  const unpairEvents: DeRecEvent[] = [];
+  for (const [recovery, old] of [
+    [recoveryA, oldA],
+    [recoveryB, oldB],
+  ] as const) {
+    unpairEvents.push(
+      ...(await device.node.protocol.start(FlowKind.Unpair, { channel_id: recovery, linked_channel_id: old })),
+    );
+  }
+  unpairEvents.push(...(await pumpAll([device, helperA, helperB])));
+  const unpaired = new Set(unpairEvents.flatMap((e) => (e.type === "Unpaired" ? [e.channel_id] : [])));
+  expectSame("the linked unpairs drop only the old channels", [...unpaired].sort(), [oldA, oldB].sort());
+  if (unpairEvents.some((e) => e.type === "Unpaired" && !e.acknowledged)) {
+    throw new Error(`both sides acknowledge the linked unpairs: ${JSON.stringify(unpairEvents)}`);
+  }
+  for (const [helper, label, old, recovery] of [
+    [helperA, "HelperA", oldA, recoveryA],
+    [helperB, "HelperB", oldB, recoveryB],
+  ] as const) {
+    const helperSid = String(helper.node.protocol.secretId());
+    if (await helper.node.channelStore.load(helperSid, old, "0")) {
+      throw new Error(`${label}: the old channel is gone`);
+    }
+    if (!(await helper.node.channelStore.load(helperSid, recovery, "0"))) {
+      throw new Error(`${label}: the kept channel stays`);
+    }
+  }
+  console.log("  linked unpairs retire both old channels at the helpers  ✓");
+
+  // The lost source still runs and publishes; no helper holds a key for its
+  // channels any more, so nothing it sends is accepted.
+  await source.node.protocol.start(FlowKind.ProtectSecret, {
+    secrets: [{ id: new Uint8Array([10]), name: "stale", data: new TextEncoder().encode("stale") }],
+  });
+  let refused = 0;
+  for (const { endpoint, message } of source.node.transport.drain()) {
+    const helper = [helperA, helperB].find((h) => h.uri === endpoint.uri);
+    if (!helper) continue;
+    let rejected = false;
+    try {
+      await helper.node.protocol.process(message);
+    } catch {
+      rejected = true;
+    }
+    if (!rejected) throw new Error(`${helper.uri} must not accept a message on a retired channel`);
+    if (helper.node.transport.drain().length !== 0) throw new Error(`${helper.uri} answers nothing`);
+    refused += 1;
+  }
+  if (refused !== 2) throw new Error(`the lost source reached both helpers and was refused by both, got ${refused}`);
+  console.log("  the lost source's round reaches no helper  ✓");
+
+  await device.node.protocol.start(FlowKind.VerifyShares, { secretId, version: published });
+  const verified = verifiedChannels(await pumpAll([device, helperA, helperB]));
+  expectSame("both kept channels still verify", [...verified].sort(), [recoveryA, recoveryB].sort());
+  console.log("  both kept channels verify after the old ones are retired  ✓");
+
+  console.log("\n✓ Restore on recovery channels flow passed.\n");
+}
+
+/**
+ * A helper refuses a linked unpair until a share is stored on the channel it
+ * arrives on: before the restored device publishes, the old channel may hold
+ * that helper's only share for the owner. Mirrors
+ * `run_linked_unpair_before_reshare_is_refused_flow` in
+ * `smoke-tests/rust/src/protocol.rs`.
+ */
+async function runLinkedUnpairBeforeReshareIsRefusedFlow(): Promise<void> {
+  console.log("=== [Protocol] Linked Unpair Before Reshare Is Refused Flow ===\n");
+
+  const secretId = 0x2E7n;
+  const lost: AddressedNode = {
+    node: makeNode("lost", "https://lost-early.example.com", { secretId }),
+    uri: "https://lost-early.example.com",
+  };
+  const helperA: AddressedNode = {
+    node: makeNode("helper-a", "https://helper-a-early.example.com"),
+    uri: "https://helper-a-early.example.com",
+  };
+  const helperB: AddressedNode = {
+    node: makeNode("helper-b", "https://helper-b-early.example.com"),
+    uri: "https://helper-b-early.example.com",
+  };
+  const { longTermChannelId: oldA } = await doPair(helperA.node, lost.node, 1n, "Lost↔HelperA");
+  const { longTermChannelId: oldB } = await doPair(helperB.node, lost.node, 2n, "Lost↔HelperB");
+  const version = await protectAcross(lost, [helperA, helperB], "early");
+
+  const device: AddressedNode = {
+    node: makeNode("device", "https://device-early.example.com", { secretId }),
+    uri: "https://device-early.example.com",
+  };
+  const { longTermChannelId: recoveryA } = await doPair(helperA.node, device.node, 100n, "Device↔HelperA");
+  const { longTermChannelId: recoveryB } = await doPair(helperB.node, device.node, 101n, "Device↔HelperB");
+  for (const [helper, old, recovery] of [
+    [helperA, oldA, recoveryA],
+    [helperB, oldB, recoveryB],
+  ] as const) {
+    await helper.node.channelStore.linkChannel(String(helper.node.protocol.secretId()), old, recovery);
+  }
+  await device.node.protocol.start(FlowKind.RecoverSecret, { secretId, version });
+  const recovered = requireEvent(await pumpAll([device, helperA, helperB]), "SecretRecovered", "device").secret;
+  await device.node.protocol.restore(recovered, version, version, [
+    { roster_channel_id: oldA, recovery_channel_id: recoveryA },
+    { roster_channel_id: oldB, recovery_channel_id: recoveryB },
+  ]);
+
+  const events = [
+    ...(await device.node.protocol.start(FlowKind.Unpair, { channel_id: recoveryA, linked_channel_id: oldA })),
+    ...(await pumpAll([device, helperA, helperB])),
+  ];
+  const refused = events.some(
+    (e) => e.type === "UnpairRejected" && e.channel_id === oldA && e.status === StatusEnum.Fail,
+  );
+  if (!refused) {
+    throw new Error(
+      `the helper refuses the linked unpair before a share is stored on the kept channel, got ${JSON.stringify(events)}`,
+    );
+  }
+  const held = await helperA.node.shareStore.load(String(helperA.node.protocol.secretId()), oldA, []);
+  if (held.length === 0) throw new Error("the old channel keeps its share");
+  console.log("  a linked unpair before the reshare → UnpairRejected(FAIL), old share kept  ✓");
+
+  console.log("\n✓ Linked unpair before reshare is refused flow passed.\n");
 }
 
 /**
@@ -2852,7 +3222,7 @@ async function runRestoreUnpairRefusedFlow(): Promise<void> {
   ).secret;
   console.log("  [Device]  recovers over recovery channels to both helpers  ✓");
 
-  const restoreEvents = await device.node.protocol.restore(recovered, version, version);
+  const restoreEvents = await device.node.protocol.restore(recovered, version, version, []);
   const started = restoreEvents.flatMap((e) => (e.type === "UnpairStarted" ? [e.channel_id] : []));
   expectSame("restore unpairs both recovery channels", [...started].sort(), [recoveryA, recoveryB].sort());
 
@@ -3350,6 +3720,9 @@ async function runUnpairingFlow(): Promise<void> {
       `Helper Unpaired channel_id mismatch: ${helperUnpaired.channel_id} ≠ ${longTermChannelId}`,
     );
   }
+  if (!helperUnpaired.acknowledged) {
+    throw new Error("Helper Unpaired must be acknowledged: it answered Ok");
+  }
   const unpairResponse = drainOne(helper, "Helper");
   console.log(
     `  [Helper] processAll(UnpairRequest) → Unpaired + UnpairResponse ${unpairResponse.length}B`,
@@ -3362,6 +3735,9 @@ async function runUnpairingFlow(): Promise<void> {
     throw new Error(
       `Owner Unpaired channel_id mismatch: ${ownerUnpaired.channel_id} ≠ ${longTermChannelId}`,
     );
+  }
+  if (!ownerUnpaired.acknowledged) {
+    throw new Error("Owner Unpaired must be acknowledged: the helper answered Ok");
   }
   console.log(`  [Owner]  processAll(UnpairResponse) → Unpaired`);
 
@@ -3533,6 +3909,104 @@ async function pairHelperAt(
   return completed.channel_id;
 }
 
+/** Every channel a `SecretsDiscovered` in `events` came from, sorted. */
+function discoveredFrom(events: DeRecEvent[]): string[] {
+  return events
+    .flatMap((e) => (e.type === "SecretsDiscovered" ? [e.channel_id] : []))
+    .sort();
+}
+
+async function protectNow(owner: Node, payload: string): Promise<void> {
+  await owner.protocol.start(FlowKind.ProtectSecret, {
+    secrets: [{ id: new Uint8Array([0x42]), name: "secret", data: new TextEncoder().encode(payload) }],
+  });
+}
+
+/**
+ * Pairs the last of `others` with `owner` and delivers everything that
+ * follows, keeping every event both sides report. Returns the long-term
+ * channel and those events.
+ */
+async function pairAndSettle(
+  owner: AddressedNode,
+  others: AddressedNode[],
+  channelId: bigint,
+): Promise<{ channel: string; events: DeRecEvent[] }> {
+  const helper = others[others.length - 1]!;
+  await helperStartPairAt(owner, helper, channelId);
+  const events = await pumpAll([owner, ...others]);
+  const completed = events.find(
+    (e) => e.type === "PairingCompleted" && BigInt(e.pairing_channel_id) === channelId,
+  );
+  if (!completed || completed.type !== "PairingCompleted") {
+    throw new Error(`pairAndSettle(cid=${channelId}): missing PairingCompleted`);
+  }
+  return { channel: completed.channel_id, events };
+}
+
+/**
+ * With sharing after pairing off and Discovery after pairing on, a new
+ * helper is asked for its catalog instead of being shared with, and the
+ * application shares once the helper has answered.
+ */
+async function runConfirmThenShareFlow(): Promise<void> {
+  console.log("\n=== [Protocol] Confirm-then-share flow ===\n");
+
+  const owner = {
+    node: makeNode("Owner", "https://owner.example.com", {
+      sharingAfterPairing: false,
+      discoveryAfterPairing: true,
+    }),
+    uri: "https://owner.example.com",
+  };
+  const helperA = { node: makeNode("HelperA", "https://helper-a.example.com"), uri: "https://helper-a.example.com" };
+  const helperB = { node: makeNode("HelperB", "https://helper-b.example.com"), uri: "https://helper-b.example.com" };
+  const helperC = { node: makeNode("HelperC", "https://helper-c.example.com"), uri: "https://helper-c.example.com" };
+
+  const a = await pairAndSettle(owner, [helperA], 91n);
+  const b = await pairAndSettle(owner, [helperA, helperB], 92n);
+  for (const [paired, label] of [[a, "HelperA"], [b, "HelperB"]] as const) {
+    const discovered = discoveredFrom(paired.events);
+    if (discovered.join(",") !== paired.channel) {
+      throw new Error(
+        `${label}'s pairing is confirmed by SecretsDiscovered from its channel only: [${discovered.join(", ")}] events=[${paired.events.map((e) => e.type).join(", ")}]`,
+      );
+    }
+  }
+
+  await protectNow(owner.node, "first");
+  const first = await pumpAll([owner, helperA, helperB]);
+  let expected = [`${a.channel}:1`, `${b.channel}:1`].sort();
+  if (storedVersions(first).join(",") !== expected.join(",")) {
+    throw new Error(`both helpers store v1: [${storedVersions(first).join(", ")}]`);
+  }
+
+  const c = await pairAndSettle(owner, [helperA, helperB, helperC], 93n);
+  if (discoveredFrom(c.events).join(",") !== c.channel) {
+    throw new Error(
+      `HelperC's pairing is confirmed by SecretsDiscovered from its channel only: [${discoveredFrom(c.events).join(", ")}]`,
+    );
+  }
+  if (storedVersions(c.events).length !== 0) {
+    throw new Error(
+      `a pairing shares nothing while sharing after pairing is off: [${storedVersions(c.events).join(", ")}]`,
+    );
+  }
+  if ((await latestVersion(owner.node)) !== 1) {
+    throw new Error(`no version consumed: expected v1, got ${await latestVersion(owner.node)}`);
+  }
+
+  await protectNow(owner.node, "second");
+  const second = await pumpAll([owner, helperA, helperB, helperC]);
+  expected = [`${a.channel}:2`, `${b.channel}:2`, `${c.channel}:2`].sort();
+  if (storedVersions(second).join(",") !== expected.join(",")) {
+    throw new Error(`all three helpers store v2: [${storedVersions(second).join(", ")}]`);
+  }
+
+  console.log("  pairing confirmed through Discovery, then shared once by the application  ✓");
+  console.log("\n✓ Confirm-then-share flow passed.\n");
+}
+
 /**
  * A publish the library starts on its own runs only once the helpers meet
  * the threshold: with `threshold = 3`, pairing the second helper after a
@@ -3629,8 +4103,8 @@ async function runUnpairRepublishesFlow(): Promise<void> {
     );
   }
   let events = await pumpAll([owner, helperA, helperB, helperC]);
-  if (!events.some((e) => e.type === "Unpaired" && e.channel_id === channelC)) {
-    throw new Error(`expected Unpaired for HelperC: [${events.map((e) => e.type).join(", ")}]`);
+  if (!events.some((e) => e.type === "Unpaired" && e.channel_id === channelC && e.acknowledged)) {
+    throw new Error(`expected an acknowledged Unpaired for HelperC: [${events.map((e) => e.type).join(", ")}]`);
   }
   const expected = [`${channelA}:2`, `${channelB}:2`].sort();
   if (storedVersions(events).join(",") !== expected.join(",")) {
@@ -3950,6 +4424,12 @@ async function runReplicaPairingAndSecretSyncFlow(): Promise<void> {
 }
 
 
+/** The four reserved entries a peer stores about the sender, named by the library. */
+function reservedInfoKeys(): string[] {
+  const keys = reservedKeys();
+  return [keys.min_protocol_version, keys.protocol_version, keys.deprecated_below, keys.key_rotation];
+}
+
 /**
  * Asserts the `UpdateChannelInfo` flow end-to-end: owner mutates its
  * local communication_info + transport endpoint, broadcasts the change,
@@ -3988,12 +4468,20 @@ async function runUpdateChannelInfoFlow(): Promise<void> {
     );
   }
   const announcedInfo = updateAction.updated_communication_info ?? {};
+  const reserved = reservedKeys();
   if (
-    Object.keys(announcedInfo).length !== Object.keys(newInfo).length ||
-    Object.entries(newInfo).some(([k, v]) => announcedInfo[k] !== v)
+    Object.keys(announcedInfo).filter((k) => !k.startsWith("derec.")).length !== Object.keys(newInfo).length ||
+    Object.entries(newInfo).some(([k, v]) => announcedInfo[k] !== v) ||
+    reservedInfoKeys().some((k) => (k !== reserved.protocol_version) !== (k in announcedInfo)) ||
+    reserved.replica_id in announcedInfo
   ) {
     throw new Error(
       `ActionRequired(UpdateChannelInfo).updated_communication_info must match the announced map; got ${JSON.stringify(updateAction.updated_communication_info)}`,
+    );
+  }
+  if (updateAction.channel_id !== longTermChannelId) {
+    throw new Error(
+      `ActionRequired(UpdateChannelInfo).channel_id must be ${longTermChannelId}, got ${updateAction.channel_id}`,
     );
   }
   console.log("  [Helper] ActionRequired(UpdateChannelInfo) carries the announced transports + communication_info  ✓");
@@ -4034,6 +4522,11 @@ async function runUpdateChannelInfoFlow(): Promise<void> {
       throw new Error(
         `helper's stored communication_info[${k}] must mirror the announced map; got ${helperStored.communication_info[k]}`,
       );
+    }
+  }
+  for (const k of reservedInfoKeys()) {
+    if (!(k in helperStored.communication_info)) {
+      throw new Error(`helper's stored communication_info must carry ${k}; got ${JSON.stringify(helperStored.communication_info)}`);
     }
   }
   console.log("  helper's stored transport.uri + communication_info mirror the update  ✓");
@@ -4158,6 +4651,7 @@ async function runShareStoreRefusalFlow(): Promise<void> {
     shareRejected.length !== 1 ||
     shareRejected[0]!.channel_id !== pairedA.longTermChannelId ||
     shareRejected[0]!.version !== nextVersion ||
+    shareRejected[0]!.reason !== "Refused" ||
     shareRejected[0]!.status !== StatusEnum.TooFrequent
   ) {
     throw new Error(`expected one ShareRejected(TOO_FREQUENT) from HelperA, got ${JSON.stringify(shareRejected)}`);
@@ -4262,6 +4756,7 @@ async function runRequestFailedTokenFlow(): Promise<void> {
     rejected.length !== 1 ||
     rejected[0]!.channel_id !== pairedA.longTermChannelId ||
     rejected[0]!.version !== version ||
+    rejected[0]!.reason !== "Refused" ||
     rejected[0]!.status !== StatusEnum.Fail ||
     rejected[0]!.memo !== rf.memo
   ) {
@@ -4654,6 +5149,7 @@ async function runShareSizeRefusalFlow(): Promise<void> {
     rejected.length !== 1 ||
     rejected[0]!.channel_id !== pairedA.longTermChannelId ||
     rejected[0]!.version !== version ||
+    rejected[0]!.reason !== "Refused" ||
     rejected[0]!.status !== StatusEnum.SizeLimitExceeded ||
     rejected[0]!.memo !== memo
   ) {
@@ -4721,6 +5217,7 @@ async function runAutoRespondOnFailureFlow(): Promise<void> {
     rejected.length !== 1 ||
     rejected[0]!.channel_id !== pairedA.longTermChannelId ||
     rejected[0]!.version !== version ||
+    rejected[0]!.reason !== "Refused" ||
     rejected[0]!.status !== StatusEnum.Fail ||
     rejected[0]!.memo !== "request could not be processed"
   ) {
@@ -4893,9 +5390,9 @@ async function runKeyRotationFlow(): Promise<void> {
   const ownerUri = "https://owner-rotation.example.com";
   const helperAUri = "https://helper-a-rotation.example.com";
   const helperBUri = "https://helper-b-rotation.example.com";
-  const owner = makeNode("Owner", ownerUri, { secretId, keyRotation: true });
-  const helperA = makeNode("HelperA", helperAUri, { secretId });
-  const helperB = makeNode("HelperB", helperBUri, { secretId });
+  const owner = makeNode("Owner", ownerUri, { secretId, keyRotation: "preferred" });
+  const helperA = makeNode("HelperA", helperAUri, { secretId, keyRotation: "preferred" });
+  const helperB = makeNode("HelperB", helperBUri, { secretId, keyRotation: "preferred" });
   const { longTermChannelId: channelA } = await doPair(helperA, owner, 91n, "Owner↔HelperA");
   const { longTermChannelId: channelB } = await doPair(helperB, owner, 92n, "Owner↔HelperB");
   const helpers: Array<[string, Node, string]> = [
@@ -4977,8 +5474,8 @@ async function runKeyRotationFlow(): Promise<void> {
   }
   console.log("  SecretRecovered names key_epoch 2 for both helpers  ✓");
 
-  const device = makeNode("Device", ownerUri, { secretId, keyRotation: true });
-  await device.protocol.restore(recovered, 2, 2);
+  const device = makeNode("Device", ownerUri, { secretId, keyRotation: "preferred" });
+  await device.protocol.restore(recovered, 2, 2, []);
   for (const [channelId] of helpers) {
     const restoredEpoch = await storedKeyEpoch(device, secretId, channelId);
     if (restoredEpoch !== 2) {
@@ -4996,6 +5493,280 @@ async function runKeyRotationFlow(): Promise<void> {
   console.log("  the restored device publishes v3 → both helpers confirm, KeyRing epoch 3  ✓");
 
   console.log("\n✓ Key rotation flow passed.\n");
+}
+
+/** The helper channels `node` stores, and how many of them are `Paired`. */
+async function heldHelperChannels(node: Node): Promise<{ total: number; paired: number }> {
+  const bytes = await node.channelStore.listHelpers(String(node.protocol.secretId()), {
+    ids: [],
+    status: [],
+    role: null,
+    exclude: [],
+  });
+  const records = JSON.parse(new TextDecoder().decode(bytes)) as Array<{ status: string }>;
+  return { total: records.length, paired: records.filter((r) => r.status === "Paired").length };
+}
+
+/** The `communication_info` `node` stores for the helper channel `channelId`. */
+async function storedPeerInfo(node: Node, channelId: string): Promise<Record<string, string>> {
+  const bytes = await node.channelStore.load(String(node.protocol.secretId()), channelId, "0");
+  if (!bytes) throw new Error(`channel ${channelId} must be stored`);
+  return JSON.parse(new TextDecoder().decode(bytes)).Helper.communication_info;
+}
+
+/**
+ * Version accessors, parse and compare, the reserved communication-info keys,
+ * what a pairing stores about the peer, key-rotation negotiation between
+ * peers, the refusal of a linked unpair toward a peer that advertises no
+ * version, and a stored peer version raised by the next message. Mirrors
+ * `runBackwardCompatibility` in `smoke-tests/go/protocol.go`.
+ */
+async function runBackwardCompatibilityFlow(): Promise<void> {
+  console.log("=== [Protocol] Backward compatibility ===\n");
+
+  const current = protocol_version();
+  const minSupported = minSupportedProtocolVersion();
+  const deprecated = deprecatedBelowProtocolVersion();
+  if (current.major !== 1 || current.minor !== 0) {
+    throw new Error(`protocol_version() must be 1.0, got ${JSON.stringify(current)}`);
+  }
+  if (minSupported.major !== 0 || minSupported.minor !== 0 || deprecated.major !== 0 || deprecated.minor !== 0) {
+    throw new Error(`min supported and deprecated-below must be 0.0, got ${JSON.stringify([minSupported, deprecated])}`);
+  }
+  console.log("  Current 1.0, MinSupported 0.0, DeprecatedBelow 0.0  ✓");
+
+  const v010 = parseProtocolVersion("0.10");
+  const v09 = parseProtocolVersion("0.9");
+  const v10 = parseProtocolVersion("1.0");
+  if (v010.major !== 0 || v010.minor !== 10) {
+    throw new Error(`parseProtocolVersion("0.10") must be 0.10, got ${JSON.stringify(v010)}`);
+  }
+  if (
+    compareProtocolVersions(v09, v010) !== -1 ||
+    compareProtocolVersions(v010, v09) !== 1 ||
+    compareProtocolVersions(v10, current) !== 0 ||
+    compareProtocolVersions(v010, v10) !== -1
+  ) {
+    throw new Error("compareProtocolVersions must order versions numerically by major then minor");
+  }
+  for (const malformed of ["", "1", "1.", "a.b", "1.0.0", "-1.0", "1.0\u0000junk"]) {
+    await expectCode(`parseProtocolVersion(${JSON.stringify(malformed)})`, "invalid_input", () =>
+      parseProtocolVersion(malformed),
+    );
+  }
+  await expectCode("compareProtocolVersions(malformed)", "invalid_input", () =>
+    compareProtocolVersions({ major: -1, minor: 0 }, v10),
+  );
+  console.log("  parse and compare run through the core; a malformed input is invalid_input  ✓");
+
+  const floorNode = makeNode("Floor", "https://floor-compat.example.com", {
+    minProtocolVersion: { major: 0, minor: 1 },
+  });
+  const plainNode = makeNode("Plain", "https://plain-compat.example.com");
+  const floor = await floorNode.protocol.effectiveMinProtocolVersion();
+  const plain = await plainNode.protocol.effectiveMinProtocolVersion();
+  if (floor.major !== 0 || floor.minor !== 1 || plain.major !== 0 || plain.minor !== 0) {
+    throw new Error(
+      `effectiveMinProtocolVersion must be the configured floor (0.1) or MinSupported (0.0), got ${JSON.stringify([floor, plain])}`,
+    );
+  }
+  console.log("  effectiveMinProtocolVersion reports the advertised floor  ✓");
+
+  const reserved = reservedKeys();
+  if (
+    reserved.min_protocol_version !== "derec.min_protocol_version" ||
+    reserved.protocol_version !== "derec.protocol_version" ||
+    reserved.deprecated_below !== "derec.deprecated_below" ||
+    reserved.key_rotation !== "derec.key_rotation" ||
+    reserved.replica_id !== "derec.replica_id"
+  ) {
+    throw new Error(`reservedKeys must carry the library's names, got ${JSON.stringify(reserved)}`);
+  }
+  console.log("  reservedKeys carry the library's names  ✓");
+
+  // A pairing stores the four reserved entries of the peer on both ends.
+  {
+    const owner = makeNode("Owner", "https://owner-compat.example.com", { secretId: 84n });
+    const helper = makeNode("Helper", "https://helper-compat.example.com", { secretId: 84n, keyRotation: "preferred" });
+    const { longTermChannelId } = await doPair(helper, owner, 95n, "Compat");
+    const sides: Array<[string, Node, string]> = [
+      ["Owner", owner, "enabled"],
+      ["Helper", helper, "disabled"],
+    ];
+    for (const [label, node, peerRotation] of sides) {
+      const info = await storedPeerInfo(node, longTermChannelId);
+      for (const key of [
+        reserved.min_protocol_version,
+        reserved.protocol_version,
+        reserved.deprecated_below,
+        reserved.key_rotation,
+      ]) {
+        if (!(key in info)) throw new Error(`${label}: the stored channel info must hold ${key}, got ${JSON.stringify(info)}`);
+      }
+      if (info[reserved.protocol_version] !== "1.0" || info[reserved.key_rotation] !== peerRotation) {
+        throw new Error(`${label}: the peer must read as 1.0 with key_rotation ${peerRotation}, got ${JSON.stringify(info)}`);
+      }
+    }
+  }
+  console.log("  a pairing stores the peer's four reserved entries on both ends  ✓");
+
+  // A channel advances only when both ends rotate; a stored peer version is
+  // raised by the next message from that peer.
+  {
+    const secretId = 83n;
+    const ownerUri = "https://owner-compat-rot.example.com";
+    const helperAUri = "https://helper-a-compat-rot.example.com";
+    const helperBUri = "https://helper-b-compat-rot.example.com";
+    const owner = makeNode("Owner", ownerUri, { secretId, keyRotation: "preferred" });
+    const helperA = makeNode("HelperA", helperAUri, { secretId });
+    const helperB = makeNode("HelperB", helperBUri, { secretId, keyRotation: "preferred" });
+    const { longTermChannelId: channelA } = await doPair(helperA, owner, 96n, "Owner↔HelperA");
+    const { longTermChannelId: channelB } = await doPair(helperB, owner, 97n, "Owner↔HelperB");
+
+    await owner.protocol.start(FlowKind.ProtectSecret, {
+      secrets: [{ id: new Uint8Array([31]), name: "compat", data: new Uint8Array([1]) }],
+    });
+
+    // The owner last learned HelperB at 0.1; the reply to this round shows 1.0.
+    const sid = String(secretId);
+    const stored = await owner.channelStore.load(sid, channelB, "0");
+    if (!stored) throw new Error(`the owner must store channel ${channelB}`);
+    const text = new TextDecoder().decode(stored);
+    const rewritten = text.replace(/"derec\.protocol_version"\s*:\s*"[^"]*"/, '"derec.protocol_version":"0.1"');
+    if (rewritten === text) throw new Error("the stored channel must carry derec.protocol_version");
+    await owner.channelStore.save(sid, channelB, "0", new TextEncoder().encode(rewritten));
+
+    const events = await pumpAll([
+      { node: owner, uri: ownerUri },
+      { node: helperA, uri: helperAUri },
+      { node: helperB, uri: helperBUri },
+    ]);
+    const confirmed = events.filter((e) => e.type === "ShareConfirmed" && e.version === 1).length;
+    if (confirmed !== 2) {
+      throw new Error(`both helpers must confirm v1, got ${JSON.stringify(events.map((e) => e.type))}`);
+    }
+    const raised = events.filter((e) => e.type === "PeerVersionChanged");
+    const only = raised[0];
+    if (
+      raised.length !== 1 ||
+      only?.type !== "PeerVersionChanged" ||
+      only.channel_id !== channelB ||
+      only.replica_id !== undefined ||
+      only.from !== "0.1" ||
+      only.to !== "1.0"
+    ) {
+      throw new Error(`one message must raise HelperB from 0.1 to 1.0, got ${JSON.stringify(raised)}`);
+    }
+    if ((await storedKeyEpoch(owner, secretId, channelB)) !== 1 || (await storedKeyEpoch(helperB, secretId, channelB)) !== 1) {
+      throw new Error(
+        `Preferred against Preferred must advance the channel one epoch, got owner ${await storedKeyEpoch(owner, secretId, channelB)}, helper ${await storedKeyEpoch(helperB, secretId, channelB)}`,
+      );
+    }
+    if ((await storedKeyEpoch(owner, secretId, channelA)) !== 0 || (await storedKeyEpoch(helperA, secretId, channelA)) !== 0) {
+      throw new Error("Preferred against Off must keep the channel at epoch 0 on both ends");
+    }
+  }
+  console.log("  Preferred advances a channel only against a peer that rotates; a stored 0.1 is raised to 1.0 by one message  ✓");
+
+  // A node that requires rotation refuses a peer that does not offer it: at
+  // the creator, which answers with the refusal, and at the scanner, which
+  // refuses the response.
+  {
+    const creator = makeNode("Creator", "https://helper-compat-req.example.com", { keyRotation: "required" });
+    const scanner = makeNode("Scanner", "https://owner-compat-req.example.com");
+    const contact = await creator.protocol.createContact(98n, ContactMode.InlineKeys);
+    await scanner.protocol.start(FlowKind.Pairing, { kind: SenderKind.Owner, contact });
+    const request = drainExactlyOne(scanner, "Scanner");
+    const creatorEvents = await creator.protocol.process(request);
+    const refusals = creatorEvents.filter((e) => e.type === "PairingRefused");
+    const refusal = refusals[0];
+    if (
+      refusals.length !== 1 ||
+      refusal?.type !== "PairingRefused" ||
+      refusal.status !== StatusEnum.IncompatibleKeyRotation ||
+      refusal.error_code !== "incompatible_key_rotation"
+    ) {
+      throw new Error(`the Required creator must refuse with IncompatibleKeyRotation, got ${JSON.stringify(creatorEvents)}`);
+    }
+    const response = drainExactlyOne(creator, "Creator");
+    let peerError: DeRecError | undefined;
+    try {
+      await scanner.protocol.process(response);
+    } catch (e) {
+      peerError = e as DeRecError;
+    }
+    if (peerError?.code !== "non_ok_status" || peerError.status !== StatusEnum.IncompatibleKeyRotation) {
+      throw new Error(`the scanner must see the refusal as non_ok_status with peer status 16, got ${JSON.stringify(peerError)}`);
+    }
+    if ((await heldHelperChannels(creator)).total !== 0) {
+      throw new Error("the refusing creator must hold no channel");
+    }
+    if ((await heldHelperChannels(scanner)).paired !== 0) {
+      throw new Error("the refused scanner must hold no paired channel");
+    }
+  }
+  {
+    const creator = makeNode("Creator", "https://helper-compat-off.example.com");
+    const scanner = makeNode("Scanner", "https://owner-compat-off.example.com", { keyRotation: "required" });
+    const contact = await creator.protocol.createContact(99n, ContactMode.InlineKeys);
+    await scanner.protocol.start(FlowKind.Pairing, { kind: SenderKind.Owner, contact });
+    await processAll(creator, drainExactlyOne(scanner, "Scanner"));
+    const response = drainExactlyOne(creator, "Creator");
+    let refusal: DeRecError | undefined;
+    try {
+      await scanner.protocol.process(response);
+    } catch (e) {
+      refusal = e as DeRecError;
+    }
+    if (refusal?.code !== "incompatible_key_rotation" || refusal.category !== "pairing") {
+      throw new Error(`a Required scanner must refuse an Off creator's response, got ${JSON.stringify(refusal)}`);
+    }
+    if ((await heldHelperChannels(scanner)).total !== 0) {
+      throw new Error("a Required scanner must keep no channel with an Off creator");
+    }
+    // The refusing scanner closes the creator's channel with an ordinary unpair.
+    await processAll(creator, drainExactlyOne(scanner, "Scanner"));
+    if ((await heldHelperChannels(creator)).total !== 0) {
+      throw new Error("the Off creator must hold no channel once the refusing scanner's unpair arrives");
+    }
+  }
+  console.log("  Required against Off, both directions: PairingRefused at the creator, incompatible_key_rotation at the scanner, no channel left  ✓");
+
+  // A linked unpair toward a peer whose stored info shows no version is
+  // refused locally.
+  {
+    const legacyChannel = "1990337";
+    const node = makeNode("Owner", "https://owner-compat-legacy.example.com");
+    const sid = String(node.protocol.secretId());
+    const record = {
+      Helper: {
+        channel_id: Number(legacyChannel),
+        transports: [{ uri: "https://legacy.example.com", protocol: 0 }],
+        communication_info: {},
+        peer_role: "Helper",
+        status: "Paired",
+        created_at: Math.floor(Date.now() / 1000),
+        weight: 1,
+      },
+    };
+    await node.channelStore.save(sid, legacyChannel, "0", new TextEncoder().encode(JSON.stringify(record)));
+    await node.secretStore.save(sid, legacyChannel, 0, new Uint8Array(32).map((_, i) => (i * 5 + 1) & 0xff));
+    const unsupported = await expectChannelCode(
+      "linked unpair toward a peer below 1.0",
+      "unsupported_by_peer",
+      legacyChannel,
+      () => node.protocol.start(FlowKind.Unpair, { channel_id: legacyChannel, linked_channel_id: "1990338" }),
+    );
+    if (unsupported.category !== "input") {
+      throw new Error(`the refusal must be in category input, got ${unsupported.category}`);
+    }
+    if (node.transport.drain().length !== 0) {
+      throw new Error("the refused linked unpair must send nothing");
+    }
+  }
+  console.log("  linked unpair toward a peer below 1.0 → unsupported_by_peer, nothing sent  ✓");
+
+  console.log("\n✓ Backward compatibility flow passed.\n");
 }
 
 /**
@@ -5490,7 +6261,7 @@ async function runReplicaVerifiesOnlySyncedVersionsFlow(): Promise<void> {
   if (v2 <= v1) throw new Error(`joining must publish a newer version (v1=${v1}, v2=${v2})`);
 
   await expectCode("restore on a synced destination", "already_restored", () =>
-    bob.node.protocol.restore(synced.secret, v2, v2),
+    bob.node.protocol.restore(synced.secret, v2, v2, []),
   );
   console.log("  [Bob] restore on a synced destination → already_restored  ✓");
 
@@ -6327,6 +7098,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runShareSubsharesFlow();
   await runStickyThresholdFlow();
   await runKeyRotationFlow();
+  await runBackwardCompatibilityFlow();
   await runMaxSubsharesFlow();
   await runShareStoreRefusalFlow();
   await runShareSizeRefusalFlow();
@@ -6348,6 +7120,8 @@ export async function runProtocolSmoke(): Promise<void> {
   await runDisputedRecoveryFlow();
   await runConflictingRecoveryFlow();
   await runRestoreKeepsHelperDutiesFlow();
+  await runRestoreOnRecoveryChannelsFlow();
+  await runLinkedUnpairBeforeReshareIsRefusedFlow();
   await runRestoreUnpairRefusedFlow();
   await runAbandonedReplicaPairingFlow();
   await runContactOnTheGroupChannelFlow();
@@ -6356,6 +7130,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runUnpairingFlow();
   await runUpdateChannelInfoFlow();
   await runReplyToFlow();
+  await runConfirmThenShareFlow();
   await runPairingBelowThresholdPublishesNothingFlow();
   await runUnpairRepublishesFlow();
   await runReplicaRemovalPublishesTheRosterFlow();
@@ -7409,6 +8184,23 @@ async function runWithConfigFlow(): Promise<void> {
   }
   console.log("  the fixture's full config builds and runs Discovery  ✓");
 
+  let missingStore: { category?: string; code?: string } | null = null;
+  try {
+    new DeRecProtocolBuilder(DEFAULT_TEST_SECRET_ID)
+      .withChannelStore(new InMemoryChannelStore())
+      .withSecretStore(new InMemorySecretStore())
+      .withUserSecretStore(new InMemoryUserSecretStore())
+      .withStateStore(new InMemoryStateStore())
+      .withTransport(new RecordingTransport())
+      .build();
+  } catch (e) {
+    missingStore = e as { category?: string; code?: string };
+  }
+  if (missingStore?.category !== "input" || missingStore.code !== "invalid_input") {
+    throw new Error(`build() without a share store must fail with input/invalid_input, got ${JSON.stringify(missingStore)}`);
+  }
+  console.log("  build() without a share store fails with input/invalid_input  ✓");
+
   await expectCode("withConfig({ treshold: 3 })", "decode_error", () =>
     base().withConfig({ treshold: 3 } as never).build(),
   );
@@ -7488,7 +8280,7 @@ async function expectChannelCode(
   expected: string,
   channelId: string,
   call: () => unknown,
-): Promise<void> {
+): Promise<DeRecError> {
   let error: DeRecError | undefined;
   try {
     await call();
@@ -7502,6 +8294,7 @@ async function expectChannelCode(
   if (error.channel_id !== channelId) {
     throw new Error(`${label}: the error must name channel ${channelId}, got ${String(error.channel_id)}`);
   }
+  return error;
 }
 
 /**
@@ -7554,6 +8347,13 @@ async function runBindingInputContractFlow(): Promise<void> {
     );
   }
   console.log("  withUnpairAck accepts only \"required\" / \"not_required\"  ✓");
+
+  // `withKeyRotation` takes the three names `KeyRotation` declares, exactly.
+  base().withKeyRotation("off").withKeyRotation("preferred").withKeyRotation("required").build();
+  await expectCode('withKeyRotation("bogus")', "invalid_key_rotation", () =>
+    base().withKeyRotation("bogus" as never),
+  );
+  console.log("  withKeyRotation accepts only \"off\" / \"preferred\" / \"required\"  ✓");
 
   // A node with no endpoint cannot be reached by any peer. An absent or empty
   // own-transport list reaches the library unchanged and is refused there.
@@ -7634,10 +8434,19 @@ async function runBindingInputContractFlow(): Promise<void> {
   });
   for (const bad of ["", "-1", "abc"]) {
     await expectCode(`restore(channel_id="${bad}")`, "invalid_recovered_secret", () =>
-      protocol.restore(helper(bad) as never, 1, 1),
+      protocol.restore(helper(bad) as never, 1, 1, []),
     );
   }
   console.log("  restore refuses an empty or non-decimal channel_id  ✓");
+
+  for (const bad of ["", "-1", "abc"]) {
+    await expectCode(`restore(keep roster_channel_id="${bad}")`, "decode_error", () =>
+      protocol.restore({ helpers: [], secrets: [] } as never, 1, 1, [
+        { roster_channel_id: bad, recovery_channel_id: "1" },
+      ]),
+    );
+  }
+  console.log("  restore refuses an empty or non-decimal kept channel id  ✓");
 
   // A failed `process` surfaces through the rejected promise only.
   const original = console.error;
@@ -7670,7 +8479,7 @@ async function runBindingInputContractFlow(): Promise<void> {
       protocol.start(bad as FlowKind.Discovery, {}),
     );
     await expectCode(`restore(_, ${bad})`, "decode_error", () =>
-      protocol.restore({ helpers: [], secrets: [] } as never, bad, 1),
+      protocol.restore({ helpers: [], secrets: [] } as never, bad, 1, []),
     );
   }
   const pairing = makeNode("ContractHelper", "https://contract-helper.example.com");
@@ -7794,7 +8603,7 @@ async function runStoreAnswerContractFlow(): Promise<void> {
           communication_info: {},
           role: "Destination",
           status: "Pending",
-          created_at: 1700000000,
+          created_at: Math.floor(Date.now() / 1000),
         },
       }),
     ),
@@ -7819,7 +8628,9 @@ async function runStoreAnswerContractFlow(): Promise<void> {
   const paired = await doPair(leaving, owner, 86n, "Owner↔LeavingHelper");
   await owner.protocol.start(FlowKind.Unpair, { channel_id: paired.longTermChannelId });
   const leavingEvents = await processAll(leaving, drainOne(owner, "Owner"));
-  requireEvent(leavingEvents, "Unpaired", "LeavingHelper");
+  if (!requireEvent(leavingEvents, "Unpaired", "LeavingHelper").acknowledged) {
+    throw new Error("LeavingHelper's Unpaired must be acknowledged: it answered Ok");
+  }
   const removal = requireEvent(leavingEvents, "RequestFailed", "LeavingHelper");
   if (removal.action_kind !== "Unpair" || removal.error_code !== "store_error") {
     throw new Error(`a rejecting ChannelStore.removeMany must be a store error, got ${JSON.stringify(removal)}`);

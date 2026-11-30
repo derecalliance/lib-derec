@@ -28,8 +28,8 @@ use derec_library::protocol::types::{
 use derec_library::protocol::{
     ChannelStoreFuture, DeRecChannelStore, DeRecEvent, DeRecFlow, DeRecProtocol,
     DeRecProtocolBuilder, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecUserSecretStore,
-    IgnoreReason, MissingPolicy, SecretKind, SecretStoreError, SecretStoreFuture, SecretValue,
-    Share, ShareStoreFuture, StateItem, StateKey, StateKind, StateStoreFuture,
+    IgnoreReason, KeyRotation, MissingPolicy, SecretKind, SecretStoreError, SecretStoreFuture,
+    SecretValue, Share, ShareStoreFuture, StateItem, StateKey, StateKind, StateStoreFuture,
 };
 use derec_library::transport::TransportProtocol;
 use derec_library::types::ChannelId;
@@ -116,12 +116,22 @@ impl DeRecChannelStore for InMemoryChannelStore {
     }
 
     fn save(&mut self, secret_id: u64, record: ChannelRecord) -> ChannelStoreFuture<'_, ()> {
-        match record {
-            ChannelRecord::Helper(h) => {
-                self.helper_rows.insert((secret_id, h.channel_id.0), h);
-            }
-            ChannelRecord::Replica(r) => {
-                self.member_rows.insert((secret_id, r.replica_id.0), r);
+        self.save_many(secret_id, vec![record])
+    }
+
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        records: Vec<ChannelRecord>,
+    ) -> ChannelStoreFuture<'_, ()> {
+        for record in records {
+            match record {
+                ChannelRecord::Helper(h) => {
+                    self.helper_rows.insert((secret_id, h.channel_id.0), h);
+                }
+                ChannelRecord::Replica(r) => {
+                    self.member_rows.insert((secret_id, r.replica_id.0), r);
+                }
             }
         }
         Box::pin(std::future::ready(Ok(())))
@@ -279,13 +289,23 @@ impl DeRecSecretStore for InMemorySecretStore {
         channel_id: ChannelId,
         value: SecretValue,
     ) -> SecretStoreFuture<'_, ()> {
-        let kind = match &value {
-            SecretValue::SharedKey(_) => SecretKind::SharedKey as u8,
-            SecretValue::PairingSecret(_) => SecretKind::PairingSecret as u8,
-            SecretValue::PairingContact(_) => SecretKind::PairingContact as u8,
-            SecretValue::KeyRing(_) => SecretKind::KeyRing as u8,
-        };
-        self.data.insert((secret_id, channel_id.0, kind), value);
+        self.save_many(secret_id, vec![(channel_id, value)])
+    }
+
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, SecretValue)>,
+    ) -> SecretStoreFuture<'_, ()> {
+        for (channel_id, value) in entries {
+            let kind = match &value {
+                SecretValue::SharedKey(_) => SecretKind::SharedKey as u8,
+                SecretValue::PairingSecret(_) => SecretKind::PairingSecret as u8,
+                SecretValue::PairingContact(_) => SecretKind::PairingContact as u8,
+                SecretValue::KeyRing(_) => SecretKind::KeyRing as u8,
+            };
+            self.data.insert((secret_id, channel_id.0, kind), value);
+        }
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -402,6 +422,19 @@ impl DeRecShareStore for InMemoryShareStore {
         Box::pin(std::future::ready(Ok(())))
     }
 
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()> {
+        let _ = secret_id;
+        for (channel_id, share) in entries {
+            let key = (channel_id.0, share.secret_id, share.version);
+            self.data.insert(key, share);
+        }
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     fn remove_channel(
         &mut self,
         secret_id: u64,
@@ -474,6 +507,13 @@ struct InMemoryStateStore {
 impl DeRecStateStore for InMemoryStateStore {
     fn save(&mut self, secret_id: u64, item: StateItem) -> StateStoreFuture<'_, ()> {
         self.data.insert((secret_id, item.key()), item);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn save_many(&mut self, secret_id: u64, items: Vec<StateItem>) -> StateStoreFuture<'_, ()> {
+        for item in items {
+            self.data.insert((secret_id, item.key()), item);
+        }
         Box::pin(std::future::ready(Ok(())))
     }
 
@@ -580,7 +620,7 @@ impl Node {
         threshold: usize,
         events: mpsc::UnboundedSender<TaggedEvent>,
         unserved_https_offer: Option<&str>,
-        key_rotation: bool,
+        key_rotation: KeyRotation,
     ) -> Self {
         let uri = format!("grpc://{addr}");
         let protocol = build_protocol(label, &uri, threshold, unserved_https_offer, key_rotation);
@@ -629,7 +669,7 @@ fn build_protocol(
     uri: &str,
     threshold: usize,
     unserved_https_offer: Option<&str>,
-    key_rotation: bool,
+    key_rotation: KeyRotation,
 ) -> GrpcProtocol {
     let served = TransportProtocol::new(uri.to_owned(), derec_proto::Protocol::Grpc);
     // `with_unsafe_connection(true)` is mandatory here, loopback or not.
@@ -822,15 +862,15 @@ async fn main() {
     // selection is driven by each helper's own served-transport preference,
     // not by the order the owner listed its offers in.
     //
-    // The owner rotates keys: each sharing round moves both helper channels
-    // to the next key epoch.
+    // The owner and both helpers rotate keys: each sharing round moves both
+    // helper channels to the next key epoch.
     let owner = Node::start(
         "owner",
         OWNER_ADDR,
         THRESHOLD,
         tx.clone(),
         Some(OWNER_HTTPS_OFFER),
-        true,
+        KeyRotation::Preferred,
     )
     .await;
     let helper_a = Node::start(
@@ -839,10 +879,18 @@ async fn main() {
         THRESHOLD,
         tx.clone(),
         None,
-        false,
+        KeyRotation::Preferred,
     )
     .await;
-    let helper_b = Node::start("helper-b", HELPER_B_ADDR, THRESHOLD, tx, None, false).await;
+    let helper_b = Node::start(
+        "helper-b",
+        HELPER_B_ADDR,
+        THRESHOLD,
+        tx,
+        None,
+        KeyRotation::Preferred,
+    )
+    .await;
 
     let channel_a = pair(&owner, &helper_a, ChannelId(1), &mut bus).await;
     let channel_b = pair(&owner, &helper_b, ChannelId(2), &mut bus).await;
@@ -1203,10 +1251,10 @@ async fn restore_on_a_fresh_device(owner: &Node, recovered: &Secret, version: u3
         &owner.uri,
         THRESHOLD,
         Some(OWNER_HTTPS_OFFER),
-        true,
+        KeyRotation::Preferred,
     );
     device
-        .restore(recovered, version, version)
+        .restore(recovered, version, version, &[])
         .await
         .expect("restore on a fresh device must succeed");
     *owner.protocol.lock().await = device;

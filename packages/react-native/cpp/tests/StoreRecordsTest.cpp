@@ -168,8 +168,9 @@ static void rustRejectsTheUnknownDiscriminant() {
              DEREC_CODE_TRANSPORT_INVALID,
          "own_transports with an unknown protocol name is rejected by Rust");
   expect(protocolNewCode("grpcs://helper.example:443", discriminant("GRPC")) ==
-             DEREC_CODE_FFI_NULL_PTR,
-         "own_transports with GRPC passes Rust's transport validation");
+             DEREC_CODE_INVALID_INPUT,
+         "own_transports with GRPC passes Rust's transport validation and stops at the "
+         "missing stores");
 }
 
 int main() {

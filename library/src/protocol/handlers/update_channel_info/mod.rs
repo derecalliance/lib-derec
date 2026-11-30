@@ -15,8 +15,10 @@ use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::transport_protocol::TransportProtocolExt as _;
 use crate::protocol::context::{Exchange, Local};
 use crate::protocol::obligation::{deliver, reported};
+use crate::protocol::peer_capabilities::announced_info;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelRecord};
+use crate::protocol::utils::reserved_keys::{is_reserved_key, strip_reserved};
 use crate::{Error, Result, protocol::types::Target, types::ChannelId};
 use derec_proto::{
     CommunicationInfo, DeRecResult, MessageBody, StatusEnum, TransportProtocol,
@@ -77,7 +79,9 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
         .key_rings_many(local.secret_id, &channel_ids, MissingPolicy::Fail)
         .await?;
 
-    let comm_info_proto = communication_info.as_ref().map(CommunicationInfo::from_map);
+    let comm_info_proto = communication_info
+        .as_ref()
+        .map(|info| outgoing_info(local, info));
 
     let events = dispatch_all(
         stores,
@@ -120,7 +124,7 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     #[cfg(feature = "logging")]
     let transport_protocol_updated = !request.supported_transports.is_empty();
 
-    let new_info = request
+    let incoming = request
         .communication_info
         .as_ref()
         .map(CommunicationInfo::to_map);
@@ -137,8 +141,8 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     // variants rather than the enum.
     let channel = match channel {
         ChannelRecord::Helper(mut h) => {
-            if let Some(ci) = new_info {
-                h.communication_info = ci;
+            if let Some(ci) = &incoming {
+                h.communication_info = received_info(&h.communication_info, ci);
             }
             if let Some(tps) = new_transport.clone() {
                 h.transports = tps;
@@ -146,8 +150,8 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
             ChannelRecord::Helper(h)
         }
         ChannelRecord::Replica(mut r) => {
-            if let Some(ci) = new_info {
-                r.communication_info = ci;
+            if let Some(ci) = &incoming {
+                r.communication_info = received_info(&r.communication_info, ci);
             }
             if let Some(tps) = new_transport {
                 r.transports = tps;
@@ -200,6 +204,35 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
         vec![DeRecEvent::ChannelInfoUpdated { channel_id }],
         sent,
     )
+}
+
+/// The `communication_info` an update carries: the application's free-form
+/// entries, without any reserved `derec.` key, and this device's own
+/// advertisement, so the peer learns the device's current capabilities.
+fn outgoing_info(local: &Local<'_>, info: &HashMap<String, String>) -> CommunicationInfo {
+    let mut entries = strip_reserved(info);
+    entries.extend(HashMap::<String, String>::from(local.advertisement()));
+    CommunicationInfo::from_map(&entries)
+}
+
+/// The `communication_info` to store for a peer whose update carries
+/// `incoming`, given what is `stored` for it.
+///
+/// The free-form entries are replaced by the update's. The reserved entries
+/// are the stored ones, except that those the update states readably (see
+/// [`announced_info`]) replace them. The peer's version is never taken from an
+/// update: it is raised only by what the peer's authenticated envelopes show.
+fn received_info(
+    stored: &HashMap<String, String>,
+    incoming: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut info: HashMap<String, String> = stored
+        .iter()
+        .filter(|(k, _)| is_reserved_key(k))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    info.extend(announced_info(incoming));
+    info
 }
 
 #[cfg_attr(
@@ -426,150 +459,4 @@ async fn dispatch_one<S: StoreSet>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::derec_message::current_timestamp;
-    use crate::protocol::context::Exchange;
-    use crate::protocol::types::ChannelQuery;
-    use crate::transport::TransportValidationError;
-    use crate::types::SharedKey;
-    use derec_proto::{Protocol, SenderKind, TransportProtocol};
-
-    /// A peer-supplied `UpdateChannelInfoRequest.supported_transports` entry
-    /// declaring `Protocol::Https` but carrying a URI with an
-    /// unsupported scheme is rejected by the handler before any
-    /// side-effecting action is surfaced — the gate runs after the
-    /// must-update-something invariant and before the `ActionRequired`
-    /// event. (`http://` is intentionally accepted as a dev-mode
-    /// affordance and is flagged via `tracing::warn!`; see
-    /// `crate::transport`.)
-    #[test]
-    fn on_request_rejects_scheme_mismatched_transport_protocol() {
-        let channel_id = ChannelId(31);
-        let shared_key = SharedKey::new([11u8; 32]);
-
-        let malicious_transport = TransportProtocol {
-            uri: "ws://attacker.example/inbox".to_owned(),
-            protocol: Protocol::Https as i32,
-        };
-
-        let request = UpdateChannelInfoRequestMessage {
-            supported_transports: vec![malicious_transport],
-            communication_info: None,
-            timestamp: Some(current_timestamp()),
-        };
-
-        let result = on_request(
-            &Exchange {
-                channel_id,
-                key: &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (shared_key).clone(),
-                },
-                trace_id: 0,
-                obligation: None,
-            },
-            request,
-        );
-
-        assert!(matches!(
-            result,
-            Err(Error::Transport(
-                TransportValidationError::SchemeMismatch { .. }
-            ))
-        ));
-    }
-
-    /// Which transports this device serves has no bearing on where a peer
-    /// may listen. A node serving only gRPC accepts a peer's move to HTTPS,
-    /// as pairing would record it, and replies on the new endpoint once the
-    /// application accepts.
-    #[test]
-    fn a_peer_may_move_to_a_transport_this_node_does_not_serve() {
-        use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
-        use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel};
-
-        run_async(async {
-            let channel_id = ChannelId(41);
-            let shared_key = SharedKey::new([7u8; 32]);
-            let lf = LocalFixture {
-                own_transports: vec![TransportProtocol {
-                    uri: "grpcs://me.example.com:443".to_owned(),
-                    protocol: Protocol::Grpc as i32,
-                }],
-                ..LocalFixture::new(0x0C1)
-            };
-            let mut rig = StoreRig::new();
-            rig.channels
-                .save(
-                    lf.secret_id,
-                    ChannelRecord::Helper(HelperChannel {
-                        channel_id,
-                        transports: vec![TransportProtocol {
-                            uri: "grpcs://peer.example.com:443".to_owned(),
-                            protocol: Protocol::Grpc as i32,
-                        }],
-                        communication_info: HashMap::new(),
-                        peer_role: SenderKind::Owner,
-                        status: ChannelStatus::Paired,
-                        created_at: 0,
-                        weight: 1,
-                    }),
-                )
-                .await
-                .expect("seed channel");
-            let moved_to = TransportProtocol {
-                uri: "https://peer.example.com/derec".to_owned(),
-                protocol: Protocol::Https as i32,
-            };
-            let request = UpdateChannelInfoRequestMessage {
-                supported_transports: vec![moved_to.clone()],
-                communication_info: None,
-                timestamp: Some(current_timestamp()),
-            };
-            let exchange = Exchange {
-                channel_id,
-                key: &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (shared_key).clone(),
-                },
-                trace_id: 0,
-                obligation: None,
-            };
-
-            let events = handle(
-                &mut rig.stores(),
-                &lf.local(),
-                &exchange,
-                MessageBody::UpdateChannelInfoRequest(request.clone()),
-            )
-            .await
-            .expect("handle");
-            assert!(
-                matches!(
-                    events.as_slice(),
-                    [DeRecEvent::ActionRequired { action, .. }]
-                        if action.kind() == crate::protocol::PendingActionKind::UpdateChannelInfo
-                ),
-                "the move must be surfaced for acceptance, not refused: {events:?}"
-            );
-            assert!(
-                rig.transport.sent_envelopes().is_empty(),
-                "no refusal is sent"
-            );
-
-            accept(&mut rig.stores(), &lf.local(), &exchange, &request)
-                .await
-                .expect("accept");
-            let stored = rig
-                .channels
-                .load(lf.secret_id, ChannelQuery::Helper { channel_id })
-                .await
-                .expect("load")
-                .and_then(|r| r.as_helper().cloned())
-                .expect("channel present");
-            assert_eq!(stored.transports, vec![moved_to.clone()]);
-            assert_eq!(rig.transport.sent_endpoint_sets(), vec![vec![moved_to]]);
-        });
-    }
-}
+mod tests;

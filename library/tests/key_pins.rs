@@ -17,7 +17,7 @@ mod key_rig;
 mod protocol_doubles;
 
 use derec_library::protocol::types::{ReplicaRole, Target};
-use derec_library::protocol::{DeRecEvent, DeRecFlow, IgnoreReason};
+use derec_library::protocol::{DeRecEvent, DeRecFlow, IgnoreReason, KeyRotation};
 use derec_proto::SenderKind;
 use key_rig::{
     A, B, D1, D1_URI, D2, D2_URI, GROUP, HELPER_A_URI, HELPER_B_URI, OWNER_URI, Party, SECRET_ID,
@@ -197,7 +197,11 @@ async fn group() -> (Party, Party, Party) {
     let party = |uri, replica_id| Party {
         uri,
         replica_id: Some(replica_id),
-        rotation: replica_id == SOURCE,
+        rotation: if replica_id == SOURCE {
+            KeyRotation::Preferred
+        } else {
+            KeyRotation::Off
+        },
         ..Default::default()
     };
     let (source, d1, d2) = (

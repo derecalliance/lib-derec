@@ -41,9 +41,11 @@ export type DeRecErrorCategory = (typeof DEREC_ERROR_CATEGORIES)[number];
  * Every code `derec_error_code_name` can return, and no others.
  *
  * Held to the shared enum fixture by a test, like {@link DEREC_ERROR_CATEGORIES}.
- * Unlike the WASM bindings, this SDK raises no marshalling-level codes of its
- * own before a value reaches the library, so this list is exactly the Rust
- * `Code` table in `library/src/interop/error_codes.rs`.
+ * Unlike the WASM bindings, this SDK has no marshalling-level codes of its
+ * own: an argument of the wrong type, or outside its C type's range, is
+ * refused by the native layer as category `"ffi"` with code
+ * `"invalid_input"`, both from the Rust tables, so this list is exactly the
+ * Rust `Code` table in `library/src/interop/error_codes.rs`.
  */
 export const DEREC_ERROR_CODES = [
   "ok",
@@ -64,6 +66,8 @@ export const DEREC_ERROR_CODES = [
   "restore_conflict",
   "replica_id_conflict",
   "fingerprint_mismatch",
+  "incompatible_protocol_version",
+  "unsupported_by_peer",
   "encryption",
   "keygen",
   "finish_pairing_initiator",
@@ -78,6 +82,7 @@ export const DEREC_ERROR_CODES = [
   "incompatible_parameter_range",
   "fingerprint_commitment_mismatch",
   "pairing_expired",
+  "incompatible_key_rotation",
   "empty_channels",
   "duplicate_channel_id",
   "invalid_threshold",
@@ -124,9 +129,9 @@ export interface DeRecError {
   channel_ids?: string[];
   /**
    * The channel the error is about: the one named by
-   * `"channel_already_paired"`, `"fingerprint_mismatch"` and
-   * `"role_mismatch"`, or, on a failed `process()`, the channel the failing
-   * inbound message arrived on.
+   * `"channel_already_paired"`, `"fingerprint_mismatch"`,
+   * `"role_mismatch"` and `"unsupported_by_peer"`, or, on a failed
+   * `process()`, the channel the failing inbound message arrived on.
    */
   channel_id?: string;
   /**

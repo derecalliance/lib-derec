@@ -33,36 +33,40 @@
           "offset": 16
         },
         {
-          "name": "remove",
+          "name": "save_many",
           "offset": 24
         },
         {
-          "name": "remove_many",
+          "name": "remove",
           "offset": 32
         },
         {
-          "name": "list_helpers",
+          "name": "remove_many",
           "offset": 40
         },
         {
-          "name": "list_replicas",
+          "name": "list_helpers",
           "offset": 48
         },
         {
-          "name": "link_channel",
+          "name": "list_replicas",
           "offset": 56
         },
         {
-          "name": "linked_channels",
+          "name": "link_channel",
           "offset": 64
         },
         {
-          "name": "free_buffer",
+          "name": "linked_channels",
           "offset": 72
+        },
+        {
+          "name": "free_buffer",
+          "offset": 80
         }
       ],
       "name": "ChannelStoreCallbacks",
-      "size": 80
+      "size": 88
     },
     {
       "align": 8,
@@ -272,6 +276,21 @@
       ],
       "name": "DeRecProtocolVersion",
       "size": 8
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "error",
+          "offset": 0
+        },
+        {
+          "name": "version",
+          "offset": 56
+        }
+      ],
+      "name": "DeRecProtocolVersionResult",
+      "size": 64
     },
     {
       "align": 8,
@@ -1057,20 +1076,24 @@
           "offset": 24
         },
         {
-          "name": "remove",
+          "name": "save_many",
           "offset": 32
         },
         {
-          "name": "remove_many",
+          "name": "remove",
           "offset": 40
         },
         {
-          "name": "free_buffer",
+          "name": "remove_many",
           "offset": 48
+        },
+        {
+          "name": "free_buffer",
+          "offset": 56
         }
       ],
       "name": "SecretStoreCallbacks",
-      "size": 56
+      "size": 64
     },
     {
       "align": 8,
@@ -1100,32 +1123,36 @@
           "offset": 40
         },
         {
-          "name": "remove_channel",
+          "name": "save_many",
           "offset": 48
         },
         {
-          "name": "remove_versions",
+          "name": "remove_channel",
           "offset": 56
         },
         {
-          "name": "remove_versions_many",
+          "name": "remove_versions",
           "offset": 64
         },
         {
-          "name": "keep_version",
+          "name": "remove_versions_many",
           "offset": 72
         },
         {
-          "name": "record_verification",
+          "name": "keep_version",
           "offset": 80
         },
         {
-          "name": "free_buffer",
+          "name": "record_verification",
           "offset": 88
+        },
+        {
+          "name": "free_buffer",
+          "offset": 96
         }
       ],
       "name": "ShareStoreCallbacks",
-      "size": 96
+      "size": 104
     },
     {
       "align": 8,
@@ -1139,28 +1166,32 @@
           "offset": 8
         },
         {
-          "name": "load",
+          "name": "save_many",
           "offset": 16
         },
         {
-          "name": "remove",
+          "name": "load",
           "offset": 24
         },
         {
-          "name": "remove_many",
+          "name": "remove",
           "offset": 32
         },
         {
-          "name": "load_all",
+          "name": "remove_many",
           "offset": 40
         },
         {
-          "name": "free_buffer",
+          "name": "load_all",
           "offset": 48
+        },
+        {
+          "name": "free_buffer",
+          "offset": 56
         }
       ],
       "name": "StateStoreCallbacks",
-      "size": 56
+      "size": 64
     },
     {
       "align": 8,

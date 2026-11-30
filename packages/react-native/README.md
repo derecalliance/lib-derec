@@ -190,11 +190,24 @@ from `SharingComplete` with `threshold_met` rather than by counting
 responses to requests is the application's
 job](https://github.com/derecalliance/lib-derec/tree/main/library#matching-responses-to-requests-is-the-applications-job).
 
+`ShareRejected.reason` is a `ShareRejectReason`: 'Refused' when the helper
+answered with a non-OK status, in which case `status` and `memo` are its
+answer, or 'TimedOut' when it did not answer within
+`timeouts.sharing_round_secs`, in which case `tick()` reports it and `status`
+and `memo` carry no answer from it. `ReplicaSyncFailed { replica_id, version,
+reason, error }` reports a member that received no sync: `reason` is a
+`ReplicaSyncFailureReason`, 'DispatchFailed' when nothing could be sent to
+it or 'TimedOut' when it did not acknowledge within
+`timeouts.sharing_round_secs`, and `error` is the failure rendered for
+display.
+
 A recovery reconstructs nothing until every helper it asked has answered (a
 share, a refusal or a corrupted share all count) or
 `timeouts.get_share_response_secs` has passed since the requests went out;
 each silent helper is then reported as `RecoverSecretFailed` with
-`error: "timeout"` from `tick()`. It then decides exactly once:
+`reason: 'TimedOut'` from `tick()` (`reason` 'NoSharedKey' or
+'DispatchFailed' means the request was never sent; `error` carries the
+cause). It then decides exactly once:
 
 - `SecretRecovered` — one secret reconstructs and every collected share is
   part of it;
@@ -219,24 +232,33 @@ That is the helper's own configured communication info, not the
 configures none is named by its channel alone.
 
 **After recovery: restore or join.** `SecretRecovered` writes nothing, so
-decide before calling `restore`. When `secret.replicas?.members` names live
-members other than the lost device, do not restore: tell the user and offer
-to join that group as a new replica — pair with a live member, confirm the
-fingerprint, then run `start(FlowKind.ReplicaDiscovery)`. With no live member, restore. Neither path gives this device the proofs of
-earlier versions, so it cannot verify them: restore writes none, and a
-joining device gets only the share map of the single version each push or
-catch-up carries. The live members keep the proofs they hold. A restored
-device also cannot publish, or answer a member's catch-up, until the app
-configures a `replica_id` the roster names. Joining adds the device as a new
-member, while restoring next to live replicas makes a second device claim
-the lost device's role. See
+decide before calling `restore`. Restore is for an owner that lost access to
+its other devices. When the user still has one, do not restore: pair the new
+device with it as a replica — pair, confirm the fingerprint, run
+`start(FlowKind.ReplicaDiscovery)`.
+
+`restore` never carries the recovered replica group forward. Each member is
+reported as `PeerNotRestored` with `reason: "ReplicaGroupDropped"` (the group's
+`channel_id` and the member's `replica_id`), in roster order, and the restored
+device publishes as a lone owner. Tell the user which devices the group had —
+`secret.replicas` names each member with the `communication_info` it
+advertised when it paired — and that any of them still in reach joins this
+device again by pairing. No message is sent to the old members; they lose
+access to the helpers once the old helper channels are retired (see
+[Retire the old channels](#retire-the-old-channels)). See
 [Restore or join](https://derec-alliance.gitbook.io/docs/concepts/replicas/restore-or-join).
 
-`restore(secret, version, newestVersion)` takes the recovered `version` and
-`newestVersion`, the newest version any helper reported in Discovery
-(`version` itself when that is the newest). The recovered secrets are
-recorded at `newestVersion`, so the next publish is `newestVersion + 1`: a
-helper ignores a version older than the newest it stores (`'Superseded'`).
+`restore(secret, version, newestVersion, keepRecoveryChannels)` takes the
+recovered `version` and `newestVersion`, the newest version any helper
+reported in Discovery (`version` itself when that is the newest). The
+recovered secrets are recorded at `newestVersion`, so the next publish is
+`newestVersion + 1`: a helper ignores a version older than the newest it
+stores (`'Superseded'`). `keepRecoveryChannels` is a `KeepRecoveryChannel[]`
+(`{ roster_channel_id, recovery_channel_id }`, decimal strings); pass `[]` to
+restore every helper on its old channel. A pair that names a roster id that is
+not a roster helper, a recovery id that is not a `"Paired"` helper channel
+outside the roster, or an id another pair names rejects with `invalid_input`
+before anything is written.
 
 Every channel message carries one timestamp, its send time, in both the
 envelope and the inner message. A message whose two timestamps differ, or
@@ -296,9 +318,64 @@ involves both parties, so treat an expiry as a retry and ask the user to scan
 or share a fresh contact. Keep the scanner's `expired_channels` timeout at
 least `pairing_secs` plus the time a response takes to arrive.
 
+### Retire the old channels
+
+After recovering, the device holds two channels to every helper that served a
+share: the old one in the recovered roster, whose key every lost device still
+holds, and the recovery channel it paired on, whose key only this device
+holds. Keep the recovery channel and retire the old one, so the lost devices
+are cut off from the helpers:
+
+1. **Map the channels.** Every version a helper reports in Discovery
+   (`SecretsDiscovered`) carries a `channel_id`: the channel its share is
+   stored on. On a recovery channel that is the old roster channel it
+   replaces. Use only an id that names a helper in the recovered roster.
+2. **Restore keeping the recovery channels.** Pass one
+   `{ roster_channel_id, recovery_channel_id }` per helper. Restore does not
+   write the old channel, keeps the recovery channel with the roster weight,
+   and does not unpair it. A helper that served no share has no recovery
+   channel: it is restored on its old channel, and the app may unpair it
+   before publishing.
+3. **Publish.** `start(FlowKind.ProtectSecret, …)` stores a fresh version on
+   every kept channel. Key `weights` by the kept recovery channel ids.
+4. **Unpair the old channels.** Once a helper has confirmed the new version,
+   `start(FlowKind.Unpair, { channel_id: recovery, linked_channel_id: old })`
+   asks it to drop the old channel. The request travels on the recovery
+   channel; the helper refuses it while no share is stored there, and while
+   the old channel is not linked to it. The flow's events (`UnpairStarted`,
+   `Unpaired`, `UnpairRejected`) name the old channel, and the recovery
+   channel is never set to `"Unpairing"`. A `linked_channel_id` equal to
+   `channel_id` rejects with `invalid_input`.
+
+```ts
+const keep = [{ roster_channel_id: oldChannelId, recovery_channel_id: recoveryChannelId }];
+const restoreEvents = await protocol.restore(secret, version, newestVersion, keep);
+// ... start(FlowKind.ProtectSecret, …) and wait for the helper's ShareConfirmed.
+await protocol.start(FlowKind.Unpair, {
+  channel_id: recoveryChannelId,
+  linked_channel_id: oldChannelId,
+});
+```
+
+A lost device that is still running gets no answer from a helper afterwards:
+the helper holds no key for the old channel, so it cannot reply, and the
+device's rounds time out.
+
+`Unpaired { channel_id, acknowledged }` is reported on both sides once a
+channel's state is dropped. `acknowledged` is `true` when both sides agreed
+to the unpair: the peer answered `Ok` on the initiator, or this device
+answered `Ok` on the responder. It is `false` when no acknowledgement was
+asked for (unpair ack `"not_required"`), when `timeouts.unpair_ack_secs`
+elapsed without an answer, or when the peer refused the teardown of a
+recovery channel by `restore`, right after `UnpairRejected`.
+
+### Protocol version helpers
+
+`minSupportedProtocolVersion()` and `deprecatedBelowProtocolVersion()` return `{ major, minor }`; `parseProtocolVersion(text)` parses `"major.minor"` and throws `invalid_input` otherwise; `compareProtocolVersions(a, b)` returns `-1`, `0` or `1` and throws on a malformed version. `protocol.effectiveMinProtocolVersion()` resolves to the floor this device advertises. `reservedKeys()` returns the reserved `communication_info` key names (`min_protocol_version`, `protocol_version`, `deprecated_below`, `key_rotation`, `replica_id`). A `PeerVersionChanged` event reports a peer whose stored version was raised, with `from` and `to` as `"major.minor"`; `unsupported_by_peer` (a linked unpair toward a peer below 1.0, or one whose version this device has not yet learned) and `incompatible_key_rotation` are the new error codes.
+
 ### Key rotation
 
-With `withKeyRotation(true)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, so the setting is the owner's alone (`key_rotation` in a config). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `reason: 'KeyUnavailable'`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. A 0.0.x peer cannot follow a rotated channel: it must upgrade and re-pair.
+With `withKeyRotation('preferred')`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, and a channel advances only when both ends rotate (`key_rotation` in a config is `'off'`, `'preferred'` or `'required'`; `'required'` also refuses to pair with a peer that does not rotate, with code `incompatible_key_rotation`; an unknown name passed to `withKeyRotation` is rejected with code `ffi_bad_proto`, not the `invalid_key_rotation` of the Node and web SDKs). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `reason: 'KeyUnavailable'`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. No channel a peer before 1.0 holds is rotated: each peer advertises its stance at pairing, and a channel advances only when both ends, and every other replica group member, follow rotation.
 
 #### Primitives on a rotated channel
 
@@ -321,6 +398,63 @@ const epoch = envelope.read_sequence(bytes);
 const key = channel_key.derive(k0, 0, epoch);
 const { request } = primitives.verification.request.extract(bytes, key);
 ```
+
+#### Unpairing primitives
+
+`unpairing.request.produce(channel_id, memo, shared_key, epoch, reply_to,
+unpair_channel_id)` and `unpairing.response.produce(channel_id, shared_key,
+epoch, unpair_channel_id)` take the channel to unpair last; pass `undefined`
+for `reply_to` to route to the endpoints already recorded. For an ordinary
+unpair `unpair_channel_id` is `channel_id`. A linked unpair asks the helper,
+over `channel_id`, to unpair another channel linked to it: the request names
+that channel and the response names it back, as `request.channel_id` and
+`response.channel_id` after `extract`.
+
+```ts
+const { envelope: bytes } = primitives.unpairing.request.produce(
+  recovery, "retire", key, 0, undefined, old,
+);
+const { request } = primitives.unpairing.request.extract(bytes, key);
+// request.channel_id === old
+```
+
+### After a pairing
+
+By default, when a helper pairing completes on the owner, the library starts a sharing round on its own: the latest snapshot is published as the next version to every paired helper, the new one included, with the stored weights and threshold. Two builder switches decide what happens at that moment instead:
+
+| Setter | Config key | Default | When on |
+|--------|------------|---------|---------|
+| `withSharingAfterPairing(bool)` | `sharing_after_pairing` | `true` | Start a sharing round, as above. Off, the pairing only reports `PairingCompleted`, and the application publishes with `start(FlowKind.ProtectSecret, …)` when it decides. |
+| `withDiscoveryAfterPairing(bool)` | `discovery_after_pairing` | `false` | Send a Discovery request to each newly paired helper. Its answer, `SecretsDiscovered`, confirms the channel; a freshly paired helper answers with an empty list. |
+
+The two are independent: with both on, the sharing round does not wait for the Discovery answer. Both apply only to helper pairings, on the owner; for `NoKeys` they act when the fingerprint is confirmed. A replica pairing always publishes, since the joining device needs the vault. A Discovery request that cannot be sent is reported as `DiscoveryFailed`, and the pairing stays completed.
+
+A new pairing that has not been confirmed through Discovery is not to be trusted. A pairing can complete that the user never meant: an `accept` that arrives late, two starts on one contact, or a scanner that lost its state after sending its request. Sharing to such a channel gives that peer a share of the secret and records it in the roster the secret carries (its channel key and endpoints), so every later recovery restores a channel to it. The safe pattern is to confirm, then share: build with sharing off and Discovery on, wait for `SecretsDiscovered` from each new helper, then publish with the stored weights.
+
+```ts
+const protocol = new DeRecProtocolBuilder(secretId)
+  .withStores({ channelStore, shareStore, secretStore, userSecretStore, stateStore })
+  .withTransport(transport)
+  .withOwnTransports([{ uri: 'https://owner.example.com', protocol: 'https' }])
+  .withSharingAfterPairing(false)
+  .withDiscoveryAfterPairing(true)
+  .build();
+
+const awaitingConfirmation = new Set<string>();
+for (const event of await protocol.process(bytes)) {
+  if (event.type === 'PairingCompleted') {
+    awaitingConfirmation.add(event.channel_id);
+  } else if (event.type === 'SecretsDiscovered' && awaitingConfirmation.delete(event.channel_id)) {
+    if (awaitingConfirmation.size === 0) {
+      await protocol.start(FlowKind.ProtectSecret, { secrets, weights: storedWeights });
+    }
+  }
+}
+```
+
+A helper that never answers is never shared to; unpair it, or pair again. Sharing off also suits pairing several helpers in a row, at onboarding say: pair them all, then publish once, for one round and one version instead of one per pairing.
+
+The republish after an unpair is always on, whatever `sharing_after_pairing` says. An unpair is a request, not proof that the helper deleted anything: an unpaired helper may keep its share and its channel key, and only a fresh split, sent to the helpers that remain, makes that share useless.
 
 ---
 
@@ -403,11 +537,15 @@ answers this device that way is reported as an `ErrorResponseReceived` event
 with `status` and `memo`; it is never answered.
 
 An inbound `PairRequest` refused under a protocol rule (a parameter range that
-does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, or a replica id
-already in the group, `REPLICA_ID_CONFLICT`) is answered with that status in
-every mode and reported as a `PairingRefused` event with `status` and `memo`,
-the reason sent to the requester and written from its side. `error_code`
-(`incompatible_parameter_range` or `replica_id_conflict`) and `message` carry
+does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, a replica id
+already in the group, `REPLICA_ID_CONFLICT`, or a protocol major version this
+device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`, or a key-rotation stance that
+refuses this device's, `INCOMPATIBLE_KEY_ROTATION`) is answered with that
+status in every mode and reported as a `PairingRefused` event with `status` and
+`memo`, the reason sent to the requester and written from its side; a
+`PrePairRequest` from such a peer is refused the same way. `error_code`
+(`incompatible_parameter_range`, `replica_id_conflict`,
+`incompatible_protocol_version` or `incompatible_key_rotation`) and `message` carry
 the local reason for logging or display, as on `RequestFailed`; they are never
 sent. `process()` does not reject for it, and no channel is created. The
 requester's `process()` rejects with code `non_ok_status`, whose `status` and
@@ -432,25 +570,36 @@ directly. `DeRecProtocolBuilder` takes one implementation of each interface
 declared in `src/types.ts`:
 
 - **`ChannelStore`** — pairing state: helper channels and replica-group
-  membership, keyed by `(channelId, replicaId)`. `removeMany` removes every
+  membership, keyed by `(channelId, replicaId)`. `saveMany` saves every
+  `[channelId, replicaId, bytes]` triple in one call, each addressed and
+  encoded the way `save`'s arguments are and replacing whatever is stored
+  under the same key; an empty list writes nothing. `removeMany` removes every
   record its `[channelId, replicaId]` pairs address in one call, each
   addressed the way `remove`'s arguments are, and skips entries that name no
-  record; delete them in one statement or transaction when your backend can.
+  record. Write or delete them in one statement or transaction when your
+  backend can.
 - **`ShareStore`** — versioned VSS shares this device holds as a helper.
   `loadMany` resolves to `[channelId, share]` pairs, each share paired with
-  the channel it is stored under. On an owner, `keepVersion` chooses the one older version helpers keep
+  the channel it is stored under. `saveMany` saves every `[channelId, share]`
+  pair in one call, each addressed the way `save`'s arguments are and refused
+  the same way; an empty list writes nothing. On an owner, `keepVersion` chooses the one older version helpers keep
   besides the one being shared (`0` keeps none); an answer equal to or
   greater than that version fails the round with `invalid_keep_version`; see
   [`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecShareStore.html#tymethod.keep_version).
 - **`SecretStore`** — small per-channel key material (shared keys, etc.),
-  distinct from share bytes. `removeMany` removes every secret its
+  distinct from share bytes. `saveMany` saves every `[channelId, kind, value]`
+  triple in one call, each addressed and encoded the way `save`'s arguments
+  are and replacing whatever is stored under the same `(channelId, kind)`; an
+  empty list writes nothing. `removeMany` removes every secret its
   `[channelId, kind]` pairs name in one call, each addressed the way
   `remove`'s arguments are, and skips entries with nothing stored.
 - **`UserSecretStore`** — the most recent user-facing secret snapshot per
   `secretId`, used to auto-publish to newly paired peers.
 - **`StateStore`** — in-flight orchestrator bookkeeping (pending
   verifications, recoveries, unpairs, sharing rounds, replica discoveries) so a
-  multi-round flow survives an app restart. `removeMany` receives a JSON
+  multi-round flow survives an app restart. `saveMany` receives a JSON array
+  of the items `save` takes one at a time, each replacing any row with the
+  same key; an empty list writes nothing. `removeMany` receives a JSON
   array of the keys `remove` takes one at a time and skips keys with no row.
 - **`Transport`** — outbound delivery.
   `send(endpoints: ReadonlyArray<{ protocol: string; uri: string }>, message: Uint8Array): Promise<void>`
@@ -503,7 +652,7 @@ unbounded) is answered with `SIZE_LIMIT_EXCEEDED` before any
 verifications are the application's to enforce, from its share store.
 
 On a helper channel, throw (or reject with) `shareStoreRefusal(reason)` from
-`ShareStore.save` (a genuinely new share version) or
+`ShareStore.save` or `saveMany` (a genuinely new share version) or
 `ShareStore.recordVerification` (an accepted verification challenge) to
 refuse it:
 
@@ -696,6 +845,18 @@ with the Rust enum.
 this SDK never goes through WASM. A test pins it to the same shared enum
 fixture as `DeRecErrorCategory`.
 
+**An argument the native layer refuses is a `DeRecError` too.** A wrong
+argument count, an integer outside its C type's range (an epoch, a version,
+a channel id), or a value of the wrong type where a string, boolean or byte
+buffer is expected throws `{ category: "ffi", code: "invalid_input",
+message }`. An enum argument (a contact mode, a status, a kind) inside the
+`int32` range is passed to the library, which refuses an unknown value with
+`ffi_invalid_enum`, as in .NET and Go. nodejs does not report these
+uniformly: some of its arguments are refused with category `"wasm"` and
+another code (`decode_error`, `invalid_status`), others with
+`invalid_input`; `compareProtocolVersions` with an out-of-range component
+is `invalid_input` in both.
+
 **Ids are decimal strings in stores, `bigint | number` on `DeRecProtocol`.**
 Store interfaces (`ChannelStore`, `ShareStore`, event fields such as
 `channel_id` / `replica_id`, etc.) use decimal strings for every `u64` id,
@@ -775,7 +936,9 @@ The canonical JSON, shared by every SDK, is:
   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
   "auto_accept": { "pairing": true, "store_share": true },
   "auto_respond_on_failure": false,
-  "key_rotation": false,
+  "key_rotation": "off",
+  "sharing_after_pairing": true,
+  "discovery_after_pairing": false,
   "auto_reply_to": false,
   "unpair_ack": "required",
   "unsafe_connection": false,

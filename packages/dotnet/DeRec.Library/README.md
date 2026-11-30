@@ -16,7 +16,7 @@ dotnet add package DeRec.Library
 
 ## Requirements
 
-- .NET 6 or later
+- .NET 10 or later (the package targets `net10.0`)
 
 No additional native dependencies are required. The package includes the native DeRec library.
 
@@ -395,6 +395,8 @@ var req = Verification.Request.Extract(envelope, key);
 
 `ChannelKey.Derive` only moves forward and is bounded at 512 steps per call; a target below `epoch` or further than 512 above it throws a `DeRecException` with `DeRecCode.InvalidInput`. `Extract` always takes the bare 32-byte key.
 
+Unpairing names the channel to unpair explicitly: `Unpairing.Request.Produce(channelId, memo, sharedKey, epoch, unpairChannelId, replyTo)` and `Unpairing.Response.Produce(channelId, sharedKey, epoch, unpairChannelId)`. Pass `channelId` for an ordinary unpair. For a linked unpair the request travels on `channelId` and names a channel linked to it; the responder answers with the request's `UnpairChannelId`. `Extract` exposes the named channel as `UnpairChannelId` on both the request and the response.
+
 ---
 
 ## Example: Verification Flow
@@ -506,7 +508,10 @@ Each helper's answer to a recovery request surfaces as
 helper it asked has answered, or `Timeouts.GetShareResponse`
 (`timeouts.get_share_response_secs`) has passed since the requests went out —
 each silent helper is then reported as `RecoverSecretFailedEvent` with
-`Error` `"timeout"` by the next `TickAsync`. It then decides exactly once:
+`Reason` `RecoverFailureReason.TimedOut` by the next `TickAsync`
+(`RecoverFailureReason.NoSharedKey` and `RecoverFailureReason.DispatchFailed`
+mean the request was never sent; `Error` carries the cause). It then decides
+exactly once:
 
 - `SecretRecoveredEvent { Secret }` — one secret reconstructs and every
   collected share is part of it;
@@ -532,13 +537,17 @@ configures none is named by its channel alone.
 
 The recovering device receives a `SecretRecoveredEvent` carrying the typed
 `Secret`. Pass it
-to `protocol.RestoreAsync(secret, version, newestVersion)` — on the same `DeRecProtocol`
-that ran recovery, since it is the one holding the recovery-mode channels
-`RestoreAsync` unpairs — to
-commit canonical helper / replica state and wipe the throwaway recovery-mode
-channels. A helper or member with no endpoint in the recovered roster gets no
-channel; `RestoreAsync` returns a `PeerNotRestoredEvent` for it (`Reason` is
-`NotRestoredReason.NoTransports`) and restores the rest. `newestVersion` is
+to `protocol.RestoreAsync(secret, version, newestVersion, keepRecoveryChannels)` — on the same `DeRecProtocol`
+that ran recovery, since it is the one holding the recovery-mode channels — to
+commit helper state, keep the recovery channels named in
+`keepRecoveryChannels` in place of their helpers' old channels (see
+[Retire the old channels](#retire-the-old-channels); pass an empty list to keep
+none) and wipe the other recovery-mode channels. A helper with no endpoint in
+the recovered roster gets no channel; `RestoreAsync` returns a
+`PeerNotRestoredEvent` for it (`Reason` is `NotRestoredReason.NoTransports`)
+and restores the rest. The recovered replica group is never restored: each
+member is returned as a `PeerNotRestoredEvent` with `ReplicaId` set and
+`Reason` `NotRestoredReason.ReplicaGroupDropped`, in roster order. `newestVersion` is
 the newest version any helper reported in Discovery (`version` itself when
 that is the newest): the recovered secrets are recorded at it, so the next
 publish is `newestVersion + 1`, since a helper ignores a version older than
@@ -546,7 +555,9 @@ the newest it stores (`IgnoreReason.Superseded`). Errors throw
 `DeRecException` with `Code` in
 {`AlreadyRestored`, `RestoreConflict`, `Invariant`, `InvalidInput`,
 store-category code}; `InvalidInput` means `newestVersion` is below
-`version`.
+`version`, or a `KeepRecoveryChannel` names a roster id that is not a helper
+in the roster, a recovery id that is not a paired channel to a helper outside
+the roster, or an id another pair names.
 On `RestoreConflict`, `DeRecException.ConflictingChannelIds`
 (`IReadOnlyList<ulong>`, empty for every other code) lists the existing
 channels that collide with ids in the recovered `Secret` — clear exactly
@@ -555,7 +566,7 @@ those and retry:
 ```csharp
 try
 {
-    await protocol.RestoreAsync(recovered.Secret, version, newestVersion);
+    await protocol.RestoreAsync(recovered.Secret, version, newestVersion, keep);
 }
 catch (DeRecException e) when (e.Code == DeRecCode.RestoreConflict)
 {
@@ -567,18 +578,91 @@ catch (DeRecException e) when (e.Code == DeRecCode.RestoreConflict)
 ```
 
 **Restore or join.** `SecretRecoveredEvent` writes nothing, so decide first.
-When `Secret.Replicas?.Members` names live members other than the lost
-device, do not restore: tell the user and offer to join that group as a new
-replica — pair with a live member, confirm the fingerprint, then run
-`StartAsync(FlowKind.ReplicaDiscovery, new ReplicaDiscoveryParams())`. With no live member, restore. Neither path gives this device the proofs of
-earlier versions, so it cannot verify them: restore writes none, and a
-joining device gets only the share map of the single version each push or
-catch-up carries. The live members keep the proofs they hold. A restored
-device also cannot publish, or answer a member's catch-up, until the app
-configures a `ReplicaId` the roster names. Joining adds the device as a new
-member, while restoring next to live replicas makes a second device claim
-the lost device's role. See
+Restore is for an owner that lost access to its other devices. When the user
+still has one, do not restore: pair the new device with it as a replica —
+pair, confirm the fingerprint, then run
+`StartAsync(FlowKind.ReplicaDiscovery, new ReplicaDiscoveryParams())`.
+
+`RestoreAsync` never carries the recovered replica group forward, and the
+restored device publishes as a lone owner. Tell the user which devices the
+group had — `Secret.Replicas.Members` names each member with the
+`CommunicationInfo` it advertised when it paired — and that any of them still
+in reach joins this device again by pairing. No message is sent to the old
+members; they lose access to the helpers once the old helper channels are
+retired. See
 [Restore or join](https://derec-alliance.gitbook.io/docs/concepts/replicas/restore-or-join).
+
+### Retire the old channels
+
+After recovering, the device holds two channels to every helper that served a
+share: the old one in the recovered roster, whose key every lost device still
+holds, and the recovery channel it paired on, whose key only this device
+holds. Keep the recovery channel and retire the old one, so the lost devices
+are cut off from the helpers:
+
+1. **Map the channels.** Every version a helper reports in Discovery
+   (`SecretsDiscoveredEvent`) carries `DiscoveredSecretVersion.ChannelId`, the
+   channel its share is stored on. On a recovery channel that is the old
+   roster channel it replaces. Use only an id that names a helper in the
+   recovered roster.
+2. **Restore keeping the recovery channels.** Pass one
+   `KeepRecoveryChannel(RosterChannelId, RecoveryChannelId)` per helper.
+   Restore does not write the old channel, keeps the recovery channel with the
+   roster weight, and does not unpair it. A helper that served no share has no
+   recovery channel: it is restored on its old channel, and the app may unpair
+   it before publishing.
+3. **Publish.** `StartAsync(FlowKind.ProtectSecret, …)` stores a fresh version
+   on every kept channel. Key `Weights` by the kept recovery channel ids.
+4. **Unpair the old channels.** Once a helper has confirmed the new version,
+   `StartAsync(FlowKind.Unpair, new UnpairParams { ChannelId = recovery,
+   LinkedChannelId = old })` asks it to drop the old channel. The request
+   travels on the recovery channel; the helper refuses it
+   (`UnpairRejectedEvent` with `StatusEnum.Fail`) while no share is stored
+   there, and while the old channel is not linked to it. The flow's events
+   name the old channel.
+
+`UnpairedEvent { ChannelId, Acknowledged }` is reported on both sides once a
+channel's state is dropped. `Acknowledged` is `true` when both sides agreed to
+the unpair: the peer answered `Ok` on the initiator, or this device answered
+`Ok` on the responder. It is `false` when no acknowledgement was asked for
+(`UnpairAck.NotRequired`), when `Timeouts.UnpairAck` elapsed without an
+answer, or when the peer refused the teardown of a recovery channel by
+`RestoreAsync`, right after `UnpairRejectedEvent`.
+
+```csharp
+// recoveryChannel → the old roster channel its share is stored on.
+var oldChannelOf = new Dictionary<ulong, ulong>();
+foreach (var ev in discoveryEvents.OfType<SecretsDiscoveredEvent>())
+{
+    var held = ev.Secrets.Single(s => s.SecretId == secretId)
+        .Versions.Single(v => v.Version == version);
+    oldChannelOf[ev.ChannelId] = held.ChannelId;
+}
+var keep = oldChannelOf
+    .Select(kv => new KeepRecoveryChannel(RosterChannelId: kv.Value, RecoveryChannelId: kv.Key))
+    .ToList();
+await protocol.RestoreAsync(recovered.Secret, version, newestVersion, keep);
+
+// Pass the stored weights, keyed by the kept channel ids (see Weights below).
+await protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+{
+    Secrets = recovered.Secret.Secrets.ToArray(),
+    Weights = storedWeights,
+});
+// ... once each helper has confirmed the new version:
+foreach (var (recovery, old) in oldChannelOf)
+{
+    await protocol.StartAsync(FlowKind.Unpair, new UnpairParams
+    {
+        ChannelId = recovery,
+        LinkedChannelId = old,
+    });
+}
+```
+
+A lost device that is still running gets no answer from a helper afterwards:
+the helper holds no key for the old channel, so it cannot reply, and the
+device's rounds time out.
 
 > **Secret format:** the `recovered` bytes above (and the recoverable secret
 > data underlying `Secret`) are `[version byte] · payload` — v1's payload is
@@ -631,6 +715,16 @@ The answer arrives typed the same way: `Status` on `ShareRejectedEvent`, `ShareR
 if (ev is ShareRejectedEvent { Status: Org.Derecalliance.Derec.Protobuf.StatusEnum.SizeLimitExceeded } rejected)
     Console.WriteLine($"helper {rejected.ChannelId} is over quota: {rejected.Memo}");
 ```
+
+`ShareRejectedEvent.Reason` is a `ShareRejectReason` constant: `Refused` when
+the helper answered with a non-OK status, in which case `Status` and `Memo`
+are its answer, or `TimedOut` when it did not answer within
+`Timeouts.SharingRound`, in which case `TickAsync` reports it and `Status` and
+`Memo` carry no answer from it. `ReplicaSyncFailedEvent { ReplicaId, Version,
+Reason, Error }` reports a member that received no sync: `Reason` is a
+`ReplicaSyncFailureReason` constant, `DispatchFailed` when nothing could be
+sent to it or `TimedOut` when it did not acknowledge within
+`Timeouts.SharingRound`, and `Error` is the failure rendered for display.
 
 ```csharp
 using DeRec.Library;
@@ -897,9 +991,63 @@ expiry as a retry and ask the user to scan or share a fresh contact. Keep the
 scanner's `ExpiredChannels` timeout at least `Pairing` plus the time a response
 takes to arrive.
 
+### Protocol version helpers
+
+`ProtocolVersion.Current()`, `ProtocolVersion.MinSupported()` and `ProtocolVersion.DeprecatedBelow()` return this build's version, the oldest it accepts and the version below which it deprecates its peers; `protocol.EffectiveMinProtocolVersion()` returns the minimum this instance advertises (the higher of `MinSupported()` and `WithMinProtocolVersion`). `ProtocolVersion.Parse(text)` parses `"major.minor"` and throws `DeRecException` (`DeRecCode.InvalidInput`) otherwise; `ProtocolVersion` implements `IComparable<ProtocolVersion>`, and its `ToString()` writes `"major.minor"` (`1.0`), the text `Parse` reads back. `ReservedKeys` exposes the reserved `communication_info` key names (`MinProtocolVersion`, `ProtocolVersion`, `DeprecatedBelow`, `KeyRotation`, `ReplicaId`), each the full `derec.` key: every stored `HelperChannel` and `ReplicaMember` carries the peer's four advertised entries, while `PairingCompletedEvent.PeerCommunicationInfo` and a pairing `ActionRequiredEvent` carry only the peer's free-form entries; hide keys starting with `derec.` when showing a stored map. `PeerVersionChangedEvent { ChannelId, ReplicaId, From, To }` reports a peer whose stored version was raised, with `From` and `To` as `"major.minor"`. `DeRecCode.UnsupportedByPeer` (`19`, a linked unpair toward a peer below 1.0) and `DeRecCode.IncompatibleKeyRotation` (`50`) are the new error codes, and `StatusEnum.IncompatibleKeyRotation` (`16`) the new status. See the library README's [Compatibility with older versions](https://github.com/derecalliance/lib-derec/tree/main/library#compatibility-with-older-versions).
+
 ### Key rotation
 
-With `WithKeyRotation(true)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, so the setting is the owner's alone (`KeyRotation` in a config). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnoredEvent` with `IgnoreReason.KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `SecretKind.KeyRing` (`3`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. A 0.0.x peer cannot follow a rotated channel: it must upgrade and re-pair.
+With `WithKeyRotation(KeyRotation.Preferred)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, and a channel advances only when both ends rotate (`KeyRotation` in `DeRecProtocolConfig` is `Off`, `Preferred` or `Required`, and `"off"`, `"preferred"` or `"required"` in the config JSON; `Required` also refuses to pair with a peer that does not rotate, with `DeRecCode.IncompatibleKeyRotation`; a `KeyRotation` value outside the three is rejected with `DeRecCode.FfiBadProto`). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnoredEvent` with `IgnoreReason.KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `SecretKind.KeyRing` (`3`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. No channel a peer before 1.0 holds is rotated: each peer advertises its stance at pairing, and a channel advances only when both ends, and every other replica group member, follow rotation.
+
+### After a pairing
+
+Two builder settings decide what the owner does when a helper pairing completes (for `ContactMode.NoKeys`, when its fingerprint is confirmed). `WithSharingAfterPairing(bool)` (default `true`) starts a sharing round on its own: the latest snapshot goes out as the next version to every paired helper, the new one included. Off, nothing is published, and the application calls `StartAsync(FlowKind.ProtectSecret, …)` when it decides. `WithDiscoveryAfterPairing(bool)` (default `false`) sends the new helper a Discovery request; its answer, `SecretsDiscoveredEvent`, confirms the channel, and a request that cannot be sent is reported as `DiscoveryFailedEvent` without failing the pairing. The two are independent: with both on, the sharing round does not wait for the answer. Both apply to helper pairings only; a replica pairing always publishes. In a config they are `SharingAfterPairing` / `DiscoveryAfterPairing` (`sharing_after_pairing` / `discovery_after_pairing` in JSON).
+
+A pairing not yet confirmed through Discovery is not to be trusted. A late `AcceptAsync`, two starts on one contact, or a scanner that lost its state after sending its request can complete a pairing the user never meant. Sharing to it gives that peer a share of the secret and records it in the roster the secret carries, so every later recovery restores a channel to it. The safe pattern is to confirm, then share: build with `WithSharingAfterPairing(false)` and `WithDiscoveryAfterPairing(true)`, pair the helper, wait for `SecretsDiscoveredEvent` from it (from each new helper, when several were paired), then call `StartAsync(FlowKind.ProtectSecret, …)` with the stored weights. A helper that never answers is never shared to; unpair it, or pair again.
+
+With sharing on, every completed pairing starts its own round and consumes its own version. An application that pairs several helpers in a row, at onboarding say, can turn sharing off, pair them all, and publish once: one round and one version instead of one per pairing.
+
+The republish after an unpair is always on: removing a helper that held a share republishes to the helpers that remain, whatever `WithSharingAfterPairing` says. An unpaired helper may keep its share and its channel key; only a fresh split sent to the helpers that remain makes that share useless, and the publish is how the owner's replicas learn the helper was removed.
+
+### Store interfaces
+
+`DeRecProtocolBuilder` requires five application-supplied stores, bundled in a
+`DeRecStores` for `WithStores` or set one by one with the `With*Store`
+setters, plus an `ITransport`:
+
+- `IChannelStore` — channel records, keyed by `(secretId, channelId,
+  replicaId)`. A `replicaId` of `0` addresses the helper channel; any other
+  value addresses that member of the replica group. `SaveMany` saves every
+  `ChannelRecord` in one call, each replacing the record at its own address
+  the way `Save` does; write them in one statement or transaction when your
+  backend can. `RemoveMany` removes every record its `(ChannelId, ReplicaId)`
+  queries address in one call, each addressed the same way, and skips entries
+  that name no record; delete them in one statement or transaction when your
+  backend can.
+- `ISecretStore` — pairing/session secret material. `SaveMany` saves every
+  `(ChannelId, Value)` entry in one call, each replacing the value the way
+  `Save`'s arguments address it; write them in one statement or transaction
+  when your backend can. `RemoveMany` removes every secret its
+  `(ChannelId, Kind)` entries name in one call, each addressed the way
+  `Remove`'s arguments are, and skips entries with nothing stored.
+- `IShareStore` — stored shares. `LoadMany` returns each share paired with
+  the channel it is stored under. `SaveMany` saves every `(ChannelId, Share)`
+  entry in one call, each stored and refused the way `Save` would store or
+  refuse it under its channel; write them in one statement or transaction
+  when your backend can. `RemoveVersionsMany` drops the versions each
+  `(ChannelId, Versions)` entry names under its channel in one call, skipping
+  versions not stored. On an owner, `KeepVersion` chooses the one older
+  version helpers keep besides the version being shared; see below.
+- `IUserSecretStore` — the latest user-facing secret snapshot per
+  `secretId`.
+- `IStateStore` — in-flight orchestrator state (pending
+  verification/recovery/unpair/sharing rounds). `SaveMany` saves every
+  `StateItem` in one call, each replacing the row with the same key the way
+  `Save` does; write them in one statement or transaction when your backend
+  can. `RemoveMany` removes every row its `StateKey`s name in one call and
+  skips keys with no row.
+- `ITransport` — outbound delivery. Try the endpoints in the peer's order,
+  stop at the first success, and throw only when none worked.
 
 #### Filtered listings
 
@@ -925,8 +1073,8 @@ filter faithfully is still your job.
 
 App-side responsibilities (mirrors the other SDKs):
 
-- Implement `IChannelStore`, `IShareStore`, `ISecretStore`, `ITransport`
-  with persistent backends. The library ships none: the in-memory stores
+- Implement the five stores and `ITransport` (see
+  [Store interfaces](#store-interfaces)) with persistent backends. The library ships none: the in-memory stores
   in `smoke-tests/dotnet/InMemoryStores.cs` are a starting point to copy.
 - Run a reachable endpoint. Delivery is push-only: a reply produced by
   `ProcessAsync` goes out through `ITransport`, addressed to the peer, and
@@ -1003,7 +1151,9 @@ The record reads and writes the canonical JSON shared by every SDK
   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
   "auto_accept": { "pairing": true, "store_share": true },
   "auto_respond_on_failure": false,
-  "key_rotation": false,
+  "key_rotation": "off",
+  "sharing_after_pairing": true,
+  "discovery_after_pairing": false,
   "auto_reply_to": false,
   "unpair_ack": "required",
   "unsafe_connection": false,
@@ -1105,11 +1255,15 @@ A peer that answers with an `ErrorResponseMessage` (for example
 `ErrorResponseReceivedEvent` with `Status` and `Memo`; it is never answered.
 
 An inbound `PairRequest` refused under a protocol rule (a parameter range that
-does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, or a replica id
-already in the group, `REPLICA_ID_CONFLICT`) is answered with that status in
-every mode and reported as a `PairingRefusedEvent` with `Status` and `Memo`,
-the reason sent to the requester and written from its side. `ErrorCode`
-(`incompatible_parameter_range` or `replica_id_conflict`) and `Message` carry
+does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, a replica id
+already in the group, `REPLICA_ID_CONFLICT`, or a protocol major version this
+device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`, or a key-rotation stance that
+refuses this device's, `INCOMPATIBLE_KEY_ROTATION`) is answered with that
+status in every mode and reported as a `PairingRefusedEvent` with `Status` and
+`Memo`, the reason sent to the requester and written from its side; a
+`PrePairRequest` from such a peer is refused the same way. `ErrorCode`
+(`incompatible_parameter_range`, `replica_id_conflict`,
+`incompatible_protocol_version` or `incompatible_key_rotation`) and `Message` carry
 the local reason for logging or display, as on `RequestFailedEvent`; they are
 never sent. `ProcessAsync` does not throw for it, and no channel is created.
 The requester's `ProcessAsync` throws a `DeRecException` with code

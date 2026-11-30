@@ -66,7 +66,13 @@ public sealed record DeRecProtocolConfig
     public bool? AutoRespondOnFailure { get; init; }
 
     /// <summary>See <see cref="DeRecProtocolBuilder.WithKeyRotation"/>.</summary>
-    public bool? KeyRotation { get; init; }
+    public KeyRotation? KeyRotation { get; init; }
+
+    /// <summary>See <see cref="DeRecProtocolBuilder.WithSharingAfterPairing"/>.</summary>
+    public bool? SharingAfterPairing { get; init; }
+
+    /// <summary>See <see cref="DeRecProtocolBuilder.WithDiscoveryAfterPairing"/>.</summary>
+    public bool? DiscoveryAfterPairing { get; init; }
 
     /// <summary>See <see cref="DeRecProtocolBuilder.WithAutoReplyTo"/>.</summary>
     public bool? AutoReplyTo { get; init; }
@@ -148,6 +154,8 @@ internal sealed class DeRecProtocolConfigJsonConverter : JsonConverter<DeRecProt
                 },
             AutoRespondOnFailure = w.AutoRespondOnFailure,
             KeyRotation = w.KeyRotation,
+            SharingAfterPairing = w.SharingAfterPairing,
+            DiscoveryAfterPairing = w.DiscoveryAfterPairing,
             AutoReplyTo = w.AutoReplyTo,
             UnpairAck = w.UnpairAck,
             UnsafeConnection = w.UnsafeConnection,
@@ -213,6 +221,8 @@ internal sealed class DeRecProtocolConfigJsonConverter : JsonConverter<DeRecProt
                 },
             AutoRespondOnFailure = value.AutoRespondOnFailure,
             KeyRotation = value.KeyRotation,
+            SharingAfterPairing = value.SharingAfterPairing,
+            DiscoveryAfterPairing = value.DiscoveryAfterPairing,
             AutoReplyTo = value.AutoReplyTo,
             UnpairAck = value.UnpairAck,
             UnsafeConnection = value.UnsafeConnection,
@@ -294,6 +304,38 @@ internal sealed class DeRecProtocolConfigJsonConverter : JsonConverter<DeRecProt
         }
     }
 
+    // `key_rotation` is written as its name, or as its number when it has none,
+    // for the library to refuse. It is read from exactly the names the library
+    // takes, "off", "preferred" and "required", or from a number.
+    private sealed class KeyRotationConverter : JsonConverter<KeyRotation?>
+    {
+        public override KeyRotation? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType switch
+            {
+                JsonTokenType.Number when reader.TryGetInt32(out int code) => (KeyRotation)code,
+                JsonTokenType.String => reader.GetString() switch
+                {
+                    "off" => KeyRotation.Off,
+                    "preferred" => KeyRotation.Preferred,
+                    "required" => KeyRotation.Required,
+                    var name => throw new JsonException($"invalid key_rotation: \"{name}\""),
+                },
+                _ => throw new JsonException("key_rotation must be \"off\", \"preferred\", \"required\" or a number"),
+            };
+
+        public override void Write(Utf8JsonWriter writer, KeyRotation? value, JsonSerializerOptions options)
+        {
+            switch (value)
+            {
+                case KeyRotation.Off: writer.WriteStringValue("off"); break;
+                case KeyRotation.Preferred: writer.WriteStringValue("preferred"); break;
+                case KeyRotation.Required: writer.WriteStringValue("required"); break;
+                case { } other: writer.WriteNumberValue((int)other); break;
+                default: writer.WriteNullValue(); break;
+            }
+        }
+    }
+
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed class ConfigWire
     {
@@ -316,7 +358,14 @@ internal sealed class DeRecProtocolConfigJsonConverter : JsonConverter<DeRecProt
         public bool? AutoRespondOnFailure { get; init; }
 
         [JsonPropertyName("key_rotation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public bool? KeyRotation { get; init; }
+        [JsonConverter(typeof(KeyRotationConverter))]
+        public KeyRotation? KeyRotation { get; init; }
+
+        [JsonPropertyName("sharing_after_pairing"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? SharingAfterPairing { get; init; }
+
+        [JsonPropertyName("discovery_after_pairing"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? DiscoveryAfterPairing { get; init; }
 
         [JsonPropertyName("auto_reply_to"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public bool? AutoReplyTo { get; init; }

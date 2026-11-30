@@ -214,13 +214,15 @@ impl<
 
         let settled = self.update_sharing_round(&mut events).await;
 
-        let published = match self.maybe_auto_publish(&events, &share_holders).await {
-            Ok(auto_publish_events) => {
-                events.extend(auto_publish_events);
-                Ok(())
+        let discovered = self.maybe_discover_after_pairing(&events).await;
+        let auto_published = self.maybe_auto_publish(&events, &share_holders).await;
+        let mut published = Ok(());
+        for outcome in [discovered, auto_published] {
+            match outcome {
+                Ok(started) => events.extend(started),
+                Err(source) => published = published.and(Err(source)),
             }
-            Err(source) => Err(source),
-        };
+        }
 
         let failure = match (settled, published) {
             (Ok(()), Ok(())) => return Ok(events),
@@ -451,6 +453,12 @@ impl<
                         .await;
                 }
                 MessageBody::PrePairResponse(response) => {
+                    if !ProtocolVersion::accepts(message.protocol_version_major) {
+                        return Err(Error::IncompatibleProtocolVersion {
+                            peer_major: message.protocol_version_major,
+                            peer_minor: message.protocol_version_minor,
+                        });
+                    }
                     return self
                         .process_pre_pair_response(channel_id, &response, version_mismatch)
                         .await;
@@ -519,6 +527,22 @@ impl<
         )
         .await?
         {
+            return Ok(Some(events));
+        }
+        if !ProtocolVersion::accepts(message.protocol_version_major) {
+            let error = Error::IncompatibleProtocolVersion {
+                peer_major: message.protocol_version_major,
+                peer_minor: message.protocol_version_minor,
+            };
+            let events = handlers::pairing::refuse_pre_pair(
+                &mut borrow_stores!(self),
+                &local!(self),
+                channel_id,
+                request,
+                &error,
+                message.trace_id,
+            )
+            .await?;
             return Ok(Some(events));
         }
         let events =
@@ -1151,6 +1175,7 @@ mod tests {
         use super::*;
         use crate::derec_message::apply_trace_id;
         use crate::primitives::pairing::request::{create_contact, produce_pre_pair_request};
+        use crate::protocol_version::CURRENT;
         use derec_proto::ContactMode;
 
         fn with_floor(
@@ -1181,12 +1206,13 @@ mod tests {
         }
 
         const OLDEST: ProtocolVersion = ProtocolVersion { major: 0, minor: 0 };
-        const CUTOFF: ProtocolVersion = ProtocolVersion { major: 0, minor: 1 };
+        const CUTOFF: ProtocolVersion = CURRENT;
 
         /// `bytes` relabelled as version 0.0, the version an earlier release
         /// writes.
         fn as_version_0_0(bytes: &[u8]) -> Vec<u8> {
             let mut envelope = DeRecMessage::decode(bytes).expect("envelope");
+            envelope.protocol_version_major = 0;
             envelope.protocol_version_minor = 0;
             envelope.encode_to_vec()
         }
@@ -1210,6 +1236,35 @@ mod tests {
                 timestamp: Some(timestamp),
                 message: derec_cryptography::channel::encrypt_message(
                     &body.encode_to_vec(),
+                    SHARED_KEY.as_bytes(),
+                    &[1u8; 32],
+                )
+                .expect("encrypt"),
+                trace_id: 0,
+            }
+            .encode_to_vec()
+        }
+
+        /// The request [`failing_request`] builds, as a release on a newer
+        /// major writes it.
+        fn from_a_newer_release() -> Vec<u8> {
+            let major = CURRENT.major + 1;
+            let timestamp = derec_message::current_timestamp();
+            let body = MessageBody::VerifyShareRequest(derec_proto::VerifyShareRequestMessage {
+                secret_id: SECRET_ID,
+                version: 1,
+                nonce: 7,
+                timestamp: Some(timestamp),
+                reply_to_transports: Vec::new(),
+            });
+            DeRecMessage {
+                protocol_version_major: major,
+                protocol_version_minor: 0,
+                sequence: 0,
+                channel_id: CHANNEL.0,
+                timestamp: Some(timestamp),
+                message: derec_cryptography::channel::encrypt_message(
+                    &body.encode_versioned(major, 0),
                     SHARED_KEY.as_bytes(),
                     &[1u8; 32],
                 )
@@ -1266,13 +1321,39 @@ mod tests {
             });
         }
 
+        /// An earlier release is inside the supported range by default: its
+        /// request is processed, here as far as the role gate.
         #[test]
-        fn a_message_from_an_earlier_version_is_accepted_by_default() {
+        fn a_message_from_an_earlier_major_is_processed_by_default() {
             run_async(async {
                 let events = run(OLDEST, &from_an_earlier_release())
                     .await
                     .expect("processed");
-                assert!(processed(&events), "{events:?}");
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [DeRecEvent::RequestFailed { status, .. }]
+                            if *status != StatusEnum::IncompatibleProtocolVersion as i32
+                    ),
+                    "{events:?}"
+                );
+            });
+        }
+
+        /// A release on a newer major is outside the supported range: it is
+        /// refused, not ignored.
+        #[test]
+        fn a_message_from_a_newer_major_is_refused() {
+            run_async(async {
+                let events = run(OLDEST, &from_a_newer_release()).await.expect("refused");
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [DeRecEvent::RequestFailed { status, .. }]
+                            if *status == StatusEnum::IncompatibleProtocolVersion as i32
+                    ),
+                    "{events:?}"
+                );
             });
         }
 
@@ -1293,9 +1374,9 @@ mod tests {
             });
         }
 
-        /// A current message relabelled 0.0 carries 0.1 in its encrypted
-        /// payload: it is ignored as a mismatch, or as too old once the floor
-        /// is raised, which is checked first.
+        /// A current message relabelled 0.0 carries the current version in its
+        /// encrypted payload: it is ignored as a mismatch, or as too old once
+        /// the floor is raised, which is checked first.
         #[test]
         fn a_message_relabelled_to_an_earlier_version_is_ignored() {
             run_async(async {
@@ -1307,14 +1388,16 @@ mod tests {
             });
         }
 
-        /// A message from an earlier release relabelled 0.1 to pass the floor
-        /// carries no version in its payload, which reads as 0.0.
+        /// A message from an earlier release relabelled to the current version
+        /// to pass the floor carries no version in its payload, which reads as
+        /// 0.0.
         #[test]
         fn an_earlier_message_relabelled_to_the_current_version_is_ignored() {
             run_async(async {
                 let mut envelope =
                     DeRecMessage::decode(from_an_earlier_release().as_slice()).expect("envelope");
-                envelope.protocol_version_minor = 1;
+                envelope.protocol_version_major = CURRENT.major;
+                envelope.protocol_version_minor = CURRENT.minor;
                 let events = run(CUTOFF, &envelope.encode_to_vec())
                     .await
                     .expect("ignored");

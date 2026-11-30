@@ -82,10 +82,23 @@ check_ffi_header_is_current() {
   generated="$(mktemp)"
 
   log "Generating cbindgen output to a scratch path to check for header drift"
-  cbindgen --config "$LIBRARY_DIR/cbindgen.toml" \
-           --crate derec-library \
-           --output "$generated" \
-           "$LIBRARY_DIR"
+  # cbindgen warns once for every item behind a `cfg` it has no `[defines]`
+  # entry for, and once for every private const it skips. Both are expected:
+  # without an entry the item is emitted unguarded, which is what the header
+  # wants, and a private const is not part of the C ABI. Only those two lines
+  # are dropped; any other output, and a failure, still surface.
+  local cbindgen_log
+  cbindgen_log="$(mktemp)"
+  if ! cbindgen --config "$LIBRARY_DIR/cbindgen.toml" \
+                --crate derec-library \
+                --output "$generated" \
+                "$LIBRARY_DIR" 2>"$cbindgen_log"; then
+    cat "$cbindgen_log" >&2
+    rm -f "$cbindgen_log" "$generated"
+    exit 1
+  fi
+  grep -v -e 'Missing `\[defines\]` entry' -e '(not `pub`)' "$cbindgen_log" >&2 || true
+  rm -f "$cbindgen_log"
 
   local header_diff
   if ! header_diff="$(diff -u "$checked_in" "$generated")"; then

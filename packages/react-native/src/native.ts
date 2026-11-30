@@ -7,6 +7,22 @@
  */
 export interface DeRecNative {
   version(): { major: number; minor: number };
+  min_supported_protocol_version(): { major: number; minor: number };
+  deprecated_below_protocol_version(): { major: number; minor: number };
+  parse_protocol_version(text: string): { major: number; minor: number };
+  compare_protocol_versions(
+    aMajor: number,
+    aMinor: number,
+    bMajor: number,
+    bMinor: number,
+  ): -1 | 0 | 1;
+  reserved_keys(): {
+    min_protocol_version: string;
+    protocol_version: string;
+    deprecated_below: string;
+    key_rotation: string;
+    replica_id: string;
+  };
   generate_replica_id(): bigint;
 }
 

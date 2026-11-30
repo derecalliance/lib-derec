@@ -47,6 +47,7 @@ use super::protocol::stores::{
     TransportCallbacks, UserSecretStoreCallbacks,
 };
 use super::protocol_version::DeRecProtocolVersion;
+use super::protocol_version::DeRecProtocolVersionResult;
 use super::recovery::{
     ExtractGetShareRequestResult, ExtractGetShareResponseResult,
     ProduceGetShareRequestMessageResult, ProduceGetShareResponseMessageResult,
@@ -232,6 +233,7 @@ fn generated() -> serde_json::Value {
             user_data,
             load,
             save,
+            save_many,
             remove,
             remove_many,
             list_helpers,
@@ -245,6 +247,7 @@ fn generated() -> serde_json::Value {
             load,
             load_many,
             save,
+            save_many,
             remove,
             remove_many,
             free_buffer
@@ -256,6 +259,7 @@ fn generated() -> serde_json::Value {
             load_all,
             latest_version,
             save,
+            save_many,
             remove_channel,
             remove_versions,
             remove_versions_many,
@@ -273,6 +277,7 @@ fn generated() -> serde_json::Value {
         StateStoreCallbacks {
             user_data,
             save,
+            save_many,
             load,
             remove,
             remove_many,
@@ -281,6 +286,7 @@ fn generated() -> serde_json::Value {
         },
         TransportCallbacks { user_data, send },
         DeRecProtocolVersion { major, minor },
+        DeRecProtocolVersionResult { error, version },
         ProduceGetShareRequestMessageResult {
             error,
             request_wire_bytes

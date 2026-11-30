@@ -25,11 +25,13 @@ use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaInfo, ReplicaMember,
     ReplicaRole, ReplicaSecretPayload, Replicas, Secret, SecretValue, Share,
 };
+use derec_library::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
 use derec_library::protocol::{
     AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecFlow, DeRecProtocol,
     DeRecProtocolBuilder, DeRecSecretStore as _, DeRecShareStore as _, IgnoreReason, PendingAction,
     PendingActionKind, SecretKind,
 };
+use derec_library::protocol_version::{CURRENT, ProtocolVersion};
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{
     ContactMode, DeRecMessage, DeRecResult, ErrorResponseMessage,
@@ -118,7 +120,10 @@ impl Rig {
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
                     transports: vec![endpoint(OWNER_URI)],
-                    communication_info: HashMap::new(),
+                    communication_info: HashMap::from([(
+                        DEREC_PROTOCOL_VERSION_KEY.to_owned(),
+                        CURRENT.to_string(),
+                    )]),
                     peer_role,
                     status: ChannelStatus::Paired,
                     created_at: now_secs(),
@@ -422,6 +427,7 @@ impl Req {
             Req::Unpair => MessageBody::UnpairRequest(UnpairRequestMessage {
                 memo: "leaving".to_owned(),
                 reply_to_transports: vec![endpoint(OWNER_URI)],
+                channel_id: CHANNEL.0,
                 ..Default::default()
             }),
             Req::UpdateChannelInfo => {
@@ -678,7 +684,10 @@ fn an_unresolvable_target_yields_a_token_even_when_on() {
         let rig = Rig::default();
         rig.seed_helper_channel(SenderKind::Owner).await;
         let mut protocol = rig.build(true, AutoAcceptPolicy::default(), false);
-        let body = MessageBody::UnpairRequest(UnpairRequestMessage::default());
+        let body = MessageBody::UnpairRequest(UnpairRequestMessage {
+            channel_id: CHANNEL.0,
+            ..Default::default()
+        });
         let raised = protocol
             .process(&wire(CHANNEL, &KEY, body))
             .await
@@ -733,7 +742,7 @@ fn an_unpair_drop_failure_after_the_ack_is_reported_not_reanswered() {
             let unpaired = events
                 .iter()
                 .position(
-                    |e| matches!(e, DeRecEvent::Unpaired { channel_id } if *channel_id == CHANNEL),
+                    |e| matches!(e, DeRecEvent::Unpaired { channel_id, acknowledged: true } if *channel_id == CHANNEL),
                 )
                 .expect("Unpaired is reported");
             let failed = events
@@ -1193,6 +1202,7 @@ fn exempt_messages_are_never_answered() {
             let mut protocol = rig.build(respond, policy, true);
             let body = MessageBody::UnpairRequest(UnpairRequestMessage {
                 replica_id: Some(0xBAD),
+                channel_id: GROUP.0,
                 ..Default::default()
             });
             let _ = protocol.process(&wire(GROUP, &GROUP_KEY, body)).await;
@@ -1206,6 +1216,8 @@ fn exempt_messages_are_never_answered() {
                 .await
                 .expect("contact");
             let pre_pair = DeRecMessage {
+                protocol_version_major: ProtocolVersion::current().major,
+                protocol_version_minor: ProtocolVersion::current().minor,
                 channel_id: contact.channel_id,
                 timestamp: Some(current_timestamp()),
                 message: MessageBody::PrePairRequest(PrePairRequestMessage {
@@ -1824,6 +1836,202 @@ async fn refused_pairing(
         .await
         .expect("a pairing refusal is reported, not an error");
     (events, responder.sends(), ChannelId(9393))
+}
+
+/// A pair request relabelled to another protocol version still carries the
+/// sender's version in its encrypted payload: it is ignored as a mismatch,
+/// unanswered, before any version is judged.
+#[test]
+fn a_pair_request_relabelled_to_an_older_major_is_ignored() {
+    run_async(async {
+        let responder = Rig::default();
+        let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+        let joiner = Rig::default();
+        let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+        let contact = responder_protocol
+            .create_contact(Some(ChannelId(9494)), ContactMode::InlineKeys, None)
+            .await
+            .expect("contact");
+        joiner_protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("pairing starts");
+        let mut request = DeRecMessage::decode(joiner.sends().pop().expect("request").as_slice())
+            .expect("decode");
+        request.protocol_version_major = 0;
+
+        let events = responder_protocol
+            .process(&request.encode_to_vec())
+            .await
+            .expect("an ignored message is an outcome");
+
+        assert!(ignored_as_mismatch(&events), "got {events:?}");
+        assert!(responder.sends().is_empty(), "nothing is answered");
+    });
+}
+
+fn ignored_as_mismatch(events: &[DeRecEvent]) -> bool {
+    matches!(
+        events,
+        [DeRecEvent::MessageIgnored {
+            reason: IgnoreReason::ProtocolVersionMismatch,
+            ..
+        }]
+    )
+}
+
+/// `bytes` re-stamped as a peer on protocol `major` would send it: the
+/// envelope relabelled, and the payload's version copy too when the payload
+/// is plaintext. An encrypted payload keeps the sender's copy.
+fn from_major(bytes: &[u8], major: u32) -> Vec<u8> {
+    let mut message = DeRecMessage::decode(bytes).expect("decode");
+    message.protocol_version_major = major;
+    message.protocol_version_minor = 0;
+    if let Ok((body, _)) = MessageBody::decode_versioned(&message.message) {
+        message.message = body.encode_versioned(major, 0);
+    }
+    message.encode_to_vec()
+}
+
+fn from_major_zero(bytes: &[u8]) -> Vec<u8> {
+    from_major(bytes, 0)
+}
+
+/// A pre-pair request from a peer on a newer major is answered with a
+/// `PrePairResponse` carrying `INCOMPATIBLE_PROTOCOL_VERSION` and reported as
+/// `PairingRefused`; nothing reaches the application to decide.
+#[test]
+fn a_pre_pair_request_from_a_newer_major_is_refused() {
+    run_async(async {
+        let responder = Rig::default();
+        let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+        let joiner = Rig::default();
+        let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+        let contact = responder_protocol
+            .create_contact(Some(ChannelId(9595)), ContactMode::HashedKeys, None)
+            .await
+            .expect("contact");
+        joiner_protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("pairing starts");
+        let request = joiner.sends().pop().expect("the pre-pair request");
+
+        let events = responder_protocol
+            .process(&from_major(&request, ProtocolVersion::current().major + 1))
+            .await
+            .expect("a pairing refusal is reported, not an error");
+
+        assert!(
+            matches!(
+                events.as_slice(),
+                [DeRecEvent::PairingRefused { status, .. }]
+                    if *status == StatusEnum::IncompatibleProtocolVersion as i32
+            ),
+            "got {events:?}"
+        );
+        assert_eq!(responder.sends().len(), 1, "the refusal is sent");
+    });
+}
+
+/// The events a responder reports for the pre-pair request of a joiner, after
+/// `restamp` has relabelled it.
+async fn pre_pair_events(channel: u64, restamp: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<DeRecEvent> {
+    let responder = Rig::default();
+    let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+    let joiner = Rig::default();
+    let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+    let contact = responder_protocol
+        .create_contact(Some(ChannelId(channel)), ContactMode::HashedKeys, None)
+        .await
+        .expect("contact");
+    joiner_protocol
+        .start(DeRecFlow::Pairing {
+            kind: SenderKind::Helper,
+            contact,
+            peer_communication_info: HashMap::new(),
+        })
+        .await
+        .expect("pairing starts");
+    let request = joiner.sends().pop().expect("the pre-pair request");
+
+    let events = responder_protocol
+        .process(&restamp(&request))
+        .await
+        .expect("processed");
+    assert_eq!(responder.sends().len(), 1, "the pre-pair response is sent");
+    events
+}
+
+/// A pre-pair request from a peer on major 0 is processed exactly as a
+/// current-version one is: the same events, none of them a refusal.
+#[test]
+fn a_pre_pair_request_from_a_0x_peer_is_processed_like_a_current_one() {
+    run_async(async {
+        let current = pre_pair_events(9597, |bytes| bytes.to_vec()).await;
+        let from_0x = pre_pair_events(9597, from_major_zero).await;
+
+        assert!(!current.is_empty(), "got {current:?}");
+        assert!(
+            !from_0x
+                .iter()
+                .any(|e| matches!(e, DeRecEvent::PairingRefused { .. })),
+            "got {from_0x:?}"
+        );
+        assert_eq!(format!("{from_0x:?}"), format!("{current:?}"));
+    });
+}
+
+/// A pair response relabelled to an older major still carries the sender's
+/// version in its encrypted payload: it is ignored as a mismatch, and the
+/// pairing does not complete.
+#[test]
+fn a_pair_response_relabelled_to_an_older_major_is_ignored() {
+    run_async(async {
+        let responder = Rig::default();
+        let mut responder_protocol = responder.build(true, AutoAcceptPolicy::all(), false);
+        let joiner = Rig::default();
+        let mut joiner_protocol = joiner.build(true, AutoAcceptPolicy::all(), false);
+
+        let contact = responder_protocol
+            .create_contact(Some(ChannelId(9696)), ContactMode::InlineKeys, None)
+            .await
+            .expect("contact");
+        joiner_protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("pairing starts");
+        let request = joiner.sends().pop().expect("the pair request");
+        responder_protocol
+            .process(&request)
+            .await
+            .expect("the responder pairs");
+        let response = responder.sends().pop().expect("the pair response");
+        let sent_before = joiner.sends().len();
+
+        let events = joiner_protocol
+            .process(&from_major_zero(&response))
+            .await
+            .expect("an ignored message is an outcome");
+
+        assert!(ignored_as_mismatch(&events), "got {events:?}");
+        assert_eq!(joiner.sends().len(), sent_before, "nothing is answered");
+    });
 }
 
 /// A pair request whose parameter range does not overlap this device's is

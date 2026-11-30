@@ -230,12 +230,33 @@ public sealed record RecoverSecretParams
 }
 
 /// <summary>Params for <see cref="FlowKind.Unpair"/>.</summary>
+/// <remarks>
+/// With <see cref="LinkedChannelId"/> set, the request still travels on
+/// <see cref="ChannelId"/> but asks the helper to unpair that older channel
+/// instead, keeping <see cref="ChannelId"/>. This is how a restored owner that
+/// kept its recovery channel retires the channel it used before: the helper
+/// accepts only when the older channel is linked to <see cref="ChannelId"/>
+/// and a share is already stored on <see cref="ChannelId"/>, so publish on the
+/// kept channel first. Every event of the flow —
+/// <see cref="UnpairStartedEvent"/>, <see cref="UnpairedEvent"/>,
+/// <see cref="UnpairRejectedEvent"/> — names the older channel, and
+/// <see cref="ChannelId"/> is never set to <c>Unpairing</c>.
+/// </remarks>
 public sealed record UnpairParams
 {
+    /// <summary>The channel the request travels on.</summary>
     [JsonPropertyName("channel_id"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)] public required ulong ChannelId { get; init; }
     [JsonPropertyName("memo")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Memo { get; init; }
+    /// <summary>
+    /// The older channel to unpair instead of <see cref="ChannelId"/>, or
+    /// <c>null</c> to unpair <see cref="ChannelId"/> itself. Naming
+    /// <see cref="ChannelId"/> here is <see cref="DeRecCode.InvalidInput"/>.
+    /// </summary>
+    [JsonPropertyName("linked_channel_id"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? LinkedChannelId { get; init; }
 }
 
 /// <summary>Params for <see cref="FlowKind.UpdateChannelInfo"/>.</summary>
@@ -525,20 +546,32 @@ public sealed record ShareConfirmedEvent : DeRecEvent
 }
 
 /// <summary>
-/// A helper rejected or failed to store our share. <see cref="Status"/> and
-/// <see cref="Memo"/> come from the helper's response, except for a helper
-/// that did not answer within <c>Timeouts.SharingRound</c>:
-/// <c>TickAsync</c> then reports it with status <c>Fail</c> and memo
-/// <c>"timeout"</c>. The memo of a helper's own answer is free text and can
-/// read the same.
+/// A helper rejected or failed to store our share. <see cref="Reason"/> is a
+/// <see cref="ShareRejectReason"/> constant: <see cref="ShareRejectReason.Refused"/>
+/// when the helper answered with a non-<c>Ok</c> status, in which case
+/// <see cref="Status"/> and <see cref="Memo"/> are its answer, or
+/// <see cref="ShareRejectReason.TimedOut"/> when it did not answer within
+/// <c>Timeouts.SharingRound</c>, in which case <c>TickAsync</c> reports it
+/// and <see cref="Status"/> and <see cref="Memo"/> carry no answer from it.
 /// </summary>
 public sealed record ShareRejectedEvent : DeRecEvent
 {
     public override string EventType => "ShareRejected";
     public required ulong ChannelId { get; init; }
     public required uint Version { get; init; }
+    public required string Reason { get; init; }
     public required Org.Derecalliance.Derec.Protobuf.StatusEnum Status { get; init; }
     public required string Memo { get; init; }
+}
+
+/// <summary>
+/// The label vocabulary for <see cref="ShareRejectedEvent.Reason"/>.
+/// Matches the Rust <c>ShareRejectReason</c> discriminants one-for-one.
+/// </summary>
+public static class ShareRejectReason
+{
+    public const string Refused = "Refused";
+    public const string TimedOut = "TimedOut";
 }
 
 /// <summary>
@@ -627,7 +660,12 @@ public sealed record ShareVerifyRejectedEvent : DeRecEvent
     public required string Memo { get; init; }
 }
 
-public sealed record DiscoveredSecretVersion(uint Version, string Description);
+/// <summary>
+/// One version a helper reported. <c>ChannelId</c> is the channel its share
+/// is stored on: after recovery, the roster channel a recovery channel
+/// replaces (see <see cref="KeepRecoveryChannel"/>).
+/// </summary>
+public sealed record DiscoveredSecretVersion(uint Version, string Description, ulong ChannelId);
 
 public sealed record DiscoveredSecret(ulong SecretId, IReadOnlyList<DiscoveredSecretVersion> Versions);
 
@@ -823,10 +861,21 @@ public sealed record RecoveryIncompleteEvent : DeRecEvent
     public required uint SharesReceived { get; init; }
 }
 
+/// <summary>
+/// The local channel state for <see cref="ChannelId"/> was dropped by an
+/// unpair flow. Reported on both sides of the flow.
+/// </summary>
 public sealed record UnpairedEvent : DeRecEvent
 {
     public override string EventType => "Unpaired";
     public required ulong ChannelId { get; init; }
+
+    /// <summary>Whether both sides agreed to the unpair: the peer answered
+    /// <c>Ok</c> on the initiator, or this device answered <c>Ok</c> on the
+    /// responder. <c>false</c> when no acknowledgement was asked for, when it
+    /// timed out, or when the peer refused the teardown of a recovery channel
+    /// by <c>RestoreAsync</c>.</summary>
+    public required bool Acknowledged { get; init; }
 }
 
 public sealed record UnpairRejectedEvent : DeRecEvent
@@ -862,11 +911,14 @@ public sealed record ErrorResponseReceivedEvent : DeRecEvent
 
 /// <summary>
 /// This device refused an inbound <c>PairRequest</c> under a protocol rule
-/// (<c>INCOMPATIBLE_PARAMETER_RANGE</c> or <c>REPLICA_ID_CONFLICT</c>), whatever
-/// the <see cref="AutoAcceptPolicy"/> or the <c>auto_respond_on_failure</c>
+/// (<c>INCOMPATIBLE_PARAMETER_RANGE</c>, <c>REPLICA_ID_CONFLICT</c> or
+/// <c>INCOMPATIBLE_PROTOCOL_VERSION</c>), whatever the
+/// <see cref="AutoAcceptPolicy"/> or the <c>auto_respond_on_failure</c>
 /// setting, and sent the requester a <c>PairResponse</c> carrying
-/// <see cref="Status"/> and <see cref="Memo"/>. No channel was created. It is
-/// returned by <c>ProcessAsync</c>, not thrown.
+/// <see cref="Status"/> and <see cref="Memo"/>. No channel was created. A
+/// <c>PrePairRequest</c> from a peer whose protocol major version this device
+/// does not accept is refused the same way, with a <c>PrePairResponse</c>. It
+/// is returned by <c>ProcessAsync</c>, not thrown.
 /// <see cref="Memo"/> is what the requester reads, written from its side; the
 /// local reason is carried by <see cref="ErrorCode"/> and <see cref="Message"/>,
 /// in the same shape as <see cref="RequestFailedEvent"/>.
@@ -881,7 +933,8 @@ public sealed record PairingRefusedEvent : DeRecEvent
     public required string Memo { get; init; }
     /// <summary>The refusal's stable code name, as
     /// <see cref="DeRecException.CodeName"/> reports it:
-    /// <c>incompatible_parameter_range</c> or <c>replica_id_conflict</c>.</summary>
+    /// <c>incompatible_parameter_range</c>, <c>replica_id_conflict</c> or
+    /// <c>incompatible_protocol_version</c>.</summary>
     public required string ErrorCode { get; init; }
     /// <summary>Local description of the refusal. Never sent to the peer.</summary>
     public required string Message { get; init; }
@@ -928,9 +981,10 @@ public sealed record Secret(
     /// <summary>
     /// The replica group: every member (including the writer), the one
     /// channel they share, and the 32-byte group key. <c>null</c> when this
-    /// <c>secret_id</c> has no replica setup. Required by
-    /// <see cref="DeRecProtocol.RestoreAsync"/> to rebuild replica state
-    /// without re-pairing.
+    /// <c>secret_id</c> has no replica setup.
+    /// <see cref="DeRecProtocol.RestoreAsync"/> never carries the group
+    /// forward: it reports each member as a <see cref="PeerNotRestoredEvent"/>
+    /// with <see cref="NotRestoredReason.ReplicaGroupDropped"/>.
     /// </summary>
     [JsonPropertyName("replicas")]
     public Replicas? Replicas { get; init; }
@@ -952,6 +1006,27 @@ public sealed record Replicas(
     [property: JsonPropertyName("members")] IReadOnlyList<ReplicaInfo> Members,
     [property: JsonPropertyName("shared_key")] byte[] SharedKey,
     [property: JsonPropertyName("key_epoch"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] uint KeyEpoch = 0);
+
+/// <summary>
+/// A helper reached on two channels after recovery, both holding its share:
+/// the old one named in the recovered roster, whose key every lost device
+/// still holds, and the recovery channel it paired on, whose key only this
+/// device holds. Naming the pair in <see cref="DeRecProtocol.RestoreAsync"/>
+/// keeps the recovery channel for that helper instead of writing the old one
+/// back. The old channel is then retired with a linked unpair
+/// (<see cref="UnpairParams.LinkedChannelId"/>) once a round is stored on the
+/// kept one.
+/// </summary>
+/// <remarks>
+/// Discovery tells the application which old channel each recovery channel
+/// replaces: every version a helper reports names the channel its share is
+/// stored on (<see cref="DiscoveredSecretVersion.ChannelId"/>).
+/// </remarks>
+/// <param name="RosterChannelId">The helper's channel in the recovered roster.</param>
+/// <param name="RecoveryChannelId">The recovery channel paired with the same helper, kept in its place.</param>
+public sealed record KeepRecoveryChannel(
+    [property: JsonPropertyName("roster_channel_id"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)] ulong RosterChannelId,
+    [property: JsonPropertyName("recovery_channel_id"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)] ulong RecoveryChannelId);
 
 public sealed record ChannelShare(
     [property: JsonPropertyName("channel_id"), JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString)] ulong ChannelId,
@@ -1157,9 +1232,11 @@ public sealed record ReplicaSyncRejectedEvent : DeRecEvent
 /// A secret sync could not be delivered to a member, or the member did not
 /// acknowledge it within <c>Timeouts.SharingRound</c> — distinct from
 /// <see cref="ReplicaSyncRejectedEvent"/>, which is the member answering "no".
-/// <see cref="Reason"/> is <c>"timeout"</c> when the member did not
-/// acknowledge in time (reported by <c>TickAsync</c>); otherwise it is the
-/// transport or encoding failure, rendered for display.
+/// <see cref="Reason"/> is a <see cref="ReplicaSyncFailureReason"/> constant:
+/// <see cref="ReplicaSyncFailureReason.TimedOut"/> when the member did not
+/// acknowledge in time (reported by <c>TickAsync</c>), or
+/// <see cref="ReplicaSyncFailureReason.DispatchFailed"/> when nothing could be
+/// sent to it. <see cref="Error"/> is the failure, rendered for display.
 /// </summary>
 public sealed record ReplicaSyncFailedEvent : DeRecEvent
 {
@@ -1167,6 +1244,17 @@ public sealed record ReplicaSyncFailedEvent : DeRecEvent
     public required ulong ReplicaId { get; init; }
     public required uint Version { get; init; }
     public required string Reason { get; init; }
+    public required string Error { get; init; }
+}
+
+/// <summary>
+/// The label vocabulary for <see cref="ReplicaSyncFailedEvent.Reason"/>.
+/// Matches the Rust <c>ReplicaSyncFailureReason</c> discriminants one-for-one.
+/// </summary>
+public static class ReplicaSyncFailureReason
+{
+    public const string DispatchFailed = "DispatchFailed";
+    public const string TimedOut = "TimedOut";
 }
 
 /// <summary>
@@ -1296,6 +1384,27 @@ public sealed record PeerNotRestoredEvent : DeRecEvent
 }
 
 /// <summary>
+/// The stored protocol version of a peer was raised: a message from it showed
+/// a newer version than the one on record. Versions are only ever raised.
+/// </summary>
+/// <remarks>
+/// For a helper, <see cref="ChannelId"/> is its channel and
+/// <see cref="ReplicaId"/> is null. For a replica group member,
+/// <see cref="ChannelId"/> is the group's channel and <see cref="ReplicaId"/>
+/// names the member.
+/// </remarks>
+public sealed record PeerVersionChangedEvent : DeRecEvent
+{
+    public override string EventType => "PeerVersionChanged";
+    public required ulong ChannelId { get; init; }
+    public ulong? ReplicaId { get; init; }
+    /// <summary>The version on record before, <c>"major.minor"</c>.</summary>
+    public required string From { get; init; }
+    /// <summary>The version on record now, <c>"major.minor"</c>.</summary>
+    public required string To { get; init; }
+}
+
+/// <summary>
 /// The label vocabulary for <see cref="PeerNotRestoredEvent.Reason"/>.
 /// Matches the Rust <c>NotRestoredReason</c> discriminants one-for-one.
 /// </summary>
@@ -1303,6 +1412,16 @@ public static class NotRestoredReason
 {
     /// <summary>The recovered roster names no endpoint for the peer.</summary>
     public const string NoTransports = "NoTransports";
+    /// <summary>
+    /// The entry is a member of the recovered replica group, and restore
+    /// never carries a group forward. Restoring means the owner lost its
+    /// devices; any it still has join this one again by pairing, and the
+    /// rest are cut off from the helpers when the old helper channels are
+    /// retired. The member's name and role are in the recovered
+    /// <see cref="Secret"/>'s replicas, from the communication info it
+    /// advertised when it paired.
+    /// </summary>
+    public const string ReplicaGroupDropped = "ReplicaGroupDropped";
 }
 
 /// <summary>
@@ -1418,15 +1537,30 @@ public sealed record RecoverSecretStartedEvent : DeRecEvent
 /// <summary>
 /// A recovery share request could not be dispatched to
 /// <see cref="ChannelId"/>, or the helper did not answer it within
-/// <see cref="Timeouts.GetShareResponse"/> (<see cref="Error"/> is
-/// <c>"timeout"</c>).
+/// <see cref="Timeouts.GetShareResponse"/>. <see cref="Reason"/> is a
+/// <see cref="RecoverFailureReason"/> constant:
+/// <see cref="RecoverFailureReason.TimedOut"/> for a helper that did not
+/// answer in time, reported by <c>TickAsync</c>; otherwise the request was
+/// never sent. <see cref="Error"/> is the failure, rendered for display.
 /// </summary>
 public sealed record RecoverSecretFailedEvent : DeRecEvent
 {
     public override string EventType => "RecoverSecretFailed";
     public required ulong ChannelId { get; init; }
     public required uint Version { get; init; }
+    public required string Reason { get; init; }
     public required string Error { get; init; }
+}
+
+/// <summary>
+/// The label vocabulary for <see cref="RecoverSecretFailedEvent.Reason"/>.
+/// Matches the Rust <c>RecoverFailureReason</c> discriminants one-for-one.
+/// </summary>
+public static class RecoverFailureReason
+{
+    public const string NoSharedKey = "NoSharedKey";
+    public const string DispatchFailed = "DispatchFailed";
+    public const string TimedOut = "TimedOut";
 }
 
 public sealed record UnpairFailedEvent : DeRecEvent
@@ -1594,6 +1728,7 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
             {
                 ChannelId = ReadId(root.GetProperty("channel_id")),
                 Version = root.GetProperty("version").GetUInt32(),
+                Reason = root.GetProperty("reason").GetString() ?? string.Empty,
                 Status = (Org.Derecalliance.Derec.Protobuf.StatusEnum)root.GetProperty("status").GetInt32(),
                 Memo = root.GetProperty("memo").GetString() ?? string.Empty,
             },
@@ -1678,6 +1813,7 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
             "Unpaired" => new UnpairedEvent
             {
                 ChannelId = ReadId(root.GetProperty("channel_id")),
+                Acknowledged = root.GetProperty("acknowledged").GetBoolean(),
             },
             "UnpairRejected" => new UnpairRejectedEvent
             {
@@ -1738,7 +1874,8 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
             {
                 ReplicaId = ReadId(root.GetProperty("replica_id")),
                 Version = root.GetProperty("version").GetUInt32(),
-                Reason = root.GetProperty("reason").GetString()!,
+                Reason = root.GetProperty("reason").GetString() ?? string.Empty,
+                Error = root.GetProperty("error").GetString() ?? string.Empty,
             },
             "ReplicaRemoved" => new ReplicaRemovedEvent
             {
@@ -1816,6 +1953,15 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
                     : null,
                 Reason = root.GetProperty("reason").GetString() ?? string.Empty,
             },
+            "PeerVersionChanged" => new PeerVersionChangedEvent
+            {
+                ChannelId = ReadId(root.GetProperty("channel_id")),
+                ReplicaId = root.TryGetProperty("replica_id", out var vrid)
+                    ? ReadId(vrid)
+                    : null,
+                From = root.GetProperty("from").GetString() ?? string.Empty,
+                To = root.GetProperty("to").GetString() ?? string.Empty,
+            },
             "PairingStarted" => new PairingStartedEvent
             {
                 ChannelId = ReadId(root.GetProperty("channel_id")),
@@ -1869,6 +2015,7 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
             {
                 ChannelId = ReadId(root.GetProperty("channel_id")),
                 Version = root.GetProperty("version").GetUInt32(),
+                Reason = root.GetProperty("reason").GetString() ?? string.Empty,
                 Error = root.GetProperty("error").GetString() ?? string.Empty,
             },
             "UnpairFailed" => new UnpairFailedEvent
@@ -1966,7 +2113,8 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
                     {
                         versions.Add(new DiscoveredSecretVersion(
                             v.GetProperty("version").GetUInt32(),
-                            v.GetProperty("description").GetString() ?? string.Empty));
+                            v.GetProperty("description").GetString() ?? string.Empty,
+                            ReadId(v.GetProperty("channel_id"))));
                     }
                 }
                 secrets.Add(new DiscoveredSecret(

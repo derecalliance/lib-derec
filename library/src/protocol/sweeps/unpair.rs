@@ -108,7 +108,10 @@ impl<
 
         expired
             .into_iter()
-            .map(|channel_id| DeRecEvent::Unpaired { channel_id })
+            .map(|channel_id| DeRecEvent::Unpaired {
+                channel_id,
+                acknowledged: false,
+            })
             .collect()
     }
 }

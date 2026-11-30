@@ -268,7 +268,8 @@
       "version": 9
     },
     {
-      "reason": "sync failed",
+      "error": "sync failed",
+      "reason": "TimedOut",
       "replica_id": "1024",
       "type": "ReplicaSyncFailed",
       "version": 10
@@ -321,6 +322,7 @@
     {
       "channel_id": "1033",
       "memo": "share rejected",
+      "reason": "Refused",
       "status": 6,
       "type": "ShareRejected",
       "version": 18
@@ -358,6 +360,7 @@
           "secret_id": "1038",
           "versions": [
             {
+              "channel_id": "1036",
               "description": "first",
               "version": 23
             }
@@ -710,6 +713,7 @@
       "version": 27
     },
     {
+      "acknowledged": true,
       "channel_id": "1043",
       "type": "Unpaired"
     },
@@ -813,6 +817,13 @@
       "type": "PeerNotRestored"
     },
     {
+      "channel_id": "1057",
+      "from": "0.1",
+      "replica_id": "1058",
+      "to": "1.0",
+      "type": "PeerVersionChanged"
+    },
+    {
       "channel_id": "1059",
       "kind": 1,
       "trace_id": "1060",
@@ -864,6 +875,7 @@
     {
       "channel_id": "1072",
       "error": "recover failed",
+      "reason": "DispatchFailed",
       "type": "RecoverSecretFailed",
       "version": 32
     },

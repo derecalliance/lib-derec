@@ -13,6 +13,7 @@ use crate::interop::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error,
     success,
 };
+use crate::interop::ffi::protocol_version::DeRecProtocolVersionResult;
 
 /// Replace this node's local `communication_info` map. Does not contact
 /// peers — follow up with `start(FlowKind::UpdateChannelInfo)` to
@@ -122,6 +123,30 @@ struct OwnTransportEntry {
         deserialize_with = "crate::interop::protocol_names::protocol_from_name_or_discriminant"
     )]
     protocol: i32,
+}
+
+/// The lowest protocol version this device advertises as its minimum. See
+/// [`crate::protocol::DeRecProtocol::effective_min_protocol_version`].
+///
+/// # Safety
+///
+/// `handle` must be a valid pointer returned by
+/// [`super::derec_protocol_new`]. Concurrent calls on the same handle
+/// from different threads are safe: the handle's internal mutex
+/// serializes them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn derec_protocol_effective_min_protocol_version(
+    handle: *mut DeRecProtocolHandle,
+) -> DeRecProtocolVersionResult {
+    if handle.is_null() {
+        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
+    }
+    let h = unsafe { &*handle };
+    let inner = h.lock_inner();
+    DeRecProtocolVersionResult {
+        error: success(),
+        version: inner.effective_min_protocol_version().into(),
+    }
 }
 
 /// Result type for [`derec_protocol_remove_expired_channels`].

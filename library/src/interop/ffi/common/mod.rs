@@ -15,13 +15,15 @@
 //! formats, chained-bytes contracts, etc.).
 
 use std::ffi::{CString, c_char};
-use std::{mem, ptr, slice};
+use std::{mem, ptr, slice, str};
 
 use derec_proto::TransportProtocol;
 use prost::encoding::decode_varint;
 
 use crate::Error;
-use crate::interop::ffi::error::DeRecError;
+use crate::interop::ffi::error::{
+    DEREC_CODE_FFI_BAD_UTF8, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error,
+};
 
 #[repr(C)]
 pub struct DeRecBuffer {
@@ -64,6 +66,39 @@ pub extern "C" fn derec_free_string(ptr: *mut c_char) {
     unsafe {
         drop(CString::from_raw(ptr));
     }
+}
+
+/// Reads a text argument passed as `len` UTF-8 bytes at `ptr`.
+///
+/// The whole range is the text: an embedded NUL byte is kept, so the core
+/// sees exactly what the caller passed. `ptr` may be null when `len` is
+/// zero, which reads as the empty string.
+///
+/// # Safety
+///
+/// When `len` is non-zero, `ptr` must point to `len` readable bytes that
+/// outlive the returned borrow, and `len` must not exceed `isize::MAX`.
+pub(crate) unsafe fn utf8_arg<'a>(
+    ptr: *const u8,
+    len: usize,
+    name: &str,
+) -> Result<&'a str, DeRecError> {
+    let bytes: &[u8] = if len == 0 {
+        &[]
+    } else if ptr.is_null() {
+        return Err(ffi_error(
+            DEREC_CODE_FFI_NULL_PTR,
+            format!("{name} is null but its length is non-zero"),
+        ));
+    } else {
+        unsafe { slice::from_raw_parts(ptr, len) }
+    };
+    str::from_utf8(bytes).map_err(|_| {
+        ffi_error(
+            DEREC_CODE_FFI_BAD_UTF8,
+            format!("{name} is not valid UTF-8"),
+        )
+    })
 }
 
 pub(crate) fn empty_buffer() -> DeRecBuffer {
@@ -185,3 +220,6 @@ pub(crate) fn parse_transport_protocol_list(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

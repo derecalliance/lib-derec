@@ -4,7 +4,7 @@
 use crate::{
     interop::wasm::{
         primitives::helpers::{from_js, parse_shared_key, to_js},
-        ts_bindings_utils::js_error_from_lib,
+        ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
     },
     primitives::unpairing::response,
 };
@@ -33,16 +33,22 @@ pub struct ProcessResult {
 
 #[wasm_bindgen(js_name = "unpairing_response_produce")]
 pub fn produce(
-    channel_id: u64,
+    channel_id: i128,
     shared_key: &[u8],
     // The epoch of `shared_key` in the channel's key chain, stamped into
     // the envelope's `sequence` so the receiver can pick the key.
-    epoch: u32,
+    epoch: f64,
+    // The channel the request named, which the answer names back.
+    unpair_channel_id: i128,
 ) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
+    let epoch = u32_arg(epoch, "epoch")?;
+    let unpair_channel_id = u64_arg(unpair_channel_id, "unpair_channel_id")?;
     let shared_key = parse_shared_key(shared_key)?;
     let result = response::produce(
         channel_id.into(),
         &crate::types::ChannelKey::new(epoch, shared_key),
+        unpair_channel_id.into(),
     )
     .map_err(js_error_from_lib)?;
     to_js(&ProduceResult {

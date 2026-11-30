@@ -5,7 +5,8 @@
 //! `crate::interop::ffi::channel_key`.
 
 use crate::interop::wasm::{
-    primitives::helpers::parse_shared_key, ts_bindings_utils::js_error_from_lib,
+    primitives::helpers::parse_shared_key,
+    ts_bindings_utils::{js_error_from_lib, u32_arg},
 };
 use wasm_bindgen::prelude::*;
 
@@ -14,7 +15,9 @@ use wasm_bindgen::prelude::*;
 /// `epoch`, or more than [`crate::types::ChannelKey::MAX_DERIVE_STEPS`] above
 /// it, is refused as invalid input.
 #[wasm_bindgen(js_name = "channel_key_derive")]
-pub fn derive(key: &[u8], epoch: u32, to_epoch: u32) -> Result<Vec<u8>, JsValue> {
+pub fn derive(key: &[u8], epoch: f64, to_epoch: f64) -> Result<Vec<u8>, JsValue> {
+    let epoch = u32_arg(epoch, "epoch")?;
+    let to_epoch = u32_arg(to_epoch, "to_epoch")?;
     let key = parse_shared_key(key)?;
     let derived = crate::types::ChannelKey::new(epoch, key)
         .derive(to_epoch)

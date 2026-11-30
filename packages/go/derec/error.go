@@ -105,6 +105,15 @@ const (
 	// does not match the channel key — a possible man-in-the-middle. A
 	// Pending pairing has been revoked; pair again.
 	CodeFingerprintMismatch int32 = 17
+	// CodeIncompatibleProtocolVersion: an authenticated message came from a
+	// peer whose protocol major version this device does not accept. A
+	// request from it was answered with INCOMPATIBLE_PROTOCOL_VERSION; a
+	// response from it is not answered.
+	CodeIncompatibleProtocolVersion int32 = 18
+	// CodeUnsupportedByPeer: the operation needs a capability the peer's
+	// stored communication info does not advertise. Nothing was sent; the
+	// error names the channel.
+	CodeUnsupportedByPeer int32 = 19
 
 	CodeEncryption             int32 = 20
 	CodeKeygen                 int32 = 21
@@ -131,6 +140,13 @@ const (
 	// creator's Accept on a late pairing request. Nothing was sent; the
 	// remedy is to scan or share a fresh contact.
 	CodePairingExpired int32 = 49
+	// CodeIncompatibleKeyRotation: this device refused the pairing because
+	// it requires key rotation and the peer cannot follow it, or because the
+	// peer is a replica below 1.0 joining a group whose keys have moved past
+	// epoch 0. When the peer refuses instead, this device sees
+	// CodeNonOKStatus with peer status 16. The pairing does not
+	// complete.
+	CodeIncompatibleKeyRotation int32 = 50
 
 	CodeEmptyChannels      int32 = 60
 	CodeDuplicateChannelID int32 = 61

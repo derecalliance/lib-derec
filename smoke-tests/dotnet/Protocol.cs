@@ -78,6 +78,7 @@ internal static class Protocol
         RunShareSubsharesTest();
         RunStickyThresholdTest();
         RunKeyRotationTest();
+        RunBackwardCompatibilityTest();
         RunChannelStatusRequiredOnDecodeTest();
         RunOrchestratorMaxSubsharesTest();
         RunHelperKeepVersionPrunesShareStoreTest();
@@ -104,6 +105,8 @@ internal static class Protocol
         RunOrchestratorDisputedRecoveryTest();
         RunOrchestratorConflictingRecoveryTest();
         RunRestoreKeepsHelperDutiesTest();
+        RunRestoreOnRecoveryChannelsTest();
+        RunLinkedUnpairBeforeReshareIsRefusedTest();
         RunRestoreUnpairRejectedDropsChannelTest();
         RunAbandonedReplicaPairingTest();
         RunContactOnTheGroupChannelTest();
@@ -112,6 +115,7 @@ internal static class Protocol
         RunOrchestratorUnpairingFlowTest();
         RunOrchestratorUpdateChannelInfoFlowTest();
         RunOrchestratorReplyToFlowTest();
+        RunOrchestratorConfirmThenShareFlowTest();
         RunOrchestratorPairingBelowThresholdPublishesNothingFlowTest();
         RunOrchestratorUnpairRepublishesFlowTest();
         RunOrchestratorReplicaRemovalPublishesTheRosterFlowTest();
@@ -178,6 +182,9 @@ internal static class Protocol
         AssertLabelConstants(typeof(NotRestoredReason), enums, "NotRestoredReason");
         AssertLabelConstants(typeof(CorruptionReason), enums, "CorruptionReason");
         AssertLabelConstants(typeof(VerifyFailureReason), enums, "VerifyFailureReason");
+        AssertLabelConstants(typeof(RecoverFailureReason), enums, "RecoverFailureReason");
+        AssertLabelConstants(typeof(ShareRejectReason), enums, "ShareRejectReason");
+        AssertLabelConstants(typeof(ReplicaSyncFailureReason), enums, "ReplicaSyncFailureReason");
         AssertLabelConstants(typeof(PendingActionKind), enums, "PendingActionKind");
         AssertNumericEnum<FlowKind>(enums, "FlowKind");
         AssertNumericEnum<Pairing.SenderKind>(enums, "SenderKind");
@@ -193,7 +200,8 @@ internal static class Protocol
         var checkedEnums = new HashSet<string>
         {
             "ChannelStatus", "ReplicaRole", "StateKind", "SecretKind", "IgnoreReason",
-            "NotRestoredReason", "CorruptionReason", "VerifyFailureReason", "PendingActionKind",
+            "NotRestoredReason", "CorruptionReason", "VerifyFailureReason", "RecoverFailureReason",
+            "ShareRejectReason", "ReplicaSyncFailureReason", "PendingActionKind",
             "FlowKind", "SenderKind", "ContactMode", "StatusEnum", "DeRecEvent",
             "DeRecErrorCategory", "DeRecErrorCode",
         };
@@ -500,6 +508,12 @@ internal static class Protocol
     }
 
     /// <summary>
+    /// The current time in seconds, for a Pending row that must still be
+    /// inside the expired-channel window.
+    /// </summary>
+    private static ulong NowSeconds() => (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    /// <summary>
     /// <c>verifyFingerprint(wrong)</c> on a still-<c>Pending</c> channel is
     /// the man-in-the-middle case: it must throw with
     /// <see cref="DeRecCode.FingerprintMismatch"/> and revoke the pairing,
@@ -525,7 +539,7 @@ internal static class Protocol
             CommunicationInfo: new Dictionary<string, string>(),
             Role: ReplicaRole.Destination,
             Status: ChannelStatus.Pending,
-            CreatedAt: 1700000000UL)));
+            CreatedAt: NowSeconds())));
         node.SecretStore.Save(node.Protocol.SecretId, channelId, new SecretValue(SecretKind.SharedKey, sharedKey));
 
         try
@@ -613,6 +627,14 @@ internal static class Protocol
             ?? throw new InvalidOperationException(
                 $"owner.process(PairResponse) must emit PairingCompleted; got [{string.Join(", ", ownerEvents.Select(e => e.EventType))}]");
         Console.WriteLine($"  owner emits PairingCompleted(kind={ownerPairing.Kind})  ✓");
+
+        foreach (var pairing in new[] { helperPairing, ownerPairing })
+        {
+            var reserved = pairing.PeerCommunicationInfo.Keys.Where(k => k.StartsWith("derec.", StringComparison.Ordinal)).ToList();
+            if (reserved.Count != 0)
+                throw new InvalidOperationException(
+                    $"PairingCompleted.PeerCommunicationInfo must omit the reserved derec.* entries, got [{string.Join(", ", reserved)}]");
+        }
 
         // 3. Both sides now have a paired channel record. Note the channel
         //    id gets re-keyed during the handshake — read the actual id
@@ -1178,7 +1200,7 @@ internal static class Protocol
         // snapshot is recorded at the newest one, so the next publish numbers
         // above it.
         uint newest = v3 + 2;
-        restored.Protocol.RestoreAsync(recovered.Secret, v3, newest).GetAwaiter().GetResult();
+        restored.Protocol.RestoreAsync(recovered.Secret, v3, newest, []).GetAwaiter().GetResult();
         var restoredSnapshot = restored.UserSecretStore.LoadLatest(secretId);
         if (restoredSnapshot?.Threshold != 3)
             throw new InvalidOperationException($"restore must keep t=3; got {restoredSnapshot?.Threshold}");
@@ -1699,7 +1721,8 @@ internal static class Protocol
         var nextVersion = Protect("second version");
         var shareRejected = RoundTrip().OfType<ShareRejectedEvent>().ToList();
         if (shareRejected.Count != 1 || shareRejected[0].ChannelId != channelA ||
-            shareRejected[0].Version != nextVersion || shareRejected[0].Status != tooFrequent)
+            shareRejected[0].Version != nextVersion || shareRejected[0].Reason != ShareRejectReason.Refused
+            || shareRejected[0].Status != tooFrequent)
             throw new InvalidOperationException(
                 $"expected one ShareRejected(TooFrequent) from HelperA; got [{string.Join(", ", shareRejected)}]");
         Console.WriteLine("  [HelperA] Save → TooFrequent; [Owner] ShareRejected(status=TooFrequent)  ✓");
@@ -1793,8 +1816,8 @@ internal static class Protocol
 
         var rejected = ownerEvents.OfType<ShareRejectedEvent>().ToList();
         if (rejected.Count != 1 || rejected[0].ChannelId != channelA
-            || rejected[0].Version != version || rejected[0].Status != fail
-            || rejected[0].Memo != failed.Memo)
+            || rejected[0].Version != version || rejected[0].Reason != ShareRejectReason.Refused
+            || rejected[0].Status != fail || rejected[0].Memo != failed.Memo)
             throw new InvalidOperationException(
                 $"expected one ShareRejected(Fail, event memo) from HelperA; got [{string.Join(", ", rejected)}]");
         Console.WriteLine("  [HelperA] RejectAsync(token, event.Status, event.Memo) → one response; [Owner] ShareRejected(status=Fail, same memo)  ✓");
@@ -1860,6 +1883,7 @@ internal static class Protocol
         ownerEvents.AddRange(owner.Protocol.ProcessAndAcceptAllAsync(helperA.Transport.DrainOne()).GetAwaiter().GetResult());
         var rejected = ownerEvents.OfType<ShareRejectedEvent>().ToList();
         if (rejected.Count != 1 || rejected[0].ChannelId != channelA || rejected[0].Version != version
+            || rejected[0].Reason != ShareRejectReason.Refused
             || rejected[0].Status != Org.Derecalliance.Derec.Protobuf.StatusEnum.Fail
             || rejected[0].Memo != "request could not be processed")
             throw new InvalidOperationException(
@@ -2112,9 +2136,9 @@ internal static class Protocol
         const string ownerUri = "https://owner-rotation.example.com";
         const string helperAUri = "https://helper-a-rotation.example.com";
         const string helperBUri = "https://helper-b-rotation.example.com";
-        var owner = MakeNode("Owner", ownerUri, new NodeOptions(SecretId: secretId, KeyRotation: true));
-        using var helperA = MakeNode("HelperA", helperAUri, new NodeOptions(SecretId: secretId));
-        using var helperB = MakeNode("HelperB", helperBUri, new NodeOptions(SecretId: secretId));
+        var owner = MakeNode("Owner", ownerUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Preferred));
+        using var helperA = MakeNode("HelperA", helperAUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Preferred));
+        using var helperB = MakeNode("HelperB", helperBUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Preferred));
         ulong channelA = DoOrchestratorPair(helperA, helperA.Transport, owner, owner.Transport, 81UL);
         ulong channelB = DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 82UL);
         var helpers = new[] { (Channel: channelA, Node: helperA), (Channel: channelB, Node: helperB) };
@@ -2189,8 +2213,8 @@ internal static class Protocol
         Console.WriteLine("  SecretRecovered names key_epoch 2 for both helpers  ✓");
         owner.Dispose();
 
-        using var device = MakeNode("Device", ownerUri, new NodeOptions(SecretId: secretId, KeyRotation: true));
-        device.Protocol.RestoreAsync(recovered.Secret, version: 2, newestVersion: 2).GetAwaiter().GetResult();
+        using var device = MakeNode("Device", ownerUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Preferred));
+        device.Protocol.RestoreAsync(recovered.Secret, version: 2, newestVersion: 2, keepRecoveryChannels: []).GetAwaiter().GetResult();
         foreach (var (channel, _) in helpers)
         {
             uint restoredEpoch = StoredKeyEpoch(device, secretId, channel);
@@ -2218,6 +2242,232 @@ internal static class Protocol
         Console.WriteLine("  the restored device publishes v3 → both helpers confirm, KeyRing epoch 3  ✓");
 
         Console.WriteLine("Key rotation test passed.\n");
+    }
+
+    /// <summary>
+    /// The backward-compatibility surface: version accessors, parse and
+    /// compare, the reserved communication-info keys, what a pairing stores
+    /// about the peer, key-rotation negotiation between peers, the refusal of
+    /// a linked unpair toward a peer below 1.0, and the
+    /// <see cref="PeerVersionChangedEvent"/> wire shape.
+    /// </summary>
+    private static void RunBackwardCompatibilityTest()
+    {
+        Console.WriteLine("=== Backward compatibility test ===");
+
+        var current = ProtocolVersion.Current();
+        if (current.Major != 1 || current.Minor != 0)
+            throw new InvalidOperationException($"Current must be 1.0, got {current.Major}.{current.Minor}");
+        var minSupported = ProtocolVersion.MinSupported();
+        var deprecatedBelow = ProtocolVersion.DeprecatedBelow();
+        if (minSupported.Major != 0 || minSupported.Minor != 0 || deprecatedBelow.Major != 0 || deprecatedBelow.Minor != 0)
+            throw new InvalidOperationException(
+                $"MinSupported and DeprecatedBelow must be 0.0, got {minSupported.Major}.{minSupported.Minor} and {deprecatedBelow.Major}.{deprecatedBelow.Minor}");
+        Console.WriteLine("  Current 1.0, MinSupported 0.0, DeprecatedBelow 0.0  ✓");
+
+        var parsed = ProtocolVersion.Parse("0.10");
+        if (parsed.Major != 0 || parsed.Minor != 10)
+            throw new InvalidOperationException($"Parse(\"0.10\") must be 0.10, got {parsed.Major}.{parsed.Minor}");
+        if (ProtocolVersion.Parse("0.9").CompareTo(parsed) >= 0
+            || parsed.CompareTo(ProtocolVersion.Parse("0.9")) <= 0
+            || ProtocolVersion.Parse("1.0").CompareTo(current) != 0
+            || ProtocolVersion.Parse("0.10").CompareTo(ProtocolVersion.Parse("1.0")) >= 0)
+            throw new InvalidOperationException("CompareTo must order versions numerically by major then minor");
+        foreach (string malformed in new[] { "", "1", "1.", "a.b", "1.0.0", "-1.0", "1.0\0junk" })
+        {
+            try
+            {
+                ProtocolVersion.Parse(malformed);
+                throw new InvalidOperationException($"Parse(\"{malformed}\") must fail");
+            }
+            catch (DeRecException e) when (e.Code == DeRecCode.InvalidInput) { }
+        }
+        Console.WriteLine("  Parse and CompareTo run through the core; a malformed text is InvalidInput  ✓");
+
+        foreach (var version in new[] { current, parsed, minSupported, new ProtocolVersion(7, 42) })
+        {
+            string text = version.ToString();
+            if (!ProtocolVersion.Parse(text).Equals(version))
+                throw new InvalidOperationException($"Parse(\"{text}\") must round-trip {version.Major}.{version.Minor}");
+        }
+        if (parsed.ToString() != "0.10")
+            throw new InvalidOperationException($"ToString() must write \"major.minor\", got \"{parsed}\"");
+        Console.WriteLine("  ToString writes major.minor and Parse reads it back  ✓");
+
+        using (var floorNode = MakeNode("Floor", "https://floor.example.com", new NodeOptions(MinProtocolVersion: new ProtocolVersion(0, 1))))
+        using (var plainNode = MakeNode("Plain", "https://plain.example.com"))
+        {
+            var floor = floorNode.Protocol.EffectiveMinProtocolVersion();
+            var plain = plainNode.Protocol.EffectiveMinProtocolVersion();
+            if (floor.Major != 0 || floor.Minor != 1 || plain.Major != 0 || plain.Minor != 0)
+                throw new InvalidOperationException(
+                    $"EffectiveMinProtocolVersion must be the configured floor (0.1) or MinSupported (0.0), got {floor.Major}.{floor.Minor} and {plain.Major}.{plain.Minor}");
+        }
+        Console.WriteLine("  EffectiveMinProtocolVersion reports the advertised floor  ✓");
+
+        if (ReservedKeys.MinProtocolVersion != "derec.min_protocol_version"
+            || ReservedKeys.ProtocolVersion != "derec.protocol_version"
+            || ReservedKeys.DeprecatedBelow != "derec.deprecated_below"
+            || ReservedKeys.KeyRotation != "derec.key_rotation"
+            || ReservedKeys.ReplicaId != "derec.replica_id")
+            throw new InvalidOperationException("ReservedKeys must carry the library's reserved names");
+        Console.WriteLine("  ReservedKeys carry the library's names  ✓");
+
+        const ulong secretId = 0x0BC0UL;
+        const string ownerUri = "https://owner-compat.example.com";
+        const string helperUri = "https://helper-compat.example.com";
+
+        // A pairing stores the four reserved entries of the peer.
+        using (var owner = MakeNode("Owner", ownerUri, new NodeOptions(SecretId: secretId)))
+        using (var helper = MakeNode("Helper", helperUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Preferred)))
+        {
+            ulong channel = DoOrchestratorPair(helper, helper.Transport, owner, owner.Transport, 91UL);
+            foreach (var (label, node, peerRotation) in new[] { ("owner", owner, "enabled"), ("helper", helper, "disabled") })
+            {
+                var stored = node.ChannelStore.Load(secretId, channel, 0)
+                    ?? throw new InvalidOperationException($"{label} must store channel {channel}");
+                var info = stored.Helper!.CommunicationInfo;
+                foreach (string key in new[]
+                {
+                    ReservedKeys.MinProtocolVersion, ReservedKeys.ProtocolVersion,
+                    ReservedKeys.DeprecatedBelow, ReservedKeys.KeyRotation,
+                })
+                {
+                    if (!info.ContainsKey(key))
+                        throw new InvalidOperationException($"{label}: the stored channel info must hold {key}");
+                }
+                if (info[ReservedKeys.ProtocolVersion] != "1.0" || info[ReservedKeys.KeyRotation] != peerRotation)
+                    throw new InvalidOperationException(
+                        $"{label}: the peer must read as 1.0 with key_rotation {peerRotation}, got {info[ReservedKeys.ProtocolVersion]} and {info[ReservedKeys.KeyRotation]}");
+            }
+        }
+        Console.WriteLine("  a pairing stores the peer's four reserved entries on both ends  ✓");
+
+        // A channel advances only when both ends rotate.
+        {
+            using var owner = MakeNode("Owner", ownerUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Preferred));
+            using var helperA = MakeNode("HelperA", helperUri, new NodeOptions(SecretId: secretId));
+            using var helperB = MakeNode("HelperB", "https://helper-b-compat.example.com",
+                new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Preferred));
+            ulong channelA = DoOrchestratorPair(helperA, helperA.Transport, owner, owner.Transport, 92UL);
+            ulong channelB = DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 93UL);
+            owner.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+            {
+                Secrets = new[] { new UserSecret { Id = new byte[] { 31 }, Name = "compat", Data = new byte[] { 1 } } },
+            }).GetAwaiter().GetResult();
+            // The owner last learned HelperB at 0.1; its next message shows 1.0.
+            var heldB = owner.ChannelStore.Load(secretId, channelB, 0)!.Helper!;
+            var heldInfo = new Dictionary<string, string>(heldB.CommunicationInfo)
+            {
+                [ReservedKeys.ProtocolVersion] = "0.1",
+            };
+            owner.ChannelStore.Save(secretId, ChannelRecord.Of(heldB with { CommunicationInfo = heldInfo }));
+            var roundEvents = PumpAll(new[]
+            {
+                (owner, ownerUri), (helperA, helperUri), (helperB, "https://helper-b-compat.example.com"),
+            });
+            var confirmed = roundEvents.OfType<ShareConfirmedEvent>().Count(e => e.Version == 1);
+            if (confirmed != 2)
+                throw new InvalidOperationException($"both helpers must confirm v1, got {confirmed}");
+            var raised = roundEvents.OfType<PeerVersionChangedEvent>().ToList();
+            if (raised.Count != 1 || raised[0].ChannelId != channelB || raised[0].ReplicaId is not null
+                || raised[0].From != "0.1" || raised[0].To != "1.0")
+                throw new InvalidOperationException(
+                    $"one message must raise HelperB from 0.1 to 1.0, got [{string.Join(", ", raised)}]");
+            if (StoredKeyEpoch(owner, secretId, channelB) != 1 || StoredKeyEpoch(helperB, secretId, channelB) != 1)
+                throw new InvalidOperationException("Preferred against Preferred must advance the channel one epoch");
+            if (StoredKeyEpoch(owner, secretId, channelA) != 0 || StoredKeyEpoch(helperA, secretId, channelA) != 0)
+                throw new InvalidOperationException("Preferred against Off must keep the channel at epoch 0 on both ends");
+        }
+        Console.WriteLine("  Preferred advances a channel only against a peer that rotates; a stored 0.1 is raised to 1.0 by one message  ✓");
+
+        // A node that requires rotation refuses a peer that does not offer it:
+        // at the creator, which answers with the refusal, and at the scanner,
+        // which refuses the response.
+        {
+            using var creator = MakeNode("Creator", helperUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Required));
+            using var scanner = MakeNode("Scanner", ownerUri, new NodeOptions(SecretId: secretId));
+            byte[] contact = creator.Protocol.CreateContactAsync(94UL, ContactMode.InlineKeys).GetAwaiter().GetResult();
+            scanner.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+            {
+                Kind = Pairing.SenderKind.Owner,
+                Contact = contact,
+            }).GetAwaiter().GetResult();
+            var creatorEvents = creator.Protocol.ProcessAndAcceptAllAsync(scanner.Transport.DrainOne())
+                .GetAwaiter().GetResult();
+            var refusals = creatorEvents.OfType<PairingRefusedEvent>().ToList();
+            if (refusals.Count != 1
+                || refusals[0].Status != Org.Derecalliance.Derec.Protobuf.StatusEnum.IncompatibleKeyRotation
+                || refusals[0].ErrorCode != DeRecCode.Name(DeRecCode.IncompatibleKeyRotation))
+                throw new InvalidOperationException(
+                    $"the Required creator must refuse with IncompatibleKeyRotation, got [{string.Join(", ", creatorEvents)}]");
+            try
+            {
+                scanner.Protocol.ProcessAndAcceptAllAsync(creator.Transport.DrainOne()).GetAwaiter().GetResult();
+                throw new InvalidOperationException("the scanner must see the refusal as an error");
+            }
+            catch (DeRecException e) when (e.Code == DeRecCode.NonOkStatus
+                                           && e.PeerStatus == (int)Org.Derecalliance.Derec.Protobuf.StatusEnum.IncompatibleKeyRotation) { }
+            if (creator.ChannelStore.ListHelpers(secretId, HelperFilter.Any).Any()
+                || scanner.ChannelStore.ListHelpers(secretId, HelperFilter.Any).Any(h => h.Status == ChannelStatus.Paired))
+                throw new InvalidOperationException("a refused pairing must leave no paired channel");
+        }
+        {
+            using var creator = MakeNode("Creator", helperUri, new NodeOptions(SecretId: secretId));
+            using var scanner = MakeNode("Scanner", ownerUri, new NodeOptions(SecretId: secretId, KeyRotation: KeyRotation.Required));
+            byte[] contact = creator.Protocol.CreateContactAsync(95UL, ContactMode.InlineKeys).GetAwaiter().GetResult();
+            scanner.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+            {
+                Kind = Pairing.SenderKind.Owner,
+                Contact = contact,
+            }).GetAwaiter().GetResult();
+            creator.Protocol.ProcessAndAcceptAllAsync(scanner.Transport.DrainOne()).GetAwaiter().GetResult();
+            try
+            {
+                scanner.Protocol.ProcessAndAcceptAllAsync(creator.Transport.DrainOne()).GetAwaiter().GetResult();
+                throw new InvalidOperationException("a Required scanner must refuse an Off creator's response");
+            }
+            catch (DeRecException e) when (e.Code == DeRecCode.IncompatibleKeyRotation
+                                           && e.Category == DeRecCategory.Pairing) { }
+            if (scanner.ChannelStore.ListHelpers(secretId, HelperFilter.Any).Any())
+                throw new InvalidOperationException("a Required scanner must keep no channel with an Off creator");
+            // An owner that refuses the response closes the creator's channel with an ordinary unpair.
+            creator.Protocol.ProcessAndAcceptAllAsync(scanner.Transport.DrainOne()).GetAwaiter().GetResult();
+            if (creator.ChannelStore.ListHelpers(secretId, HelperFilter.Any).Any())
+                throw new InvalidOperationException("the Off creator must hold no channel once the refusing owner's unpair arrives");
+        }
+        Console.WriteLine("  Required against Off → PairingRefused at the creator, IncompatibleKeyRotation at the scanner, no paired channel  ✓");
+
+        // A linked unpair toward a peer whose stored info shows no version is refused locally.
+        {
+            const ulong legacyChannel = 0x1E6AC1UL;
+            using var node = MakeNode("Owner", ownerUri, new NodeOptions(SecretId: secretId));
+            node.ChannelStore.Save(secretId, ChannelRecord.Of(new HelperChannel(
+                ChannelId: legacyChannel,
+                Transports: new[] { new TransportProtocol("https://legacy.example.com") },
+                CommunicationInfo: new Dictionary<string, string>(),
+                Status: ChannelStatus.Paired,
+                CreatedAt: NowSeconds(),
+                PeerRole: Pairing.SenderKind.Helper)));
+            node.SecretStore.Save(secretId, legacyChannel, new SecretValue(SecretKind.SharedKey, new byte[32]));
+            try
+            {
+                node.Protocol.StartAsync(FlowKind.Unpair, new UnpairParams
+                {
+                    ChannelId = legacyChannel,
+                    LinkedChannelId = 0x1E6AC2UL,
+                }).GetAwaiter().GetResult();
+                throw new InvalidOperationException("a linked unpair toward a peer below 1.0 must be refused");
+            }
+            catch (DeRecException e) when (e.Code == DeRecCode.UnsupportedByPeer
+                                           && e.Category == DeRecCategory.InvalidInput
+                                           && e.ChannelId == legacyChannel) { }
+            if (node.Transport.Outbox.Count != 0)
+                throw new InvalidOperationException("the refused linked unpair must send nothing");
+        }
+        Console.WriteLine("  linked unpair toward a peer below 1.0 → UnsupportedByPeer, nothing sent  ✓");
+
+        Console.WriteLine("Backward compatibility test passed.\n");
     }
 
     /// <summary>
@@ -2484,7 +2734,7 @@ internal static class Protocol
         if (recovered.Secret.Threshold != DefaultThreshold)
             throw new InvalidOperationException(
                 $"the recovered roster must carry t={DefaultThreshold}; got {recovered.Secret.Threshold}");
-        var restoreEvents = restored.Protocol.RestoreAsync(recovered.Secret, version: 1, newestVersion: 1).GetAwaiter().GetResult();
+        var restoreEvents = restored.Protocol.RestoreAsync(recovered.Secret, version: 1, newestVersion: 1, keepRecoveryChannels: []).GetAwaiter().GetResult();
         Console.WriteLine($"  RestoreAsync returned {restoreEvents.Count} event(s)  ✓");
 
         var snapshot = restored.UserSecretStore.LoadLatest(secretId)
@@ -2524,7 +2774,7 @@ internal static class Protocol
         DeRecException? conflict = null;
         try
         {
-            conflicted.Protocol.RestoreAsync(recovered.Secret, version: 1, newestVersion: 1).GetAwaiter().GetResult();
+            conflicted.Protocol.RestoreAsync(recovered.Secret, version: 1, newestVersion: 1, keepRecoveryChannels: []).GetAwaiter().GetResult();
         }
         catch (DeRecException e)
         {
@@ -2627,12 +2877,12 @@ internal static class Protocol
             || settled[1] is not SecretRecoveredEvent recovered)
             throw new InvalidOperationException(
                 $"expected a timeout then SecretRecovered, got [{string.Join(", ", settled.Select(e => e.EventType))}]");
-        if (failed.ChannelId != channelC || failed.Version != version || failed.Error != "timeout")
+        if (failed.ChannelId != channelC || failed.Version != version || failed.Reason != RecoverFailureReason.TimedOut)
             throw new InvalidOperationException(
-                $"HelperC must time out: channel={failed.ChannelId} (want {channelC}) v={failed.Version} error={failed.Error}");
+                $"HelperC must time out: channel={failed.ChannelId} (want {channelC}) v={failed.Version} reason={failed.Reason}");
         if (!recovered.Secret.Secrets.Any(u => u.Id.SequenceEqual(new byte[] { 0x09 }) && u.Data.SequenceEqual(secretData)))
             throw new InvalidOperationException("recovered secret must carry the protected bytes");
-        Console.WriteLine($"  after the window → RecoverSecretFailed({channelC}, \"timeout\"), SecretRecovered  ✓");
+        Console.WriteLine($"  after the window → RecoverSecretFailed({channelC}, TimedOut), SecretRecovered  ✓");
 
         var after = owner.Protocol.TickAsync().GetAwaiter().GetResult();
         if (after.Count != 0)
@@ -2863,7 +3113,7 @@ internal static class Protocol
         var recovered = PumpAll(recoveryScope).OfType<SecretRecoveredEvent>().FirstOrDefault()
             ?? throw new InvalidOperationException("the device must recover its own secret");
 
-        var restoreEvents = device.Protocol.RestoreAsync(recovered.Secret, version, version).GetAwaiter().GetResult();
+        var restoreEvents = device.Protocol.RestoreAsync(recovered.Secret, version, version, []).GetAwaiter().GetResult();
         var touched = restoreEvents
             .Select(e => e switch
             {
@@ -2883,7 +3133,55 @@ internal static class Protocol
                 throw new InvalidOperationException($"restore must still wipe recovery channel {recoveryChannel}");
         }
         Console.WriteLine("  restore unpairs both recovery channels and leaves the duty channel alone  ✓");
-        PumpAll(recoveryScope);
+        if (restoreEvents.OfType<UnpairedEvent>().Any())
+            throw new InvalidOperationException(
+                $"restore must wait for the recovery helpers' answers: [{string.Join(", ", restoreEvents.Select(e => e.EventType))}]");
+        var started = restoreEvents.OfType<UnpairStartedEvent>().Select(e => e.ChannelId).ToHashSet();
+        if (!started.SetEquals(recoveryChannels))
+            throw new InvalidOperationException(
+                $"restore must start unpairing both recovery channels; started [{string.Join(", ", started)}]");
+        foreach (ulong recoveryChannel in recoveryChannels)
+        {
+            var record = device.ChannelStore.Load(deviceSid, recoveryChannel, 0);
+            if (record?.Status != ChannelStatus.Unpairing)
+                throw new InvalidOperationException(
+                    $"recovery channel {recoveryChannel} must be Unpairing until its helper answers; is {record?.Status}");
+        }
+
+        // helper-a accepts its unpair; helper-b's application refuses its own.
+        foreach (var (uri, _, bytes) in device.Transport.DrainAll())
+        {
+            if (uri == helperAUri)
+            {
+                helperA.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
+                continue;
+            }
+            if (uri != helperBUri)
+                throw new InvalidOperationException($"restore must only message the recovery helpers; sent to {uri}");
+            var asked = helperB.Protocol.ProcessAsync(bytes).GetAwaiter().GetResult()
+                .OfType<ActionRequiredEvent>().FirstOrDefault()
+                ?? throw new InvalidOperationException("helper-b must be asked whether to unpair");
+            helperB.Protocol.RejectAsync(asked.Action, Org.Derecalliance.Derec.Protobuf.StatusEnum.Fail, "not now")
+                .GetAwaiter().GetResult();
+        }
+        var answers = PumpAll(recoveryScope);
+        ulong recoveryA = recoveryChannels[0];
+        ulong recoveryB = recoveryChannels[1];
+        if (!answers.OfType<UnpairedEvent>().Any(e => e.ChannelId == recoveryA && e.Acknowledged))
+            throw new InvalidOperationException(
+                $"helper-a's acceptance must unpair its recovery channel, acknowledged: [{string.Join(", ", answers.Select(e => e.EventType))}]");
+        int rejected = answers.FindIndex(e => e is UnpairRejectedEvent r && r.ChannelId == recoveryB);
+        int dropped = answers.FindIndex(e => e is UnpairedEvent u && u.ChannelId == recoveryB && !u.Acknowledged);
+        if (rejected < 0 || dropped < 0 || rejected > dropped)
+            throw new InvalidOperationException(
+                $"helper-b's refusal must be reported, then its recovery channel unpaired anyway: [{string.Join(", ", answers.Select(e => e.EventType))}]");
+        foreach (ulong recoveryChannel in recoveryChannels)
+        {
+            if (device.ChannelStore.Load(deviceSid, recoveryChannel, 0) is not null)
+                throw new InvalidOperationException(
+                    $"recovery channel {recoveryChannel} must be gone whatever its helper answered");
+        }
+        Console.WriteLine("  restore unpairs the recovery channels whatever their helpers answer (accept → Unpaired acknowledged, refuse → UnpairRejected + Unpaired unacknowledged)  ✓");
 
         var duty = device.ChannelStore.Load(deviceSid, dutyChannel, 0)
             ?? throw new InvalidOperationException("the channel to the other owner must survive restore");
@@ -2909,6 +3207,248 @@ internal static class Protocol
         Console.WriteLine("  the other owner still verifies the device's share  ✓");
 
         Console.WriteLine("Orchestrator restore keeps helper duties test passed.\n");
+    }
+
+    /// <summary>
+    /// Recover on a new device, restore keeping the recovery channels, publish,
+    /// then retire the old channels with a linked unpair. Every version
+    /// Discovery reports names the old channel it is stored on, which maps each
+    /// recovery channel to the roster helper it replaces. The recovered replica
+    /// group is dropped, and the old devices — which still hold the old
+    /// channels' keys — reach no helper afterwards. Mirrors
+    /// <c>run_restore_on_recovery_channels_flow</c> in
+    /// <c>smoke-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunRestoreOnRecoveryChannelsTest()
+    {
+        Console.WriteLine("=== Orchestrator restore on recovery channels test ===");
+
+        const ulong sid = 0x2E6UL;
+        const string sourceUri = "https://lost-source.example.com";
+        const string replicaUri = "https://lost-replica.example.com";
+        const string helperAUri = "https://helper-a-keep.example.com";
+        const string helperBUri = "https://helper-b-keep.example.com";
+        const string deviceUri = "https://device-keep.example.com";
+        using var source = MakeNode("lost-source", sourceUri, new NodeOptions(ReplicaId: 0x5011UL, SecretId: sid));
+        using var replica = MakeNode("lost-replica", replicaUri, new NodeOptions(ReplicaId: 0x5012UL, SecretId: sid));
+        using var helperA = MakeNode("helper-a", helperAUri);
+        using var helperB = MakeNode("helper-b", helperBUri);
+        ulong oldA = DoOrchestratorPair(helperA, helperA.Transport, source, source.Transport, 1UL);
+        ulong oldB = DoOrchestratorPair(helperB, helperB.Transport, source, source.Transport, 2UL);
+        ulong group = PairReplicaHandshake(source, replica, 3UL);
+        CrossConfirmFingerprint(source, replica, group);
+        PumpAll(new[] { (source, sourceUri), (replica, replicaUri), (helperA, helperAUri), (helperB, helperBUri) });
+        uint version = ProtectAcross(source, sourceUri,
+            new[] { (replica, replicaUri), (helperA, helperAUri), (helperB, helperBUri) }, "kept secret");
+
+        // Both devices are lost. A new one pairs with each helper afresh, and
+        // each helper links the owner's old channel to the new one.
+        using var device = MakeNode("device", deviceUri, new NodeOptions(SecretId: sid));
+        ulong recoveryA = DoOrchestratorPair(helperA, helperA.Transport, device, device.Transport, 100UL);
+        ulong recoveryB = DoOrchestratorPair(helperB, helperB.Transport, device, device.Transport, 101UL);
+        helperA.ChannelStore.LinkChannel(helperA.Protocol.SecretId, oldA, recoveryA);
+        helperB.ChannelStore.LinkChannel(helperB.Protocol.SecretId, oldB, recoveryB);
+        var scope = new[] { (device, deviceUri), (helperA, helperAUri), (helperB, helperBUri) };
+
+        device.Protocol.StartAsync(FlowKind.Discovery, new DiscoveryParams
+        {
+            Target = Target.Many(recoveryA, recoveryB),
+        }).GetAwaiter().GetResult();
+        var owning = new Dictionary<ulong, ulong>();
+        foreach (var discovered in PumpAll(scope).OfType<SecretsDiscoveredEvent>())
+        {
+            var entry = discovered.Secrets.FirstOrDefault(s => s.SecretId == sid)
+                ?? throw new InvalidOperationException("the helper must report the owner's secret");
+            var held = entry.Versions.FirstOrDefault(v => v.Version == version)
+                ?? throw new InvalidOperationException("the helper must report the published version");
+            owning[discovered.ChannelId] = held.ChannelId;
+        }
+        if (owning.Count != 2 || owning.GetValueOrDefault(recoveryA) != oldA || owning.GetValueOrDefault(recoveryB) != oldB)
+            throw new InvalidOperationException(
+                $"each version must name the old channel its share is stored on; got [{string.Join(", ", owning.Select(kv => $"{kv.Key}→{kv.Value}"))}]");
+        Console.WriteLine("  Discovery maps each recovery channel to the old channel it replaces  ✓");
+
+        device.Protocol.StartAsync(FlowKind.RecoverSecret, new RecoverSecretParams
+        {
+            SecretId = sid,
+            Version = version,
+        }).GetAwaiter().GetResult();
+        var recovered = PumpAll(scope).OfType<SecretRecoveredEvent>().FirstOrDefault()
+            ?? throw new InvalidOperationException("RecoverSecret must surface SecretRecovered");
+        if (recovered.Secret.Replicas is null)
+            throw new InvalidOperationException("the recovered roster must carry the replica group");
+
+        var keep = owning
+            .Select(kv => new KeepRecoveryChannel(RosterChannelId: kv.Value, RecoveryChannelId: kv.Key))
+            .ToList();
+        var restoreEvents = device.Protocol.RestoreAsync(recovered.Secret, version, version, keep).GetAwaiter().GetResult();
+        var dropped = restoreEvents
+            .OfType<PeerNotRestoredEvent>()
+            .Where(e => e.Reason == NotRestoredReason.ReplicaGroupDropped)
+            .Select(e => e.ReplicaId)
+            .OfType<ulong>()
+            .Order()
+            .ToList();
+        if (!dropped.SequenceEqual(new[] { 0x5011UL, 0x5012UL }))
+            throw new InvalidOperationException(
+                $"every member of the recovered group must be reported as dropped; got [{string.Join(", ", dropped)}]");
+        if (restoreEvents.OfType<UnpairStartedEvent>().Any())
+            throw new InvalidOperationException(
+                $"the kept recovery channels must not be unpaired; got [{string.Join(", ", restoreEvents.Select(e => e.EventType))}]");
+        foreach (var (recovery, old) in new[] { (recoveryA, oldA), (recoveryB, oldB) })
+        {
+            var kept = device.ChannelStore.Load(sid, recovery, 0)
+                ?? throw new InvalidOperationException($"the recovery channel {recovery} must be kept");
+            if (kept.Status != ChannelStatus.Paired)
+                throw new InvalidOperationException($"the kept channel {recovery} must stay Paired; is {kept.Status}");
+            if (device.ChannelStore.Load(sid, old, 0) is not null)
+                throw new InvalidOperationException($"the old channel {old} must not be written");
+        }
+        if (device.ChannelStore.ListReplicas(sid, ReplicaFilter.Any).Any())
+            throw new InvalidOperationException("no replica group may be written");
+        Console.WriteLine("  restore keeps both recovery channels and drops the replica group  ✓");
+
+        uint published = ProtectAcross(device, deviceUri, new[] { (helperA, helperAUri), (helperB, helperBUri) }, "kept secret");
+        foreach (ulong channel in new[] { recoveryA, recoveryB })
+        {
+            int rows = device.ShareStore.Load(sid, channel, new[] { published }).Count();
+            if (rows != 1)
+                throw new InvalidOperationException($"the publish must reach channel {channel}; {rows} share(s) tracked");
+        }
+        Console.WriteLine($"  the restored device publishes v{published} on the kept channels as a lone owner  ✓");
+
+        foreach (var (recovery, old) in new[] { (recoveryA, oldA), (recoveryB, oldB) })
+        {
+            device.Protocol.StartAsync(FlowKind.Unpair, new UnpairParams
+            {
+                ChannelId = recovery,
+                LinkedChannelId = old,
+            }).GetAwaiter().GetResult();
+        }
+        var unpairedEvents = PumpAll(scope).OfType<UnpairedEvent>().ToList();
+        if (unpairedEvents.Any(e => !e.Acknowledged))
+            throw new InvalidOperationException("an accepted linked unpair must be acknowledged");
+        var unpaired = unpairedEvents.Select(e => e.ChannelId).ToHashSet();
+        if (!unpaired.SetEquals(new[] { oldA, oldB }))
+            throw new InvalidOperationException(
+                $"the linked unpairs must drop only the old channels; got [{string.Join(", ", unpaired)}]");
+        foreach (var (label, helper, old, recovery) in new[] { ("helper-a", helperA, oldA, recoveryA), ("helper-b", helperB, oldB, recoveryB) })
+        {
+            ulong helperSid = helper.Protocol.SecretId;
+            if (helper.ChannelStore.Load(helperSid, old, 0) is not null)
+                throw new InvalidOperationException($"{label}: the old channel must be gone");
+            if (helper.ChannelStore.Load(helperSid, recovery, 0) is null)
+                throw new InvalidOperationException($"{label}: the kept channel must stay");
+        }
+        Console.WriteLine("  linked unpairs retire both old channels at the helpers  ✓");
+
+        // The lost source still runs and publishes; no helper holds a key for
+        // its channels any more, so nothing it sends is accepted.
+        source.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+        {
+            Secrets = new[] { new UserSecret { Id = new byte[] { 10 }, Name = "stale", Data = Encoding.UTF8.GetBytes("stale") } },
+        }).GetAwaiter().GetResult();
+        int refused = 0;
+        foreach (var (uri, _, bytes) in source.Transport.DrainAll())
+        {
+            var helper = uri == helperAUri ? helperA : uri == helperBUri ? helperB : null;
+            if (helper is null) continue;
+            bool rejected = false;
+            try
+            {
+                helper.Protocol.ProcessAsync(bytes).GetAwaiter().GetResult();
+            }
+            catch (DeRecException)
+            {
+                rejected = true;
+            }
+            if (!rejected)
+                throw new InvalidOperationException($"{uri} must not accept a message on a retired channel");
+            if (helper.Transport.DrainAll().Count != 0)
+                throw new InvalidOperationException($"{uri} must answer nothing");
+            refused++;
+        }
+        if (refused != 2)
+            throw new InvalidOperationException($"the lost source must reach both helpers and be refused by both; refused {refused}");
+        Console.WriteLine("  the lost source's round reaches no helper  ✓");
+
+        device.Protocol.StartAsync(FlowKind.VerifyShares, new VerifySharesParams
+        {
+            SecretId = sid,
+            Version = published,
+            Target = Target.All,
+        }).GetAwaiter().GetResult();
+        var verified = PumpAll(scope).OfType<ShareVerifiedEvent>().Select(e => e.ChannelId).ToHashSet();
+        if (!verified.SetEquals(new[] { recoveryA, recoveryB }))
+            throw new InvalidOperationException(
+                $"both kept channels must still verify; verified [{string.Join(", ", verified)}]");
+        Console.WriteLine("  both kept channels verify after the old ones are retired  ✓");
+
+        Console.WriteLine("Orchestrator restore on recovery channels test passed.\n");
+    }
+
+    /// <summary>
+    /// A helper refuses a linked unpair until a share is stored on the channel
+    /// it arrives on: before the restored device publishes, the old channel may
+    /// hold that helper's only share for the owner. Mirrors
+    /// <c>run_linked_unpair_before_reshare_is_refused_flow</c> in
+    /// <c>smoke-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunLinkedUnpairBeforeReshareIsRefusedTest()
+    {
+        Console.WriteLine("=== Orchestrator linked unpair before reshare is refused test ===");
+
+        const ulong sid = 0x2E7UL;
+        const string lostUri = "https://lost-early.example.com";
+        const string helperAUri = "https://helper-a-early.example.com";
+        const string helperBUri = "https://helper-b-early.example.com";
+        const string deviceUri = "https://device-early.example.com";
+        using var helperA = MakeNode("helper-a", helperAUri);
+        using var helperB = MakeNode("helper-b", helperBUri);
+        ulong oldA, oldB;
+        uint version;
+        using (var lost = MakeNode("lost", lostUri, new NodeOptions(SecretId: sid)))
+        {
+            oldA = DoOrchestratorPair(helperA, helperA.Transport, lost, lost.Transport, 1UL);
+            oldB = DoOrchestratorPair(helperB, helperB.Transport, lost, lost.Transport, 2UL);
+            version = ProtectAcross(lost, lostUri, new[] { (helperA, helperAUri), (helperB, helperBUri) }, "early");
+        }
+
+        using var device = MakeNode("device", deviceUri, new NodeOptions(SecretId: sid));
+        ulong recoveryA = DoOrchestratorPair(helperA, helperA.Transport, device, device.Transport, 100UL);
+        ulong recoveryB = DoOrchestratorPair(helperB, helperB.Transport, device, device.Transport, 101UL);
+        helperA.ChannelStore.LinkChannel(helperA.Protocol.SecretId, oldA, recoveryA);
+        helperB.ChannelStore.LinkChannel(helperB.Protocol.SecretId, oldB, recoveryB);
+        var scope = new[] { (device, deviceUri), (helperA, helperAUri), (helperB, helperBUri) };
+
+        device.Protocol.StartAsync(FlowKind.RecoverSecret, new RecoverSecretParams
+        {
+            SecretId = sid,
+            Version = version,
+        }).GetAwaiter().GetResult();
+        var recovered = PumpAll(scope).OfType<SecretRecoveredEvent>().FirstOrDefault()
+            ?? throw new InvalidOperationException("RecoverSecret must surface SecretRecovered");
+        device.Protocol.RestoreAsync(recovered.Secret, version, version, new[]
+        {
+            new KeepRecoveryChannel(RosterChannelId: oldA, RecoveryChannelId: recoveryA),
+            new KeepRecoveryChannel(RosterChannelId: oldB, RecoveryChannelId: recoveryB),
+        }).GetAwaiter().GetResult();
+
+        device.Protocol.StartAsync(FlowKind.Unpair, new UnpairParams
+        {
+            ChannelId = recoveryA,
+            LinkedChannelId = oldA,
+        }).GetAwaiter().GetResult();
+        var events = PumpAll(scope);
+        if (!events.OfType<UnpairRejectedEvent>().Any(e =>
+                e.ChannelId == oldA && e.Status == Org.Derecalliance.Derec.Protobuf.StatusEnum.Fail))
+            throw new InvalidOperationException(
+                $"the helper must refuse the linked unpair before a share is stored on the kept channel; got [{string.Join(", ", events.Select(e => e.EventType))}]");
+        if (!helperA.ShareStore.Load(helperA.Protocol.SecretId, oldA, Array.Empty<uint>()).Any())
+            throw new InvalidOperationException("the old channel must keep its share");
+        Console.WriteLine("  a linked unpair before the reshare → UnpairRejected(FAIL), old share kept  ✓");
+
+        Console.WriteLine("Orchestrator linked unpair before reshare is refused test passed.\n");
     }
 
     /// <summary>
@@ -2965,7 +3505,7 @@ internal static class Protocol
             throw new InvalidOperationException(
                 $"the recovered secret must list the two original helper channels; lists [{string.Join(", ", helperIds)}]");
 
-        var restoreEvents = device.Protocol.RestoreAsync(recovered.Secret, version, version).GetAwaiter().GetResult();
+        var restoreEvents = device.Protocol.RestoreAsync(recovered.Secret, version, version, Array.Empty<KeepRecoveryChannel>()).GetAwaiter().GetResult();
         var unpairStarted = restoreEvents.OfType<UnpairStartedEvent>().Select(e => e.ChannelId).ToList();
         if (!unpairStarted.Contains(recoveryA) || !unpairStarted.Contains(recoveryB))
             throw new InvalidOperationException(
@@ -2978,7 +3518,7 @@ internal static class Protocol
         {
             var row = pendingUnpairs.SingleOrDefault(r => r.ChannelId == recoveryChannel)
                 ?? throw new InvalidOperationException($"restore must record a PendingUnpair for {recoveryChannel}");
-            if (!row.DropOnRejection)
+            if (row.DropOnRejection != true)
                 throw new InvalidOperationException(
                     $"the PendingUnpair a restore records must carry DropOnRejection; {recoveryChannel} does not");
         }
@@ -3464,7 +4004,7 @@ internal static class Protocol
 
         const ulong secretId = 0x1D5UL;
         using var node = MakeNode("TypedIds", "https://typed-ids.example.com", new NodeOptions(SecretId: secretId));
-        node.Protocol.RestoreAsync(recovered.Secret, version: 3, newestVersion: 3).GetAwaiter().GetResult();
+        node.Protocol.RestoreAsync(recovered.Secret, version: 3, newestVersion: 3, keepRecoveryChannels: []).GetAwaiter().GetResult();
         if (node.ChannelStore.Load(secretId, max, 0) is null)
             throw new InvalidOperationException("restore must write the helper channel at u64::MAX");
         Console.WriteLine("  RestoreAsync accepted a helper channel at u64::MAX  ✓");
@@ -3485,7 +4025,7 @@ internal static class Protocol
         bool rejected = false;
         try
         {
-            JsonSerializer.Deserialize<DeRecEvent>("""{ "type": "Unpaired", "channel_id": "18446744073709551616" }""");
+            JsonSerializer.Deserialize<DeRecEvent>("""{ "type": "Unpaired", "channel_id": "18446744073709551616", "acknowledged": true }""");
         }
         catch (JsonException)
         {
@@ -3499,9 +4039,11 @@ internal static class Protocol
     }
 
     /// <summary>
-    /// A helper or member whose transports list is empty gets no channel:
+    /// A helper whose transports list is empty gets no channel:
     /// <see cref="DeRecProtocol.RestoreAsync"/> restores the rest of the roster
-    /// and reports each skipped entry as a <see cref="PeerNotRestoredEvent"/>.
+    /// and reports the skipped helper as a <see cref="PeerNotRestoredEvent"/>.
+    /// The replica group is never restored: every member, reachable or not, is
+    /// reported with <see cref="NotRestoredReason.ReplicaGroupDropped"/>.
     /// </summary>
     private static void RunPeerNotRestoredTest()
     {
@@ -3544,23 +4086,24 @@ internal static class Protocol
 
         const ulong secretId = 0x5E1UL;
         using var node = MakeNode("NotRestored", "https://not-restored.example.com", new NodeOptions(SecretId: secretId));
-        var events = node.Protocol.RestoreAsync(secret, version: 2, newestVersion: 2).GetAwaiter().GetResult();
+        var events = node.Protocol.RestoreAsync(secret, version: 2, newestVersion: 2, keepRecoveryChannels: []).GetAwaiter().GetResult();
         var skipped = events.OfType<PeerNotRestoredEvent>().ToList();
-        if (skipped.Count != 2
+        if (skipped.Count != 3
             || skipped[0].ChannelId != 12 || skipped[0].ReplicaId is not null
+            || skipped[0].Reason != NotRestoredReason.NoTransports
             || skipped[1].ChannelId != 21 || skipped[1].ReplicaId != 0xBEEF
-            || skipped.Any(e => e.Reason != NotRestoredReason.NoTransports))
+            || skipped[2].ChannelId != 21 || skipped[2].ReplicaId != 0xCAFE
+            || skipped.Skip(1).Any(e => e.Reason != NotRestoredReason.ReplicaGroupDropped))
             throw new InvalidOperationException(
-                $"expected the helper and the member without endpoints, got [{string.Join(", ", events)}]");
+                $"expected the helper without endpoints and both members dropped in roster order, got [{string.Join(", ", events)}]");
         if (node.ChannelStore.Load(secretId, 11, 0) is null)
             throw new InvalidOperationException("the reachable helper must be restored");
         if (node.ChannelStore.Load(secretId, 12, 0) is not null)
             throw new InvalidOperationException("no channel may be written for a helper with no endpoint");
-        if (node.ChannelStore.Load(secretId, 21, 0xCAFE) is null)
-            throw new InvalidOperationException("the reachable member must be restored");
-        if (node.ChannelStore.Load(secretId, 21, 0xBEEF) is not null)
-            throw new InvalidOperationException("no record may be written for a member with no endpoint");
-        Console.WriteLine("  RestoreAsync skips peers with no endpoint and reports each one  ✓");
+        if (node.ChannelStore.Load(secretId, 21, 0xCAFE) is not null
+            || node.ChannelStore.Load(secretId, 21, 0xBEEF) is not null)
+            throw new InvalidOperationException("no replica member may be written");
+        Console.WriteLine("  RestoreAsync skips a helper with no endpoint and drops every replica member  ✓");
 
         Console.WriteLine("PeerNotRestored test passed.\n");
     }
@@ -3641,7 +4184,8 @@ internal static class Protocol
         var rejected = owner.Protocol.ProcessAsync(helperA.Transport.DrainOne()).GetAwaiter().GetResult()
             .OfType<ShareRejectedEvent>().SingleOrDefault()
             ?? throw new InvalidOperationException("owner must emit ShareRejected");
-        if (rejected.ChannelId != channelA || rejected.Status != status || rejected.Memo != "over quota")
+        if (rejected.ChannelId != channelA || rejected.Reason != ShareRejectReason.Refused
+            || rejected.Status != status || rejected.Memo != "over quota")
             throw new InvalidOperationException(
                 $"ShareRejected mismatch: channel={rejected.ChannelId} status={rejected.Status} memo={rejected.Memo}");
         Console.WriteLine($"  RejectAsync(SizeLimitExceeded) → ShareRejected(status={rejected.Status})  ✓");
@@ -3782,6 +4326,7 @@ internal static class Protocol
         dtoType.GetProperty("Version")!.SetValue(dto, 7u);
         dtoType.GetProperty("NewestVersion")!.SetValue(dto, 9u);
         dtoType.GetProperty("RecoveredSecret")!.SetValue(dto, secret);
+        dtoType.GetProperty("KeepRecoveryChannels")!.SetValue(dto, Array.Empty<KeepRecoveryChannel>());
         AssertSection(fixture, "restore", JsonSerializer.Serialize(dto, dtoType, DeRecJsonOptions.Wire));
 
         // Rust omits an empty communication_info map; a null one is omitted too.
@@ -3812,7 +4357,7 @@ internal static class Protocol
             Org.Derecalliance.Derec.Protobuf.StatusEnum.SizeLimitExceeded;
         var events = new (string Json, Func<DeRecEvent, Org.Derecalliance.Derec.Protobuf.StatusEnum> Status)[]
         {
-            ("""{ "type": "ShareRejected", "channel_id": "1", "version": 1, "status": 3, "memo": "m" }""",
+            ("""{ "type": "ShareRejected", "channel_id": "1", "version": 1, "reason": "Refused", "status": 3, "memo": "m" }""",
                 e => ((ShareRejectedEvent)e).Status),
             ("""{ "type": "ShareRefused", "channel_id": "1", "version": 1, "status": 3, "memo": "m" }""",
                 e => ((ShareRefusedEvent)e).Status),
@@ -3914,6 +4459,16 @@ internal static class Protocol
             || pr.Message != "replica id 7 is already in use by another member of the group")
             throw new InvalidOperationException($"PairingRefused mismatch: {pr}");
         Console.WriteLine("  PairingRefused(ReplicaIdConflict) decodes channel, status, memo, error_code, message  ✓");
+
+        var versionRefused = """{ "type": "PairingRefused", "channel_id": "8", "status": 15, "memo": "the sender's protocol version is not supported", "error_code": "incompatible_protocol_version", "message": "the peer speaks protocol version 0.9, which this device does not accept" }""";
+        var vr = JsonSerializer.Deserialize<DeRecEvent>(versionRefused) as PairingRefusedEvent
+            ?? throw new InvalidOperationException($"must parse as PairingRefusedEvent: {versionRefused}");
+        if (vr.ChannelId != 8 || vr.Status != Org.Derecalliance.Derec.Protobuf.StatusEnum.IncompatibleProtocolVersion
+            || vr.Memo != "the sender's protocol version is not supported"
+            || vr.ErrorCode != "incompatible_protocol_version"
+            || vr.Message != "the peer speaks protocol version 0.9, which this device does not accept")
+            throw new InvalidOperationException($"PairingRefused mismatch: {vr}");
+        Console.WriteLine("  PairingRefused(IncompatibleProtocolVersion) decodes channel, status, memo, error_code, message  ✓");
 
         Console.WriteLine("Response guarantee event parse test passed.\n");
     }
@@ -4519,18 +5074,19 @@ internal static class Protocol
             throw new InvalidOperationException("NoKeys pair: channel id mismatch on both sides");
         ulong longTermId = ownerPairing.ChannelId;
 
+        string fingerprint = owner.Protocol.GetFingerprintAsync(longTermId).GetAwaiter().GetResult();
         try
         {
             owner.Protocol
-                .VerifyFingerprintAsync(longTermId, "0000-0000-0000-0000")
+                .VerifyFingerprintAsync(longTermId, fingerprint + "\0junk")
                 .GetAwaiter().GetResult();
             throw new InvalidOperationException(
-                "verifyFingerprint must fail for a wrong fingerprint");
+                "verifyFingerprint must fail for a fingerprint with a NUL-joined suffix");
         }
         catch (DeRecException e) when (e.Code == DeRecCode.FingerprintMismatch
                                        && e.Category == DeRecCategory.Pairing
                                        && e.ChannelId == longTermId) { }
-        Console.WriteLine("  verifyFingerprint(wrong) on a Pending NoKeys channel fails with FingerprintMismatch  ✓");
+        Console.WriteLine("  verifyFingerprint(correct + NUL suffix) on a Pending NoKeys channel fails with FingerprintMismatch  ✓");
 
         if (owner.ChannelStore.Load(owner.Protocol.SecretId, longTermId, 0) is not null)
             throw new InvalidOperationException("verifyFingerprint(wrong) must remove the owner's channel record");
@@ -4661,6 +5217,8 @@ internal static class Protocol
             ?? throw new InvalidOperationException("helper must emit Unpaired");
         if (helperUnpaired.ChannelId != rekeyedId)
             throw new InvalidOperationException("Helper.Unpaired channel id mismatch");
+        if (!helperUnpaired.Acknowledged)
+            throw new InvalidOperationException("Helper.Unpaired must be acknowledged: the helper answered Ok");
 
         byte[] unpairResponse = helper.Transport.DrainOne();
         var ownerEvents = owner.Protocol.ProcessAndAcceptAllAsync(unpairResponse).GetAwaiter().GetResult();
@@ -4668,6 +5226,8 @@ internal static class Protocol
             ?? throw new InvalidOperationException("owner must emit Unpaired");
         if (ownerUnpaired.ChannelId != rekeyedId)
             throw new InvalidOperationException("Owner.Unpaired channel id mismatch");
+        if (!ownerUnpaired.Acknowledged)
+            throw new InvalidOperationException("Owner.Unpaired must be acknowledged: the helper answered Ok");
 
         // Both sides have dropped their channel records.
         if (helper.ChannelStore.Load(helper.Protocol.SecretId, rekeyedId, 0) is not null)
@@ -4678,6 +5238,14 @@ internal static class Protocol
         Console.WriteLine($"  unpair channel_id={rekeyedId} → Unpaired on both sides + channel records dropped  ✓");
         Console.WriteLine("Orchestrator unpair flow test passed.");
     }
+
+    private static readonly string[] ReservedInfoKeys =
+    {
+        "derec.min_protocol_version",
+        "derec.protocol_version",
+        "derec.deprecated_below",
+        "derec.key_rotation",
+    };
 
     /// <summary>
     /// Asserts the `UpdateChannelInfo` flow end-to-end: owner mutates
@@ -4735,8 +5303,9 @@ internal static class Protocol
             throw new InvalidOperationException(
                 $"UpdatedTransports must be the announced endpoints; got [{string.Join(", ", updatePrompt.UpdatedTransports ?? Array.Empty<TransportProtocol>())}]");
         if (updatePrompt.UpdatedCommunicationInfo is not { } announcedInfo
-            || announcedInfo.Count != newInfo.Count
-            || newInfo.Any(kv => !announcedInfo.TryGetValue(kv.Key, out var got) || got != kv.Value))
+            || announcedInfo.Keys.Count(k => !k.StartsWith("derec.", StringComparison.Ordinal)) != newInfo.Count
+            || newInfo.Any(kv => !announcedInfo.TryGetValue(kv.Key, out var got) || got != kv.Value)
+            || ReservedInfoKeys.Any(k => (k != "derec.protocol_version") != announcedInfo.ContainsKey(k)))
             throw new InvalidOperationException("UpdatedCommunicationInfo must be the announced map");
         Console.WriteLine("  helper's ActionRequired(UpdateChannelInfo) shows the announced endpoints + info  ✓");
         var helperUpdated = helperEvents.OfType<ChannelInfoUpdatedEvent>().FirstOrDefault()
@@ -4765,6 +5334,11 @@ internal static class Protocol
             if (!helperChannel.CommunicationInfo.TryGetValue(k, out var stored) || stored != v)
                 throw new InvalidOperationException(
                     $"helper's stored CommunicationInfo[{k}] must mirror the announced map; got {stored ?? "<null>"}");
+        }
+        foreach (var k in ReservedInfoKeys)
+        {
+            if (!helperChannel.CommunicationInfo.ContainsKey(k))
+                throw new InvalidOperationException($"helper's stored CommunicationInfo must carry {k}");
         }
         Console.WriteLine("  helper's stored Transport.Uri + CommunicationInfo mirror the update  ✓");
 
@@ -4865,6 +5439,126 @@ internal static class Protocol
             .Select(e => (e.ChannelId, e.Version))
             .OrderBy(s => s.ChannelId)
             .ToList();
+
+    /// <summary>
+    /// The channel of every <c>SecretsDiscovered</c> event in
+    /// <paramref name="events"/>, ordered by channel id. Mirrors the Rust
+    /// binding's <c>discovered_from</c>.
+    /// </summary>
+    private static List<ulong> DiscoveredFrom(IEnumerable<DeRecEvent> events) =>
+        events.OfType<SecretsDiscoveredEvent>()
+            .Select(e => e.ChannelId)
+            .OrderBy(c => c)
+            .ToList();
+
+    /// <summary>
+    /// Start a <c>ProtectSecret</c> round of <paramref name="payload"/>.
+    /// Mirrors the Rust binding's <c>protect_now</c>.
+    /// </summary>
+    private static void ProtectNow(Node owner, string payload) =>
+        owner.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+        {
+            Secrets = new[]
+            {
+                new UserSecret
+                {
+                    Id = new byte[] { 0x42 },
+                    Name = "secret",
+                    Data = Encoding.UTF8.GetBytes(payload),
+                },
+            },
+        }).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Pair the last node of <paramref name="scope"/> with
+    /// <paramref name="owner"/> and deliver everything that follows, keeping
+    /// every event any node reports. Returns the long-term channel and those
+    /// events. Mirrors the Rust binding's <c>pair_and_settle</c>.
+    /// </summary>
+    private static (ulong ChannelId, List<DeRecEvent> Events) PairAndSettle(
+        Node owner, (Node Node, string Uri)[] scope, ulong channelId)
+    {
+        HelperStartPair(owner, scope[^1].Node, channelId);
+        var events = PumpAll(scope);
+        var completed = events.OfType<PairingCompletedEvent>()
+            .FirstOrDefault(e => e.PairingChannelId == channelId)
+            ?? throw new InvalidOperationException(
+                $"the pairing on {channelId} must complete, got ["
+                + string.Join(", ", events.Select(e => e.EventType)) + "]");
+        return (completed.ChannelId, events);
+    }
+
+    /// <summary>
+    /// With sharing after pairing off and Discovery after pairing on, a new
+    /// helper is asked for its catalog instead of being shared with, and the
+    /// application shares once the helper has answered. Mirrors the Rust
+    /// binding's <c>run_confirm_then_share_flow</c>.
+    /// </summary>
+    private static void RunOrchestratorConfirmThenShareFlowTest()
+    {
+        Console.WriteLine("=== Orchestrator confirm-then-share flow test ===");
+
+        const string ownerUri = "https://owner.example.com";
+        const string helperAUri = "https://helper-a.example.com";
+        const string helperBUri = "https://helper-b.example.com";
+        const string helperCUri = "https://helper-c.example.com";
+
+        using var owner = MakeNode("Owner", ownerUri,
+            new NodeOptions(SharingAfterPairing: false, DiscoveryAfterPairing: true));
+        using var helperA = MakeNode("HelperA", helperAUri);
+        using var helperB = MakeNode("HelperB", helperBUri);
+        using var helperC = MakeNode("HelperC", helperCUri);
+        ulong secretId = owner.Protocol.SecretId;
+
+        static string Describe(List<(ulong ChannelId, uint Version)> stored) =>
+            "[" + string.Join(", ", stored.Select(s => $"{s.ChannelId}@v{s.Version}")) + "]";
+        static void AssertDiscoveredFrom(List<DeRecEvent> events, ulong channelId, string label)
+        {
+            var discovered = DiscoveredFrom(events);
+            if (discovered.Count != 1 || discovered[0] != channelId)
+                throw new InvalidOperationException(
+                    $"{label}'s pairing must be confirmed by SecretsDiscovered from it only (channel {channelId}), got ["
+                    + string.Join(", ", discovered) + "]");
+        }
+        static void AssertStored(List<(ulong ChannelId, uint Version)> stored, List<(ulong ChannelId, uint Version)> expected)
+        {
+            if (!stored.SequenceEqual(expected))
+                throw new InvalidOperationException(
+                    $"expected stored shares {Describe(expected)}, got {Describe(stored)}");
+        }
+
+        var (channelA, eventsA) = PairAndSettle(owner, new[] { (owner, ownerUri), (helperA, helperAUri) }, 1UL);
+        var (channelB, eventsB) = PairAndSettle(owner,
+            new[] { (owner, ownerUri), (helperA, helperAUri), (helperB, helperBUri) }, 2UL);
+        AssertDiscoveredFrom(eventsA, channelA, "helper-a");
+        AssertDiscoveredFrom(eventsB, channelB, "helper-b");
+
+        ProtectNow(owner, "first");
+        var first = StoredVersions(PumpAll(new[] { (owner, ownerUri), (helperA, helperAUri), (helperB, helperBUri) }));
+        AssertStored(first, new List<(ulong, uint)> { (channelA, 1u), (channelB, 1u) }.OrderBy(s => s.Item1).ToList());
+
+        var (channelC, confirmation) = PairAndSettle(owner, new[]
+        {
+            (owner, ownerUri), (helperA, helperAUri), (helperB, helperBUri), (helperC, helperCUri),
+        }, 3UL);
+        AssertDiscoveredFrom(confirmation, channelC, "helper-c");
+        if (StoredVersions(confirmation).Count != 0)
+            throw new InvalidOperationException(
+                "a pairing shares nothing while sharing after pairing is off, got "
+                + Describe(StoredVersions(confirmation)));
+        AssertLatestVersion(owner, secretId, 1);
+
+        ProtectNow(owner, "second");
+        var second = StoredVersions(PumpAll(new[]
+        {
+            (owner, ownerUri), (helperA, helperAUri), (helperB, helperBUri), (helperC, helperCUri),
+        }));
+        AssertStored(second, new List<(ulong, uint)> { (channelA, 2u), (channelB, 2u), (channelC, 2u) }
+            .OrderBy(s => s.Item1).ToList());
+
+        Console.WriteLine("  pairing confirmed through Discovery, then shared once by the application  ✓");
+        Console.WriteLine("Orchestrator confirm-then-share flow test passed.");
+    }
 
     /// <summary>
     /// A publish the library starts on its own runs only once the helpers
@@ -4984,7 +5678,7 @@ internal static class Protocol
                 "nothing is published before the helper acknowledges, got ["
                 + string.Join(", ", started.Select(e => e.EventType)) + "]");
         var events = PumpAll(allScope);
-        if (!events.OfType<UnpairedEvent>().Any(e => e.ChannelId == channelC))
+        if (!events.OfType<UnpairedEvent>().Any(e => e.ChannelId == channelC && e.Acknowledged))
             throw new InvalidOperationException(
                 "expected Unpaired for helper-c, got ["
                 + string.Join(", ", events.Select(e => e.EventType)) + "]");
@@ -5688,7 +6382,7 @@ internal static class Protocol
         // tracking shares restore does not write, so restore is refused.
         try
         {
-            bob.Protocol.RestoreAsync(joined.Secret, v2, v2).GetAwaiter().GetResult();
+            bob.Protocol.RestoreAsync(joined.Secret, v2, v2, []).GetAwaiter().GetResult();
             throw new InvalidOperationException("a synced destination is already provisioned; restore must refuse it");
         }
         catch (DeRecException e) when (e.Code == DeRecCode.AlreadyRestored) { }
@@ -6691,7 +7385,6 @@ internal static class Protocol
         return all;
     }
 
-
     /// <summary>
     /// In-memory peer composed of fresh stores + a recording transport
     /// + the <see cref="DeRecProtocol"/> built on top. Mirrors the
@@ -6728,7 +7421,10 @@ internal static class Protocol
         bool? AutoRespondOnFailure = null,
         Timeouts? Timeouts = null,
         TransportProtocol[]? OwnTransports = null,
-        bool? KeyRotation = null);
+        KeyRotation? KeyRotation = null,
+        bool? SharingAfterPairing = null,
+        bool? DiscoveryAfterPairing = null,
+        ProtocolVersion? MinProtocolVersion = null);
 
     private const int DefaultThreshold = 2;
 
@@ -6792,7 +7488,6 @@ internal static class Protocol
 
         Console.WriteLine("Orchestrator unsafe_connection config test passed.");
     }
-
 
     /// <summary>
     /// The two newest flows must be reachable with a typed params record that
@@ -6892,10 +7587,16 @@ internal static class Protocol
             builder = builder.WithParameterRange(range);
         if (options.AutoRespondOnFailure is bool autoRespond)
             builder = builder.WithAutoRespondOnFailure(autoRespond);
-        if (options.KeyRotation is bool keyRotation)
+        if (options.KeyRotation is { } keyRotation)
             builder = builder.WithKeyRotation(keyRotation);
+        if (options.MinProtocolVersion is { } minProtocolVersion)
+            builder = builder.WithMinProtocolVersion(minProtocolVersion.Major, minProtocolVersion.Minor);
         if (options.Timeouts is Timeouts timeouts)
             builder = builder.WithTimeouts(timeouts);
+        if (options.SharingAfterPairing is bool sharingAfterPairing)
+            builder = builder.WithSharingAfterPairing(sharingAfterPairing);
+        if (options.DiscoveryAfterPairing is bool discoveryAfterPairing)
+            builder = builder.WithDiscoveryAfterPairing(discoveryAfterPairing);
 
         return new Node(builder.Build(), transport, channelStore, shareStore, secretStore, userSecretStore, stateStore);
     }
@@ -7083,6 +7784,32 @@ internal static class Protocol
                 .WithStateStore(new InMemoryStateStore())
                 .WithTransport(new RecordingTransport())
                 .WithThreshold(DefaultThreshold);
+
+        try
+        {
+            using var _ = new DeRecProtocolBuilder(DefaultTestSecretId)
+                .WithChannelStore(new InMemoryChannelStore())
+                .WithSecretStore(new InMemorySecretStore())
+                .WithUserSecretStore(new InMemoryUserSecretStore())
+                .WithStateStore(new InMemoryStateStore())
+                .WithTransport(new RecordingTransport())
+                .Build();
+            throw new InvalidOperationException("Build() without a share store must fail");
+        }
+        catch (DeRecException e) when (e.Category == DeRecCategory.InvalidInput
+                                       && e.Code == DeRecCode.InvalidInput) { }
+        Console.WriteLine("  Build() without a share store fails with Input/InvalidInput  ✓");
+
+        using (var contactNode = MakeNode("Contact", "https://contact.example.com"))
+        {
+            try
+            {
+                contactNode.Protocol.CreateContactAsync(1, (ContactMode)(-1)).GetAwaiter().GetResult();
+                throw new InvalidOperationException("CreateContactAsync with contact mode -1 must fail");
+            }
+            catch (DeRecException e) when (e.Code == DeRecCode.FfiInvalidEnum) { }
+        }
+        Console.WriteLine("  a negative contact mode reaches the library as FfiInvalidEnum  ✓");
 
         // ParameterRange reaches the library. Bounds that cannot intersect any
         // peer range would still build — this only proves the field is
@@ -7312,6 +8039,9 @@ internal static class Protocol
         // means an application branching on a code takes the wrong branch,
         // which no other test would catch.
         if (DeRecCode.ReplicaIdConflict != 16
+            || DeRecCode.IncompatibleProtocolVersion != 18
+            || DeRecCode.UnsupportedByPeer != 19
+            || DeRecCode.IncompatibleKeyRotation != 50
             || DeRecCode.NoUsableEndpoint != 121
             || DeRecCode.RoleMismatch != 11
             || DeRecCode.MalformedRecoveredSecret != 86
@@ -7385,7 +8115,7 @@ internal static class Protocol
             || full.ParameterRange?.MaxUnresponsiveDeletionTimeout != 9007199254740993L
             || full.AutoAccept is not { Pairing: true, PrePair: false, StoreShare: true, Unpair: true }
             || full.AutoRespondOnFailure != true
-            || full.KeyRotation != true
+            || full.KeyRotation != KeyRotation.Preferred
             || full.AutoReplyTo != true
             || full.UnpairAck != UnpairAck.NotRequired
             || full.UnsafeConnection != false

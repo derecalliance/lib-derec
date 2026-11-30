@@ -6,6 +6,7 @@
 #include <jsi/jsi.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -44,8 +45,51 @@ struct ProcessFailureDetails {
                                   const std::vector<uint8_t>& conflictingChannelIdsJson,
                                   const ProcessFailureDetails& process);
 
+/// Throw the error an argument check in this bridge raises: the same
+/// structured shape as `throwDeRecError`, with category `ffi`, code
+/// `invalid_input` and `message` naming the argument. Raised only for an
+/// argument of the wrong type, or outside its C type's range.
+[[noreturn]] void throwArgumentError(facebook::jsi::Runtime& rt, const std::string& message);
+
+/// Refuse a call with fewer than `required` arguments, via
+/// `throwArgumentError`.
+void requireArgs(facebook::jsi::Runtime& rt, const char* name, size_t count, size_t required);
+
+/// Read the integer argument `argument` of `name`: a `bigint` or `number`
+/// holding an integer in `0..=max`. Anything else is refused via
+/// `throwArgumentError`, so a value is never truncated, rounded or wrapped.
+uint64_t asScalarInteger(facebook::jsi::Runtime& rt,
+                         const char* name,
+                         const char* argument,
+                         const facebook::jsi::Value& value,
+                         uint64_t max);
+
+/// Read the C `int32_t` argument `argument` of `name`: a `bigint` or
+/// `number` holding an integer in `-2147483648..=2147483647`, forwarded
+/// unchanged for the core to judge. Anything else is refused via
+/// `throwArgumentError`.
+int32_t asI32Arg(facebook::jsi::Runtime& rt,
+                 const char* name,
+                 const char* argument,
+                 const facebook::jsi::Value& value);
+
+/// Read the string argument `argument` of `name` as UTF-8; anything but a
+/// string is refused via `throwArgumentError`.
+std::string asStringArg(facebook::jsi::Runtime& rt,
+                        const char* name,
+                        const char* argument,
+                        const facebook::jsi::Value& value);
+
+/// Read the boolean argument `argument` of `name`; anything but a boolean is
+/// refused via `throwArgumentError`.
+bool asBoolArg(facebook::jsi::Runtime& rt,
+               const char* name,
+               const char* argument,
+               const facebook::jsi::Value& value);
+
 /// Read an `ArrayBuffer` or typed-array argument as a byte range.
-/// Returns `{nullptr, 0}` for `null`/`undefined`.
+/// Returns `{nullptr, 0}` for `null`/`undefined`; any other value is refused
+/// via `throwArgumentError`.
 struct ByteView {
   const uint8_t* ptr;
   size_t len;
@@ -57,7 +101,6 @@ facebook::jsi::Value toArrayBuffer(facebook::jsi::Runtime& rt,
                                     const uint8_t* bytes,
                                     size_t len);
 
-/// Read a `bigint` or `number` argument as a `uint64_t`.
 /// A genuine `Uint8Array` holding a copy of `bytes`.
 facebook::jsi::Value toUint8ArrayVal(facebook::jsi::Runtime& rt,
                                      const uint8_t* bytes,
@@ -65,6 +108,8 @@ facebook::jsi::Value toUint8ArrayVal(facebook::jsi::Runtime& rt,
 facebook::jsi::Value toUint8ArrayVal(facebook::jsi::Runtime& rt,
                                      const std::vector<uint8_t>& bytes);
 
+/// Read a `bigint` or `number` argument as a `uint64_t`; anything else is
+/// refused via `throwArgumentError`.
 uint64_t asU64(facebook::jsi::Runtime& rt, const facebook::jsi::Value& value);
 
 /// Install every stateless FFI primitive as a host function on `host`, named

@@ -18,8 +18,10 @@ use crate::interop::wasm::now_secs;
 use crate::primitives::sharing::response::validate_committed_share;
 use crate::protocol::DeRecUserSecretStore;
 use crate::protocol::context::{Exchange, Local};
+use crate::protocol::handlers::peer_version::with_higher_version;
 use crate::protocol::handlers::sharing::subshare_count;
 use crate::protocol::obligation::{Obligation, attempted, deliver, refused, reported};
+use crate::protocol::peer_capabilities::roster_communication_info;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{
     ChannelQuery, ChannelShare, ReplicaFilter, ReplicaMember, ReplicaRole, ReplicaSecretPayload,
@@ -479,37 +481,94 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
 ) -> Result<Option<(ChannelId, SharedKey)>> {
     let secret_id = local.secret_id;
     let secret = checked.secret;
-    use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel, UserSecrets};
+    use crate::protocol::types::{
+        ChannelRecord, ChannelStatus, HelperChannel, HelperFilter, UserSecrets,
+    };
 
+    let group = checked.group.as_ref().zip(secret.replicas.as_ref());
+    let mut records = Vec::new();
+    let mut rings = Vec::new();
+    let stored_helpers: HashMap<ChannelId, HelperChannel> = stores
+        .channels
+        .helpers_matching(secret_id, HelperFilter::default())
+        .await?
+        .into_iter()
+        .map(|h| (h.channel_id, h))
+        .collect();
     for (helper, key) in secret.helpers.iter().zip(&checked.helper_keys) {
         let channel_id = ChannelId(helper.channel_id);
-        stores
+        let mut communication_info = roster_communication_info(&helper.communication_info);
+        if let Some(row) = stored_helpers.get(&channel_id) {
+            communication_info = with_higher_version(communication_info, &row.communication_info);
+        }
+        records.push(ChannelRecord::Helper(HelperChannel {
+            channel_id,
+            transports: helper.transports.clone(),
+            communication_info,
+            peer_role: SenderKind::Helper,
+            status: ChannelStatus::Paired,
+            created_at: now_secs(),
+            weight: helper.effective_weight(),
+        }));
+        rings.push((
+            channel_id,
+            seated_ring(stores, secret_id, channel_id, key, version).await?,
+        ));
+    }
+    if let Some((group, roster)) = group {
+        let stored_members: HashMap<ReplicaId, ReplicaMember> = stores
             .channels
-            .save(
-                secret_id,
-                ChannelRecord::Helper(HelperChannel {
-                    channel_id,
-                    transports: helper.transports.clone(),
-                    communication_info: helper.communication_info.clone(),
-                    peer_role: SenderKind::Helper,
-                    status: ChannelStatus::Paired,
-                    created_at: now_secs(),
-                    weight: helper.effective_weight(),
-                }),
-            )
-            .await?;
-        seat_ring(stores, secret_id, channel_id, key, version).await?;
+            .replicas_matching(secret_id, ReplicaFilter::default())
+            .await?
+            .into_iter()
+            .map(|m| (m.replica_id, m))
+            .collect();
+        for (member, (replica_id, role)) in roster.members.iter().zip(&group.members) {
+            let handover_channel = if arrived_on != group.channel_id && *replica_id == sender {
+                Some(arrived_on)
+            } else {
+                stored_members
+                    .get(replica_id)
+                    .and_then(|m| m.handover_channel)
+            };
+            let mut communication_info = roster_communication_info(&member.communication_info);
+            if let Some(row) = stored_members.get(replica_id) {
+                communication_info =
+                    with_higher_version(communication_info, &row.communication_info);
+            }
+            records.push(ChannelRecord::Replica(ReplicaMember {
+                channel_id: group.channel_id,
+                replica_id: *replica_id,
+                transports: member.transports.clone(),
+                communication_info,
+                // The roster is authoritative, including for this device's
+                // own row: a joiner's provisional role from pairing is
+                // corrected here.
+                role: *role,
+                status: ChannelStatus::Paired,
+                created_at: now_secs(),
+                handover_channel,
+            }));
+        }
+        rings.push((
+            group.channel_id,
+            seated_ring(stores, secret_id, group.channel_id, &group.key, version).await?,
+        ));
+    }
+    stores.secrets.save_key_rings(secret_id, &rings).await?;
+    if !records.is_empty() {
+        stores.channels.save_many(secret_id, records).await?;
     }
 
     // Owner-side tracking shares, keyed exactly as the source keyed them so
     // the two devices agree on what each Helper was given. `secret_id` is the
     // local partition, not the sender's: the wire id names the secret, the
     // partition names the store this device reads back from.
-    for share in checked.shares {
-        stores
-            .shares
-            .save(
-                secret_id,
+    let tracking: Vec<(ChannelId, Share)> = checked
+        .shares
+        .iter()
+        .map(|share| {
+            (
                 ChannelId(share.channel_id),
                 Share {
                     secret_id,
@@ -522,49 +581,15 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
                     threshold: secret.threshold,
                 },
             )
-            .await?;
+        })
+        .collect();
+    if !tracking.is_empty() {
+        stores.shares.save_many(secret_id, tracking).await?;
     }
 
-    let (Some(group), Some(roster)) = (checked.group.as_ref(), secret.replicas.as_ref()) else {
+    let Some((group, _)) = group else {
         return Ok(None);
     };
-
-    let handover_channels: HashMap<ReplicaId, ChannelId> = stores
-        .channels
-        .replicas_matching(secret_id, ReplicaFilter::default())
-        .await?
-        .into_iter()
-        .filter_map(|m| m.handover_channel.map(|h| (m.replica_id, h)))
-        .collect();
-
-    for (member, (replica_id, role)) in roster.members.iter().zip(&group.members) {
-        let handover_channel = if arrived_on != group.channel_id && *replica_id == sender {
-            Some(arrived_on)
-        } else {
-            handover_channels.get(replica_id).copied()
-        };
-        stores
-            .channels
-            .save(
-                secret_id,
-                ChannelRecord::Replica(ReplicaMember {
-                    channel_id: group.channel_id,
-                    replica_id: *replica_id,
-                    transports: member.transports.clone(),
-                    communication_info: member.communication_info.clone(),
-                    // The roster is authoritative, including for this device's
-                    // own row: a joiner's provisional role from pairing is
-                    // corrected here.
-                    role: *role,
-                    status: ChannelStatus::Paired,
-                    created_at: now_secs(),
-                    handover_channel,
-                }),
-            )
-            .await?;
-    }
-
-    seat_ring(stores, secret_id, group.channel_id, &group.key, version).await?;
 
     // Members present in this roster are up to date. Anything flagged as
     // leaving and now absent has completed its departure — reconciled by the
@@ -586,25 +611,25 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
     Ok(Some((group.channel_id, group.key.key.clone())))
 }
 
-/// Write `key` as the newest key of `channel_id`, with `version` pinned to
-/// its epoch and no other pin: this device holds only the copy it applies.
-/// A ring already past that epoch keeps its newer key and holds `key` as the
-/// pinned older one.
-async fn seat_ring<S: StoreSet>(
+/// The ring that makes `key` the newest key of `channel_id`, with `version`
+/// pinned to its epoch and no other pin: this device holds only the copy it
+/// applies. A ring already past that epoch keeps its newer key and holds
+/// `key` as the pinned older one.
+async fn seated_ring<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     secret_id: u64,
     channel_id: ChannelId,
     key: &ChannelKey,
     version: u32,
-) -> Result<()> {
-    let ring = match stores.secrets.key_ring(secret_id, channel_id).await? {
-        Some(held) if held.epoch() > key.epoch => held.retain_pins(|_| false).pinned(version, key),
-        _ => crate::protocol::KeyRing::restored(key, version),
-    };
-    stores
-        .secrets
-        .save_key_ring(secret_id, channel_id, &ring)
-        .await
+) -> Result<crate::protocol::KeyRing> {
+    Ok(
+        match stores.secrets.key_ring(secret_id, channel_id).await? {
+            Some(held) if held.epoch() > key.epoch => {
+                held.retain_pins(|_| false).pinned(version, key)
+            }
+            _ => crate::protocol::KeyRing::restored(key, version),
+        },
+    )
 }
 
 /// Inbound `StoreShareRequest` on a **replica** channel. The payload
@@ -1166,15 +1191,17 @@ mod tests {
     use crate::protocol::handlers::sharing::build_secret;
     use crate::protocol::tests::{InMemChannelStore, LocalFixture, StoreRig, run_async};
     use crate::protocol::types::{
-        ChannelQuery, ChannelRecord, ChannelStatus, ReplicaFilter, ReplicaMember, ReplicaRole,
-        ReplicaSecretPayload, Secret,
+        ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, HelperInfo, ReplicaFilter,
+        ReplicaInfo, ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret,
     };
+    use crate::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
     use crate::protocol::{DeRecChannelStore, DeRecEvent};
+    use crate::protocol_version::{CURRENT, ProtocolVersion};
     use crate::transport;
     use crate::types::{ChannelId, ReplicaId};
     use derec_proto::{
-        DeRecResult, Protocol, StatusEnum, StoreShareRequestMessage, StoreShareResponseMessage,
-        TransportProtocol,
+        DeRecResult, Protocol, SenderKind, StatusEnum, StoreShareRequestMessage,
+        StoreShareResponseMessage, TransportProtocol,
     };
     use prost::Message;
     use std::collections::HashMap;
@@ -1202,7 +1229,7 @@ mod tests {
                     channel_id: GROUP_CHANNEL,
                     replica_id: ReplicaId(replica_id),
                     transports: vec![endpoint(uri)],
-                    communication_info: HashMap::new(),
+                    communication_info: current_version_info(),
                     role,
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -1211,6 +1238,12 @@ mod tests {
             )
             .await
             .expect("seed member");
+    }
+
+    /// What a peer speaking this device's version has stored, so an inbound
+    /// message raises nothing.
+    fn current_version_info() -> HashMap<String, String> {
+        HashMap::from([(DEREC_PROTOCOL_VERSION_KEY.to_owned(), CURRENT.to_string())])
     }
 
     /// A Destination hydrating a roster uses each stored endpoint verbatim.
@@ -1331,6 +1364,72 @@ mod tests {
         });
     }
 
+    /// Hydrating a roster writes every channel record, helpers and members
+    /// alike, in one channel-store call, and every key ring, the group's
+    /// included, in one secret-store call.
+    #[test]
+    fn hydrate_writes_channels_and_key_rings_in_one_call_per_store() {
+        run_async(async {
+            use crate::extensions::secret_store::SecretStoreExt as _;
+            use crate::protocol::types::{HelperInfo, ReplicaInfo, Replicas};
+            let lf = LocalFixture::new(SECRET_ID);
+            let helper = |channel_id: u64| HelperInfo {
+                channel_id,
+                transports: vec![endpoint("https://helper.example")],
+                shared_key: vec![channel_id as u8; 32],
+                communication_info: HashMap::new(),
+                weight: 1,
+                key_epoch: 0,
+            };
+            let secret = Secret {
+                helpers: vec![helper(11), helper(12)],
+                secrets: Vec::new(),
+                replicas: Some(Replicas {
+                    channel_id: 21,
+                    members: vec![ReplicaInfo {
+                        replica_id: 0xCAFE,
+                        transports: vec![endpoint("https://replica.example")],
+                        role: ReplicaRole::Destination as i32,
+                        communication_info: HashMap::new(),
+                    }],
+                    shared_key: vec![0xCC; 32],
+                    key_epoch: 0,
+                }),
+                threshold: None,
+            };
+            let mut rig = StoreRig::new();
+
+            super::hydrate(
+                &mut rig.stores(),
+                &lf.local(),
+                (ChannelId(0), ReplicaId(0)),
+                4,
+                &super::check(&secret, &[]).expect("a well-formed roster"),
+                String::new(),
+                None,
+            )
+            .await
+            .expect("hydrates");
+
+            assert_eq!(*rig.channels.save_calls.lock().unwrap(), 0);
+            assert_eq!(*rig.channels.save_many_calls.lock().unwrap(), 1);
+            assert_eq!(*rig.secrets.save_calls.lock().unwrap(), 0);
+            assert_eq!(*rig.secrets.save_many_calls.lock().unwrap(), 1);
+            assert_eq!(rig.channels.helper_rows.lock().unwrap().len(), 2);
+            assert_eq!(rig.channels.member_rows.lock().unwrap().len(), 1);
+            for channel_id in [11, 12, 21] {
+                assert!(
+                    rig.secrets
+                        .key_ring(SECRET_ID, ChannelId(channel_id))
+                        .await
+                        .expect("read")
+                        .is_some(),
+                    "ring of {channel_id}"
+                );
+            }
+        });
+    }
+
     /// Hydration writes each Helper's roster weight into its channel, so a
     /// successor's publish gives it the same number of subshares. The
     /// protobuf default `0` comes from a sender that predates the field and
@@ -1383,6 +1482,95 @@ mod tests {
                     .expect("helper channel persisted");
                 assert_eq!(record.weight, expected, "helper {channel_id}");
             }
+        });
+    }
+
+    /// A roster row older than the version already stored for the same peer
+    /// does not lower it; a newer one raises it.
+    #[test]
+    fn hydrate_keeps_the_higher_stored_protocol_version() {
+        run_async(async {
+            const MEMBER: u64 = 0xCAFE;
+            let lf = LocalFixture::new(SECRET_ID);
+            let versioned = |version: &str| {
+                HashMap::from([(DEREC_PROTOCOL_VERSION_KEY.to_owned(), version.to_owned())])
+            };
+            let mut rig = StoreRig::new();
+            seed_member(
+                &mut rig.channels,
+                MEMBER,
+                ReplicaRole::Destination,
+                "https://replica.example",
+            )
+            .await;
+            rig.channels
+                .member_rows
+                .lock()
+                .unwrap()
+                .get_mut(&(SECRET_ID, MEMBER))
+                .unwrap()
+                .communication_info = versioned("1.0");
+            rig.channels
+                .save(
+                    SECRET_ID,
+                    ChannelRecord::Helper(HelperChannel {
+                        channel_id: ChannelId(11),
+                        transports: vec![endpoint("https://helper.example")],
+                        communication_info: versioned("0.1"),
+                        peer_role: SenderKind::Helper,
+                        status: ChannelStatus::Paired,
+                        created_at: 0,
+                        weight: 1,
+                    }),
+                )
+                .await
+                .expect("seed helper");
+            let secret = Secret {
+                helpers: vec![HelperInfo {
+                    channel_id: 11,
+                    transports: vec![endpoint("https://helper.example")],
+                    shared_key: vec![11; 32],
+                    communication_info: versioned("1.0"),
+                    weight: 1,
+                    key_epoch: 0,
+                }],
+                secrets: Vec::new(),
+                replicas: Some(Replicas {
+                    channel_id: GROUP_CHANNEL.0,
+                    members: vec![ReplicaInfo {
+                        replica_id: MEMBER,
+                        transports: vec![endpoint("https://replica.example")],
+                        role: ReplicaRole::Destination as i32,
+                        communication_info: versioned("0.1"),
+                    }],
+                    shared_key: vec![0xCC; 32],
+                    key_epoch: 0,
+                }),
+                threshold: None,
+            };
+
+            super::hydrate(
+                &mut rig.stores(),
+                &lf.local(),
+                (ChannelId(0), ReplicaId(0)),
+                4,
+                &super::check(&secret, &[]).expect("a well-formed roster"),
+                String::new(),
+                None,
+            )
+            .await
+            .expect("hydrates");
+
+            let member = rig.channels.member_rows.lock().unwrap()[&(SECRET_ID, MEMBER)].clone();
+            assert_eq!(
+                member.communication_info[DEREC_PROTOCOL_VERSION_KEY], "1.0",
+                "the roster says 0.1, the stored row 1.0"
+            );
+            let helper = rig.channels.helper_rows.lock().unwrap()[&(SECRET_ID, 11)].clone();
+            assert_eq!(
+                helper.communication_info[DEREC_PROTOCOL_VERSION_KEY], "1.0",
+                "the roster says 1.0, the stored row 0.1"
+            );
         });
     }
 
@@ -2142,6 +2330,12 @@ mod tests {
                     .get(&ChannelId(HELPER_CHANNEL))
                     .expect("share for helper"),
             );
+            let other_committed = Message::encode_to_vec(
+                split
+                    .shares
+                    .get(&ChannelId(HELPER_CHANNEL + 1))
+                    .expect("share for the other helper"),
+            );
 
             let lf = LocalFixture::with_replica(SECRET_ID, SELF_ID);
             let mut rig = StoreRig::new();
@@ -2176,14 +2370,24 @@ mod tests {
 
             let payload = ReplicaSecretPayload {
                 secret: Some(Secret {
-                    helpers: vec![HelperInfo {
-                        channel_id: HELPER_CHANNEL,
-                        transports: vec![endpoint("https://helper")],
-                        shared_key: vec![0xAA; 32],
-                        communication_info: HashMap::new(),
-                        weight: 1,
-                        key_epoch: 0,
-                    }],
+                    helpers: vec![
+                        HelperInfo {
+                            channel_id: HELPER_CHANNEL,
+                            transports: vec![endpoint("https://helper")],
+                            shared_key: vec![0xAA; 32],
+                            communication_info: HashMap::new(),
+                            weight: 1,
+                            key_epoch: 0,
+                        },
+                        HelperInfo {
+                            channel_id: HELPER_CHANNEL + 1,
+                            transports: vec![endpoint("https://other-helper")],
+                            shared_key: vec![0xBB; 32],
+                            communication_info: HashMap::new(),
+                            weight: 1,
+                            key_epoch: 0,
+                        },
+                    ],
                     secrets: Vec::new(),
                     replicas: Some(Replicas {
                         channel_id: GROUP_CHANNEL.0,
@@ -2206,10 +2410,16 @@ mod tests {
                     }),
                     threshold: None,
                 }),
-                shares: vec![ChannelShare {
-                    channel_id: HELPER_CHANNEL,
-                    committed_share: committed.clone(),
-                }],
+                shares: vec![
+                    ChannelShare {
+                        channel_id: HELPER_CHANNEL,
+                        committed_share: committed.clone(),
+                    },
+                    ChannelShare {
+                        channel_id: HELPER_CHANNEL + 1,
+                        committed_share: other_committed.clone(),
+                    },
+                ],
                 shared_key: Vec::new(),
                 version: VERSION,
                 author_replica_id: None,
@@ -2258,6 +2468,21 @@ mod tests {
                 stored[0].bytes, committed,
                 "the tracked bytes must be the same CommittedDeRecShare the helper \
                  received, since that is what the helper hashes"
+            );
+            let other = rig
+                .shares
+                .load(SECRET_ID, ChannelId(HELPER_CHANNEL + 1), &[VERSION])
+                .await
+                .expect("share store must answer");
+            assert_eq!(other.len(), 1);
+            assert_eq!(other[0].bytes, other_committed);
+            assert_eq!(
+                (
+                    *rig.shares.save_calls.lock().unwrap(),
+                    *rig.shares.save_many_calls.lock().unwrap()
+                ),
+                (0, 1),
+                "every tracking share is written in one call"
             );
         });
     }
@@ -2899,7 +3124,7 @@ mod tests {
                             channel_id: EPHEMERAL,
                             replica_id: ReplicaId(replica_id),
                             transports: vec![endpoint(uri)],
-                            communication_info: HashMap::new(),
+                            communication_info: current_version_info(),
                             role,
                             status: ChannelStatus::Paired,
                             created_at: 0,
@@ -2970,6 +3195,58 @@ mod tests {
                 user_secrets,
                 transport,
             }
+        }
+
+        /// A message from a peer whose stored version is older is reported
+        /// ahead of what the message itself produced, and raises only its
+        /// author: the installed copy rewrites every row from the roster, then
+        /// the author's row is raised to the version it spoke.
+        #[test]
+        fn a_peer_seen_at_a_higher_version_is_reported_first() {
+            run_async(async {
+                let mut rig = destination(true).await;
+                for id in [SOURCE, SELF_ID] {
+                    rig.channels
+                        .member_rows
+                        .lock()
+                        .unwrap()
+                        .get_mut(&(SECRET_ID, id))
+                        .unwrap()
+                        .communication_info = HashMap::new();
+                }
+                let committed = committed_share().encode_to_vec();
+                let share = payload(
+                    &[HELPER_CHANNEL],
+                    vec![ChannelShare {
+                        channel_id: HELPER_CHANNEL,
+                        committed_share: committed,
+                    }],
+                );
+
+                let events = rig.protocol.process(&push(share)).await.expect("hydrates");
+
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [
+                            DeRecEvent::PeerVersionChanged {
+                                channel_id: GROUP_CHANNEL,
+                                replica_id: Some(SOURCE),
+                                from,
+                                to,
+                            },
+                            DeRecEvent::ReplicaSecretInstalled { .. },
+                        ] if *from == ProtocolVersion::ZERO && *to == CURRENT
+                    ),
+                    "{events:?}"
+                );
+                let members = rig.channels.member_rows.lock().unwrap();
+                let stored = |id: u64| {
+                    members[&(SECRET_ID, id)].communication_info[DEREC_PROTOCOL_VERSION_KEY].clone()
+                };
+                assert_eq!(stored(SOURCE), CURRENT.to_string());
+                assert_eq!(stored(SELF_ID), ProtocolVersion::ZERO.to_string());
+            });
         }
 
         /// A joiner refusing its admission handover answers where the

@@ -41,6 +41,15 @@ func (m *mockChannelStore) Save(secretID uint64, record ChannelRecord) error {
 	return nil
 }
 
+func (m *mockChannelStore) SaveMany(secretID uint64, records []ChannelRecord) error {
+	for _, r := range records {
+		if err := m.Save(secretID, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *mockChannelStore) Remove(secretID, channelID, replicaID uint64) (bool, error) {
 	k := channelKey{channelID, replicaID}
 	_, ok := m.data[secretID][k]
@@ -110,6 +119,10 @@ func (m *mockSecretStore) Save(secretID, channelID uint64, value SecretValue) er
 	return nil
 }
 
+func (m *mockSecretStore) SaveMany(secretID uint64, entries []SecretValueEntry) error {
+	return nil
+}
+
 func (m *mockSecretStore) Remove(secretID, channelID uint64, kind SecretKind) error {
 	return nil
 }
@@ -135,6 +148,9 @@ func (m *mockShareStore) LatestVersion(secretID uint64) (uint32, bool, error) {
 	return 0, false, nil
 }
 func (m *mockShareStore) Save(secretID, channelID uint64, share Share) error {
+	return nil
+}
+func (m *mockShareStore) SaveMany(secretID uint64, entries []ShareEntry) error {
 	return nil
 }
 func (m *mockShareStore) RemoveChannel(secretID, channelID uint64) error {
@@ -172,6 +188,9 @@ var _ UserSecretStore = (*mockUserSecretStore)(nil)
 type mockStateStore struct{}
 
 func (m *mockStateStore) Save(secretID uint64, item StateItem) error {
+	return nil
+}
+func (m *mockStateStore) SaveMany(secretID uint64, items []StateItem) error {
 	return nil
 }
 func (m *mockStateStore) Load(secretID uint64, key StateKey) (StateItem, bool, error) {

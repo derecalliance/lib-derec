@@ -10,6 +10,7 @@
 //! those entries at the protocol boundary.
 
 use crate::{Error, Result};
+use std::collections::HashMap;
 
 /// Reserved key carrying the sender's decimal-encoded `replica_id` on
 /// replica-mode `PairRequest` / `PairResponse` envelopes.
@@ -38,6 +39,35 @@ pub fn decode_replica_id(s: &str) -> Result<u64> {
     s.parse::<u64>().map_err(|_| {
         Error::InvalidInput("CommunicationInfo `derec.replica_id` is not valid decimal u64")
     })
+}
+
+/// Reserved key carrying the lowest protocol version the sender accepts,
+/// as `"<major>.<minor>"`.
+pub const DEREC_MIN_PROTOCOL_VERSION_KEY: &str = "derec.min_protocol_version";
+
+/// Reserved key carrying the protocol version the sender speaks, as
+/// `"<major>.<minor>"`.
+pub const DEREC_PROTOCOL_VERSION_KEY: &str = "derec.protocol_version";
+
+/// Reserved key carrying the version below which the sender deprecates its
+/// peers, as `"<major>.<minor>"`.
+pub const DEREC_DEPRECATED_BELOW_KEY: &str = "derec.deprecated_below";
+
+/// Reserved key carrying the sender's key-rotation stance:
+/// `"enabled"` or `"disabled"`. An absent key means rotation is unsupported.
+pub const DEREC_KEY_ROTATION_KEY: &str = "derec.key_rotation";
+
+/// Whether `key` lies in the reserved `derec.` namespace.
+pub fn is_reserved_key(key: &str) -> bool {
+    key.starts_with("derec.")
+}
+
+/// The free-form entries of `map`: every reserved `derec.` key removed.
+pub fn strip_reserved(map: &HashMap<String, String>) -> HashMap<String, String> {
+    map.iter()
+        .filter(|(k, _)| !is_reserved_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -73,5 +103,22 @@ mod tests {
         assert!(decode_replica_id("42 ").is_err());
         // Empty string.
         assert!(decode_replica_id("").is_err());
+    }
+
+    #[test]
+    fn strip_reserved_drops_every_derec_key() {
+        let map = HashMap::from([
+            ("name".to_owned(), "x".to_owned()),
+            (DEREC_REPLICA_ID_KEY.to_owned(), "1".to_owned()),
+            (DEREC_MIN_PROTOCOL_VERSION_KEY.to_owned(), "0.0".to_owned()),
+            (DEREC_PROTOCOL_VERSION_KEY.to_owned(), "1.0".to_owned()),
+            (DEREC_DEPRECATED_BELOW_KEY.to_owned(), "0.0".to_owned()),
+            (DEREC_KEY_ROTATION_KEY.to_owned(), "enabled".to_owned()),
+            ("derec.future".to_owned(), "z".to_owned()),
+        ]);
+        assert_eq!(
+            strip_reserved(&map),
+            HashMap::from([("name".to_owned(), "x".to_owned())])
+        );
     }
 }

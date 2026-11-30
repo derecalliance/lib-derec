@@ -4,7 +4,7 @@
 use crate::{
     interop::wasm::{
         primitives::helpers::{parse_shared_key, parse_transport_protocol_list, to_js},
-        ts_bindings_utils::js_error_from_lib,
+        ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
     },
     primitives::verification::request,
 };
@@ -28,16 +28,20 @@ pub struct ExtractResult {
 
 #[wasm_bindgen(js_name = "verification_request_produce")]
 pub fn produce(
-    channel_id: u64,
-    secret_id: u64,
-    version: u32,
+    channel_id: i128,
+    secret_id: i128,
+    version: f64,
     shared_key: &[u8],
     // The epoch of `shared_key` in the channel's key chain, stamped into
     // the envelope's `sequence` so the receiver can pick the key.
-    epoch: u32,
+    epoch: f64,
     // Optional `TransportProtocol`. Pass null/undefined for no override.
     reply_to: JsValue,
 ) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
+    let secret_id = u64_arg(secret_id, "secret_id")?;
+    let version = u32_arg(version, "version")?;
+    let epoch = u32_arg(epoch, "epoch")?;
     let shared_key = parse_shared_key(shared_key)?;
     let reply_to_proto = parse_transport_protocol_list(reply_to)?;
     let result = request::produce(

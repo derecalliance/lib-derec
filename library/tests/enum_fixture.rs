@@ -22,7 +22,8 @@ use std::collections::BTreeSet;
 use std::fs;
 
 use derec_library::protocol::events::{
-    CorruptionReason, IgnoreReason, NotRestoredReason, PendingActionKind, VerifyFailureReason,
+    CorruptionReason, IgnoreReason, NotRestoredReason, PendingActionKind, RecoverFailureReason,
+    ReplicaSyncFailureReason, ShareRejectReason, VerifyFailureReason,
 };
 use derec_library::protocol::types::{ChannelStatus, ReplicaRole, SecretKind, StateKind};
 use derec_proto::{ContactMode, SenderKind, StatusEnum};
@@ -196,11 +197,15 @@ fn ignore_reason_fixture_is_complete() {
 
 #[test]
 fn not_restored_reason_fixture_is_complete() {
-    let all = [NotRestoredReason::NoTransports];
+    let all = [
+        NotRestoredReason::NoTransports,
+        NotRestoredReason::ReplicaGroupDropped,
+    ];
     let names: Vec<&str> = all
         .iter()
         .map(|r| match r {
             NotRestoredReason::NoTransports => "NoTransports",
+            NotRestoredReason::ReplicaGroupDropped => "ReplicaGroupDropped",
         })
         .collect();
     assert_matches_fixture("NotRestoredReason", &names);
@@ -222,6 +227,53 @@ fn verify_failure_reason_fixture_is_complete() {
         })
         .collect();
     assert_matches_fixture("VerifyFailureReason", &names);
+}
+
+#[test]
+fn recover_failure_reason_fixture_is_complete() {
+    let all = [
+        RecoverFailureReason::NoSharedKey,
+        RecoverFailureReason::DispatchFailed,
+        RecoverFailureReason::TimedOut,
+    ];
+    let names: Vec<&str> = all
+        .iter()
+        .map(|r| match r {
+            RecoverFailureReason::NoSharedKey => "NoSharedKey",
+            RecoverFailureReason::DispatchFailed => "DispatchFailed",
+            RecoverFailureReason::TimedOut => "TimedOut",
+        })
+        .collect();
+    assert_matches_fixture("RecoverFailureReason", &names);
+}
+
+#[test]
+fn share_reject_reason_fixture_is_complete() {
+    let all = [ShareRejectReason::Refused, ShareRejectReason::TimedOut];
+    let names: Vec<&str> = all
+        .iter()
+        .map(|r| match r {
+            ShareRejectReason::Refused => "Refused",
+            ShareRejectReason::TimedOut => "TimedOut",
+        })
+        .collect();
+    assert_matches_fixture("ShareRejectReason", &names);
+}
+
+#[test]
+fn replica_sync_failure_reason_fixture_is_complete() {
+    let all = [
+        ReplicaSyncFailureReason::DispatchFailed,
+        ReplicaSyncFailureReason::TimedOut,
+    ];
+    let names: Vec<&str> = all
+        .iter()
+        .map(|r| match r {
+            ReplicaSyncFailureReason::DispatchFailed => "DispatchFailed",
+            ReplicaSyncFailureReason::TimedOut => "TimedOut",
+        })
+        .collect();
+    assert_matches_fixture("ReplicaSyncFailureReason", &names);
 }
 
 #[test]
@@ -290,6 +342,8 @@ fn protobuf_enum_fixtures_are_complete() {
         StatusEnum::UnsupportedTransportProtocol,
         StatusEnum::VersionConflict,
         StatusEnum::ReplicaIdConflict,
+        StatusEnum::IncompatibleProtocolVersion,
+        StatusEnum::IncompatibleKeyRotation,
         StatusEnum::RequestToClose,
     ]
     .iter()
@@ -309,6 +363,8 @@ fn protobuf_enum_fixtures_are_complete() {
         StatusEnum::UnsupportedTransportProtocol => "UnsupportedTransportProtocol",
         StatusEnum::VersionConflict => "VersionConflict",
         StatusEnum::ReplicaIdConflict => "ReplicaIdConflict",
+        StatusEnum::IncompatibleProtocolVersion => "IncompatibleProtocolVersion",
+        StatusEnum::IncompatibleKeyRotation => "IncompatibleKeyRotation",
         StatusEnum::RequestToClose => "RequestToClose",
     })
     .collect();
@@ -368,6 +424,14 @@ fn numeric_discriminants_match_the_fixture() {
     assert_eq!(
         wire("StatusEnum", "ReplicaIdConflict"),
         StatusEnum::ReplicaIdConflict as i64
+    );
+    assert_eq!(
+        wire("StatusEnum", "IncompatibleProtocolVersion"),
+        StatusEnum::IncompatibleProtocolVersion as i64
+    );
+    assert_eq!(
+        wire("StatusEnum", "IncompatibleKeyRotation"),
+        StatusEnum::IncompatibleKeyRotation as i64
     );
 }
 
@@ -505,6 +569,9 @@ fn every_typescript_surface_names_every_event_and_reason() {
             "NotRestoredReason",
             "CorruptionReason",
             "VerifyFailureReason",
+            "RecoverFailureReason",
+            "ShareRejectReason",
+            "ReplicaSyncFailureReason",
         ] {
             let header = format!("export type {reason} =");
             let line = source
@@ -589,7 +656,6 @@ fn derec_error_code_union_covers_fixture_and_wasm_extras() {
     // here fails this test the moment the corresponding `.d.ts` union is
     // updated to carry it — see the two `assert_eq!`s below.
     let wasm_only: BTreeSet<String> = [
-        "builder_missing",
         "decode_error",
         "envelope_decode_error",
         "internal",
@@ -599,6 +665,7 @@ fn derec_error_code_union_covers_fixture_and_wasm_extras() {
         "invalid_discovery_target",
         "invalid_flow_kind",
         "invalid_flow_params",
+        "invalid_key_rotation",
         "invalid_max_subshares",
         "invalid_nonce",
         "invalid_own_transport",

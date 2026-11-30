@@ -42,6 +42,13 @@
 //!   [`PairingError::UnexpectedReplicaId`] otherwise. A non-replica
 //!   pairing has no business carrying replica identity.
 //!
+//! Every outbound `PairRequest` / `PairResponse` also carries the four
+//! capability keys (`derec.min_protocol_version`, `derec.protocol_version`,
+//! `derec.deprecated_below`, `derec.key_rotation`). Inbound, the peer's four
+//! keys are kept on the channel record in normalised form, with defaults for
+//! any it omitted, so a peer that sent none reads as a 0.x peer. Every other
+//! `derec.*` entry is dropped.
+//!
 //! Absent `CommunicationInfo` implies no reserved entries; replica
 //! pairings are refused up-front by the missing-id check.
 
@@ -53,22 +60,31 @@ use crate::error_codes::classify;
 use crate::extensions::advertised_endpoints::AdvertisedEndpoints as _;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::contact_message::ContactMessageExt as _;
+use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::sender_kind::SenderKindExt as _;
 use crate::primitives::pairing::request::check_parameter_range;
 use crate::protocol::context::{Local, PairingConfig};
+use crate::protocol::peer_capabilities::{
+    Advertisement, PeerCapabilities, rotation_refusal, version_refusal,
+};
 use crate::protocol::stores::{StoreSet, Stores};
-use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter, ReplicaRole};
+use crate::protocol::types::{
+    ChannelQuery, ChannelStatus, HelperFilter, MissingPolicy, ReplicaFilter, ReplicaRole,
+};
 use crate::protocol::{PendingActionKind, obligation};
+use crate::protocol_version::ProtocolVersion;
 use crate::types::ReplicaId;
 use crate::{
-    Error, Result, primitives::pairing::PairingError, protocol::utils::reserved_keys,
+    Error, Result,
+    primitives::pairing::PairingError,
+    protocol::utils::reserved_keys::{self, is_reserved_key, strip_reserved},
     types::ChannelId,
 };
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_proto::communication_info_key_value::Value;
 use derec_proto::{
     CommunicationInfo, CommunicationInfoKeyValue, ContactMessage, MessageBody, PairRequestMessage,
-    SenderKind, StatusEnum, TransportProtocol,
+    PrePairRequestMessage, SenderKind, StatusEnum, TransportProtocol,
 };
 use prost_types::Timestamp;
 use std::collections::HashMap;
@@ -83,6 +99,7 @@ mod tests;
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = inbound_trace_id, channel_id = channel_id.0))
 )]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::protocol) async fn handle<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
@@ -91,7 +108,14 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
     channel_id: ChannelId,
     pairing_secret: &PairingSecretKeyMaterial,
     inbound_trace_id: u64,
+    peer_version: ProtocolVersion,
 ) -> Result<Vec<DeRecEvent>> {
+    let incompatible = (!ProtocolVersion::accepts(peer_version.major)).then_some(
+        Error::IncompatibleProtocolVersion {
+            peer_major: peer_version.major,
+            peer_minor: peer_version.minor,
+        },
+    );
     match message {
         MessageBody::PairRequest(request) => {
             if let Some(events) = ignored_if_expired(
@@ -105,6 +129,19 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             .await?
             {
                 return Ok(events);
+            }
+            if let Some(error) = &incompatible {
+                return refuse(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    StatusEnum::IncompatibleProtocolVersion,
+                    obligation::INCOMPATIBLE_VERSION_MEMO,
+                    error,
+                    inbound_trace_id,
+                )
+                .await;
             }
             if let Err(err) = check_parameter_range(request, pairing.parameter_range) {
                 let memo = parameter_range_memo(&err);
@@ -120,35 +157,61 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
                 )
                 .await;
             }
+            let peer_kind = request_sender_kind(request)?;
+            let (peer_info, peer_replica_id) =
+                extract_communication_info(&request.communication_info, peer_kind)?;
+            let peer_capabilities = PeerCapabilities::from(&peer_info);
+            if let Some(refusal) =
+                capability_refusal(stores, local, peer_kind, &peer_capabilities).await?
+            {
+                return refuse(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    refusal.status,
+                    refusal.memo,
+                    &refusal.error,
+                    inbound_trace_id,
+                )
+                .await;
+            }
             // A colliding id is refused before the application is asked to
             // confirm anything: the pairing cannot complete, so surfacing an
             // ActionRequired for it would only waste a user's decision.
-            let peer_kind = request_sender_kind(request)?;
-            if peer_kind.is_replica() {
-                let (_, peer_replica_id) =
-                    extract_communication_info(&request.communication_info, peer_kind)?;
-                if let Some(peer_replica_id) = peer_replica_id
-                    && replica_id_is_taken(stores, local, peer_replica_id).await?
-                {
-                    return refuse(
-                        stores,
-                        local,
-                        channel_id,
-                        request,
-                        StatusEnum::ReplicaIdConflict,
-                        "replica id already in use by a member of this group",
-                        &Error::ReplicaIdConflict {
-                            replica_id: peer_replica_id,
-                        },
-                        inbound_trace_id,
-                    )
-                    .await;
-                }
+            if let Some(peer_replica_id) = peer_replica_id
+                && replica_id_is_taken(stores, local, peer_replica_id).await?
+            {
+                return refuse(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    StatusEnum::ReplicaIdConflict,
+                    "replica id already in use by a member of this group",
+                    &Error::ReplicaIdConflict {
+                        replica_id: peer_replica_id,
+                    },
+                    inbound_trace_id,
+                )
+                .await;
             }
             pair::on_request(local, channel_id, request, inbound_trace_id)
         }
         MessageBody::PairResponse(response) => {
-            pair::on_response(stores, local, pairing, channel_id, response, pairing_secret).await
+            if let Some(error) = incompatible {
+                return Err(error);
+            }
+            pair::on_response(
+                stores,
+                local,
+                pairing,
+                channel_id,
+                response,
+                pairing_secret,
+                inbound_trace_id,
+            )
+            .await
         }
         MessageBody::PrePairRequest(request) => {
             if let Some(events) = ignored_if_expired(
@@ -162,6 +225,17 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             .await?
             {
                 return Ok(events);
+            }
+            if let Some(error) = &incompatible {
+                return refuse_pre_pair(
+                    stores,
+                    local,
+                    channel_id,
+                    request,
+                    error,
+                    inbound_trace_id,
+                )
+                .await;
             }
             pre_pair::on_request(channel_id, request, inbound_trace_id)
         }
@@ -200,11 +274,7 @@ pub(in crate::protocol) async fn expiry<S: StoreSet>(
     if outlived(contact_timestamp.as_ref(), pairing.lifetime) {
         stores
             .secrets
-            .remove(local.secret_id, channel_id, SecretKind::PairingSecret)
-            .await?;
-        stores
-            .secrets
-            .remove(local.secret_id, channel_id, SecretKind::PairingContact)
+            .remove_pairing_material(local.secret_id, channel_id)
             .await?;
         return Ok(Some(PairingError::Expired(
             "the contact is older than the pairing lifetime",
@@ -316,6 +386,30 @@ async fn refuse<S: StoreSet>(
     Ok(events)
 }
 
+/// Refuse a `PrePairRequest` from a peer whose protocol version this device
+/// does not accept: answer it with a `PrePairResponse` carrying
+/// `INCOMPATIBLE_PROTOCOL_VERSION` and report it as
+/// [`DeRecEvent::PairingRefused`].
+pub(in crate::protocol) async fn refuse_pre_pair<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    channel_id: ChannelId,
+    request: &PrePairRequestMessage,
+    error: &Error,
+    trace_id: u64,
+) -> Result<Vec<DeRecEvent>> {
+    let status = StatusEnum::IncompatibleProtocolVersion;
+    let memo = obligation::INCOMPATIBLE_VERSION_MEMO;
+    pre_pair::reject(stores, local, channel_id, request, status, memo, trace_id).await?;
+    Ok(vec![DeRecEvent::PairingRefused {
+        channel_id,
+        status: status as i32,
+        memo: memo.to_owned(),
+        error_code: classify(error).1.name().to_owned(),
+        message: error.to_string(),
+    }])
+}
+
 #[cfg_attr(
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = trace_id, channel_id = contact.channel_id))
@@ -376,7 +470,8 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
 fn build_communication_info(
     info: &HashMap<String, String>,
     replica_id_to_inject: Option<u64>,
-) -> Option<CommunicationInfo> {
+    advertisement: Advertisement,
+) -> CommunicationInfo {
     let mut entries: Vec<_> = info
         .iter()
         .filter(|(k, _)| !is_reserved_key(k))
@@ -394,13 +489,11 @@ fn build_communication_info(
         });
     }
 
-    if entries.is_empty() {
-        return None;
-    }
+    entries.extend(CommunicationInfo::from(advertisement).communication_info_entries);
 
-    Some(CommunicationInfo {
+    CommunicationInfo {
         communication_info_entries: entries,
-    })
+    }
 }
 
 fn extract_communication_info(
@@ -414,10 +507,11 @@ fn extract_communication_info(
             }
             .into());
         }
-        return Ok((HashMap::new(), None));
+        return Ok((PeerCapabilities::default().into(), None));
     };
 
     let mut free_form: HashMap<String, String> = HashMap::new();
+    let mut capabilities: HashMap<String, String> = HashMap::new();
     let mut peer_replica_id: Option<u64> = None;
 
     for e in &info.communication_info_entries {
@@ -434,10 +528,15 @@ fn extract_communication_info(
             continue;
         }
         if is_reserved_key(&e.key) {
+            capabilities.insert(e.key.to_owned(), trimmed.to_owned());
             continue;
         }
         free_form.insert(e.key.to_owned(), trimmed.to_owned());
     }
+
+    // The peer's four capability entries are kept in normalised form, with
+    // defaults for whatever it did not state or stated unreadably.
+    free_form.extend(PeerCapabilities::from(&capabilities));
 
     match (peer_kind.is_replica(), peer_replica_id.is_some()) {
         (true, false) => Err(PairingError::MissingReplicaId {
@@ -450,10 +549,6 @@ fn extract_communication_info(
         .into()),
         _ => Ok((free_form, peer_replica_id)),
     }
-}
-
-fn is_reserved_key(key: &str) -> bool {
-    key.starts_with("derec.")
 }
 
 /// This device's `communication_info` as its own roster row carries it.
@@ -495,7 +590,7 @@ async fn persist_start_record<S: StoreSet>(
             ChannelRecord::Helper(HelperChannel {
                 channel_id,
                 transports: peer_endpoints,
-                communication_info: peer_communication_info,
+                communication_info: strip_reserved(&peer_communication_info),
                 peer_role: own_kind.counterparty(),
                 status: ChannelStatus::Pending,
                 created_at: now_secs(),
@@ -630,6 +725,87 @@ async fn replica_id_is_taken<S: StoreSet>(
         )
         .await?
         .is_empty())
+}
+
+/// A pairing refused under a capability rule: the status and memo the peer is
+/// sent, and the local reason reported to the application.
+pub(super) struct CapabilityRefusal {
+    pub(super) status: StatusEnum,
+    pub(super) memo: &'static str,
+    pub(super) error: Error,
+}
+
+/// Why this device cannot pair with a peer of `peer_kind` that advertised
+/// `peer`, or `None` while it can.
+///
+/// The protocol minimum is judged first (`INCOMPATIBLE_PROTOCOL_VERSION`),
+/// then key rotation, including a peer below 1.0 joining a group whose keys
+/// have moved (`INCOMPATIBLE_KEY_ROTATION`). The same judgement runs when a
+/// `PairRequest` arrives, again when the application accepts it, since a
+/// publication in between can move the group's keys, and when the
+/// `PairResponse` arrives on the initiator.
+pub(super) async fn capability_refusal<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    peer_kind: SenderKind,
+    peer: &PeerCapabilities,
+) -> Result<Option<CapabilityRefusal>> {
+    if let Some(error) = version_refusal(peer) {
+        return Ok(Some(CapabilityRefusal {
+            status: StatusEnum::IncompatibleProtocolVersion,
+            memo: obligation::INCOMPATIBLE_VERSION_MEMO,
+            error,
+        }));
+    }
+    let group_rotated = joins_rotated_group(stores, local, peer_kind, peer).await?;
+    Ok(
+        rotation_refusal(local.key_rotation, peer, group_rotated).map(|error| CapabilityRefusal {
+            status: StatusEnum::IncompatibleKeyRotation,
+            memo: obligation::INCOMPATIBLE_KEY_ROTATION_MEMO,
+            error: Error::from(error),
+        }),
+    )
+}
+
+/// Whether a peer that predates key rotation is joining a group whose keys
+/// have already moved: a replica below 1.0 pairing while this device holds a
+/// key ring past epoch 0 on any channel of the secret. Such a peer drops the
+/// epoch it is sent, so it could never take part. A 1.0 peer follows the epoch
+/// whatever its own setting.
+async fn joins_rotated_group<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    peer_kind: SenderKind,
+    peer: &PeerCapabilities,
+) -> Result<bool> {
+    if !peer_kind.is_replica() || peer.is_1_0_or_later() {
+        return Ok(false);
+    }
+    let secret_id = local.secret_id;
+    let mut channel_ids: Vec<ChannelId> = stores
+        .channels
+        .helpers_matching(secret_id, HelperFilter::default())
+        .await?
+        .into_iter()
+        .map(|helper| helper.channel_id)
+        .collect();
+    channel_ids.extend(
+        stores
+            .channels
+            .replicas_matching(secret_id, ReplicaFilter::default())
+            .await?
+            .into_iter()
+            .map(|member| member.channel_id),
+    );
+    channel_ids.sort_unstable();
+    channel_ids.dedup();
+    let rings = stores
+        .secrets
+        .key_rings_many(secret_id, &channel_ids, MissingPolicy::Skip)
+        .await?;
+    Ok(rings
+        .iter()
+        .any(|(_, ring)| ring.as_ref().is_some_and(|ring| ring.epoch() > 0)))
 }
 
 fn request_sender_kind(request: &PairRequestMessage) -> Result<SenderKind> {

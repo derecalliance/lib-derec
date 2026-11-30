@@ -13,12 +13,15 @@ use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 
+use crate::extensions::communication_info::CommunicationInfoExt as _;
+use crate::protocol::peer_capabilities::announced_info;
 use crate::protocol::types::ChannelShare;
 use crate::protocol::types::Secret;
 use crate::{
     primitives::discovery::response::SecretVersionEntry,
     protocol::ChannelKey,
     protocol::types::{Target, UserSecret},
+    protocol_version::ProtocolVersion,
     types::ChannelId,
 };
 use derec_proto::{
@@ -69,7 +72,11 @@ pub enum IgnoreReason {
     /// held back by a pairing in progress.
     PendingVerification,
     /// The message is older than the configured inbound timeout
-    /// ([`crate::protocol::types::Timeouts::inbound_message`]).
+    /// ([`crate::protocol::types::Timeouts::inbound_message`]), or it is a
+    /// pairing request whose contact or own timestamp is older than the
+    /// pairing lifetime ([`crate::protocol::types::Timeouts::pairing`]), or
+    /// missing, when it reaches the contact's creator. An expired pairing
+    /// request is not answered.
     Expired,
     /// The envelope's timestamp and the encrypted inner message's timestamp
     /// differ, or either or both are absent. A sender stamps both with the
@@ -136,6 +143,45 @@ pub enum VerifyFailureReason {
     DispatchFailed,
 }
 
+/// Why [`DeRecEvent::RecoverSecretFailed`] reports a Helper that will not
+/// contribute a share to the recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecoverFailureReason {
+    /// The secret store holds no usable key for the channel, so no request
+    /// could be encrypted to the Helper, and nothing is sent.
+    NoSharedKey,
+    /// A local store or transport failure while preparing or sending the
+    /// request; `error` names the cause.
+    DispatchFailed,
+    /// The Helper did not answer within
+    /// [`Timeouts::get_share_response`](crate::protocol::types::Timeouts::get_share_response).
+    TimedOut,
+}
+
+/// Why [`DeRecEvent::ShareRejected`] reports a Helper that did not store a
+/// share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShareRejectReason {
+    /// The Helper answered with a non-`Ok` status; `status` and `memo` are
+    /// its answer.
+    Refused,
+    /// The Helper did not answer within
+    /// [`Timeouts::sharing_round`](crate::protocol::types::Timeouts::sharing_round).
+    TimedOut,
+}
+
+/// Why [`DeRecEvent::ReplicaSyncFailed`] reports a member that did not
+/// receive a sync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReplicaSyncFailureReason {
+    /// Nothing could be sent to the member; `error` names the transport or
+    /// encoding failure.
+    DispatchFailed,
+    /// The member did not acknowledge within
+    /// [`Timeouts::sharing_round`](crate::protocol::types::Timeouts::sharing_round).
+    TimedOut,
+}
+
 /// Why [`DeRecEvent::PeerNotRestored`] left a roster entry without a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NotRestoredReason {
@@ -143,6 +189,14 @@ pub enum NotRestoredReason {
     /// it would have nothing to send to. A legacy roster whose single URI had
     /// a scheme this library does not serve decodes this way.
     NoTransports,
+    /// The entry is a member of the recovered replica group, and restore
+    /// never carries a group forward. Restoring means the owner lost its
+    /// devices; any it still has join this one again by pairing, and the
+    /// rest are cut off from the helpers when the old helper channels are
+    /// retired. The member's name and role are in the recovered
+    /// [`Secret`]'s `replicas`, from the
+    /// `communication_info` it advertised when it paired.
+    ReplicaGroupDropped,
 }
 
 /// Why [`DeRecEvent::RecoveryShareCorrupted`] set a helper's share aside.
@@ -395,6 +449,9 @@ pub enum Action {
     Pairing {
         request: PairRequestMessage,
         kind: SenderKind,
+        /// The peer's free-form `CommunicationInfo` entries. The reserved
+        /// `derec.*` entries are not included; once the pairing is
+        /// accepted they are on the stored channel record.
         peer_communication_info: HashMap<String, String>,
     },
     /// The peer scanned a `HashedKeys`-mode `ContactMessage` and is asking
@@ -717,6 +774,25 @@ impl PendingAction {
         &self.action
     }
 
+    /// The communication info an accepted `UpdateChannelInfo` stores for the
+    /// peer: its free-form entries and the `derec.min_protocol_version`,
+    /// `derec.deprecated_below` and `derec.key_rotation` it states readably,
+    /// normalised. The peer's version, its replica id, any other reserved key
+    /// and any unreadable value are left out, as none is stored. This is not
+    /// the raw request.
+    ///
+    /// `None` for any other action, and for an update that carries no
+    /// communication info (an empty map, by contrast, yields an empty one).
+    pub fn updated_communication_info(&self) -> Option<HashMap<String, String>> {
+        match &self.action {
+            Action::Request(ChannelRequest::UpdateChannelInfo(request)) => request
+                .communication_info
+                .as_ref()
+                .map(|info| announced_info(&info.to_map())),
+            _ => None,
+        }
+    }
+
     /// The channel, trace id and action, by value.
     pub(crate) fn into_parts(self) -> (ChannelId, u64, Action) {
         (self.channel_id, self.trace_id, self.action)
@@ -991,8 +1067,8 @@ pub enum DeRecFlow {
     /// the last Helper answers, or when
     /// [`Timeouts::get_share_response`](crate::protocol::types::Timeouts::get_share_response)
     /// has elapsed since the requests went out — each silent Helper is then
-    /// reported as [`DeRecEvent::RecoverSecretFailed`] with error
-    /// `"timeout"`. The decision is exactly one of:
+    /// reported as [`DeRecEvent::RecoverSecretFailed`] with
+    /// [`RecoverFailureReason::TimedOut`]. The decision is exactly one of:
     ///
     /// - [`DeRecEvent::SecretRecovered`] — one secret reconstructs and
     ///   every collected share is part of it;
@@ -1165,11 +1241,28 @@ pub enum DeRecFlow {
     /// dropped; `tick` has no error to return, so there the failure is logged
     /// and the remaining Helpers keep the previous version until the next
     /// [`DeRecFlow::ProtectSecret`].
+    ///
+    /// # Linked unpair
+    ///
+    /// With `linked_channel_id` set, the request still travels on
+    /// `channel_id` but asks the helper to unpair that older channel instead,
+    /// keeping `channel_id`. This is how a restored owner that kept its
+    /// recovery channel retires the channel it used before: the helper
+    /// accepts only when the older channel is linked to `channel_id` and a
+    /// share is already stored on `channel_id`, so publish on the kept
+    /// channel first. Every event of the flow — [`DeRecEvent::UnpairStarted`],
+    /// [`DeRecEvent::Unpaired`], [`DeRecEvent::UnpairRejected`] — names the
+    /// older channel, and `channel_id` is never set to `Unpairing`.
     Unpair {
+        /// The channel the request travels on.
         channel_id: ChannelId,
         /// Optional human-readable reason embedded into the wire request.
         /// Pass `None` (or an empty string) to omit.
         memo: Option<String>,
+        /// The older channel to unpair instead of `channel_id`, or `None` to
+        /// unpair `channel_id` itself. Naming `channel_id` here is
+        /// [`crate::Error::InvalidInput`].
+        linked_channel_id: Option<ChannelId>,
     },
     /// Broadcast updated communication info and/or transport endpoints to one
     /// or more paired helper channels.
@@ -1236,9 +1329,15 @@ pub enum DeRecEvent {
     /// message. Applications use `kind` to decide what to do next:
     ///
     /// - [`SenderKind::Owner`] — the Owner completed pairing with a Helper.
-    ///   Call [`super::DeRecProtocol::start`] with [`DeRecFlow::ProtectSecret`]
-    ///   to distribute shares, or [`DeRecFlow::Discovery`] to ask the Helper
-    ///   which secrets it holds (e.g. after a recovery re-pairing).
+    ///   By default the library then publishes the latest secret to it, and
+    ///   it can also send it a Discovery request; see
+    ///   [`with_sharing_after_pairing`](crate::protocol::DeRecProtocolBuilder::with_sharing_after_pairing)
+    ///   and
+    ///   [`with_discovery_after_pairing`](crate::protocol::DeRecProtocolBuilder::with_discovery_after_pairing).
+    ///   Otherwise call [`super::DeRecProtocol::start`] with
+    ///   [`DeRecFlow::ProtectSecret`] to distribute shares, or
+    ///   [`DeRecFlow::Discovery`] to ask the Helper which secrets it holds
+    ///   (e.g. after a recovery re-pairing).
     /// - [`SenderKind::Helper`] — the Helper side completed pairing; no
     ///   additional action is required (the Helper waits for incoming messages).
     /// - [`SenderKind::ReplicaSource`] / [`SenderKind::ReplicaDestination`] —
@@ -1259,8 +1358,11 @@ pub enum DeRecEvent {
         /// their own store) can rekey their own records.
         pairing_channel_id: ChannelId,
         kind: SenderKind,
-        /// Key-value pairs extracted from the peer's `CommunicationInfo`
-        /// (e.g. `"name"`, `"email"`, `"phone"`). Empty if the peer sent none.
+        /// Free-form key-value pairs extracted from the peer's
+        /// `CommunicationInfo` (e.g. `"name"`, `"email"`, `"phone"`). Empty
+        /// if the peer sent none. The reserved `derec.*` entries are not
+        /// included; the peer's capabilities are on the stored channel
+        /// record.
         peer_communication_info: HashMap<String, String>,
     },
 
@@ -1551,9 +1653,11 @@ pub enum DeRecEvent {
         replica_id: u64,
         /// The version this round was publishing.
         version: u32,
-        /// `"timeout"` when the member did not acknowledge in time; otherwise
-        /// the transport or encoding failure, rendered for display.
-        reason: String,
+        /// Whether nothing could be sent or the member did not acknowledge in
+        /// time.
+        reason: ReplicaSyncFailureReason,
+        /// The failure, rendered for display.
+        error: String,
     },
 
     /// A member was removed from the group and its roster row dropped.
@@ -1660,13 +1764,12 @@ pub enum DeRecEvent {
     /// A Helper rejected or failed to store our share (Owner side).
     ///
     /// The protocol absorbs sharing failures and converts them to events
-    /// so the application can display per-participant progress. `status` and
-    /// `memo` come from the Helper's response, except for a Helper that did
-    /// not answer within
-    /// [`Timeouts::sharing_round`](crate::protocol::types::Timeouts::sharing_round):
-    /// [`super::DeRecProtocol::tick`] then reports it with status `FAIL` and
-    /// memo `"timeout"`. The memo of a Helper's own answer is free text and
-    /// can read the same.
+    /// so the application can display per-participant progress. `reason` says
+    /// whether the Helper refused, in which case `status` and `memo` come
+    /// from its response, or did not answer within
+    /// [`Timeouts::sharing_round`](crate::protocol::types::Timeouts::sharing_round),
+    /// in which case [`super::DeRecProtocol::tick`] reports it and `status`
+    /// and `memo` carry no answer.
     ///
     /// Reported as the response arrives, without matching it to a request
     /// this device sent: pairing it with what was asked is the application's
@@ -1674,9 +1777,11 @@ pub enum DeRecEvent {
     ShareRejected {
         channel_id: ChannelId,
         version: u32,
+        /// Whether the Helper refused or did not answer in time.
+        reason: ShareRejectReason,
         /// The `StatusEnum` value from the Helper's response.
         status: i32,
-        /// Human-readable reason from the Helper, or `"timeout"`.
+        /// Human-readable reason from the Helper.
         memo: String,
     },
 
@@ -2050,20 +2155,33 @@ pub enum DeRecEvent {
     /// - Initiator: emitted when (a) `UnpairAck::NotRequired` and the request
     ///   has just been sent, (b) `UnpairAck::Required` and the peer
     ///   acknowledged with `Ok`, (c) `UnpairAck::Required` and the
-    ///   configured timeout elapsed without a response, or (d) a recovery
-    ///   channel `restore` tears down was refused, right after
-    ///   [`Self::UnpairRejected`].
+    ///   configured timeout elapsed without a response, or (d) the peer
+    ///   refused the unpair of a recovery channel torn down by
+    ///   [`super::DeRecProtocol::restore`], right after
+    ///   [`Self::UnpairRejected`]. Only case (b) is `acknowledged`.
     /// - Responder: emitted by [`super::DeRecProtocol::accept`] after the
-    ///   channel/share/secret state for the requesting peer has been removed.
-    Unpaired { channel_id: ChannelId },
+    ///   channel/share/secret state for the requesting peer has been removed,
+    ///   having answered `Ok`, so always `acknowledged`.
+    Unpaired {
+        channel_id: ChannelId,
+        /// Whether both sides agreed to the unpair: the peer answered `Ok`
+        /// on the initiator, or this device answered `Ok` on the responder.
+        /// `false` when no acknowledgement was asked for, when it timed out,
+        /// or when the peer refused a restore's teardown.
+        acknowledged: bool,
+    },
 
     /// The peer answered an outbound unpair request with a non-`Ok` status.
     ///
-    /// After `start(Unpair)` the initiator's local state is **not** dropped,
-    /// and the channel is `Paired` again — the application decides what to do
-    /// (retry, escalate, or force-delete locally). A recovery channel
-    /// `restore` tears down is dropped all the same, and
-    /// [`Self::Unpaired`] follows.
+    /// The initiator's local state is **not** dropped, and the channel is
+    /// `Paired` again — the application decides what to do (retry, escalate,
+    /// or force-delete locally).
+    ///
+    /// The one exception is a recovery channel torn down by
+    /// [`super::DeRecProtocol::restore`]: its local state is dropped all the
+    /// same, and [`Self::Unpaired`] follows for the channel. The refusal is
+    /// reported so the application can tell the user the Helper did not
+    /// confirm.
     UnpairRejected {
         channel_id: ChannelId,
         /// The `StatusEnum` value from the peer's response.
@@ -2094,9 +2212,14 @@ pub enum DeRecEvent {
     /// and `memo`. No channel was created.
     ///
     /// The rules are a parameter range that does not overlap this device's
-    /// (`INCOMPATIBLE_PARAMETER_RANGE`) and a replica id already held by a
-    /// member of the group (`REPLICA_ID_CONFLICT`). The refusal is the
-    /// result of [`super::DeRecProtocol::process`], not an error; a refusal
+    /// (`INCOMPATIBLE_PARAMETER_RANGE`), a replica id already held by a
+    /// member of the group (`REPLICA_ID_CONFLICT`), a peer minimum protocol
+    /// version above this device's or a protocol major version this device
+    /// does not accept (`INCOMPATIBLE_PROTOCOL_VERSION`), and a peer that
+    /// cannot follow the key rotation this device requires
+    /// (`INCOMPATIBLE_KEY_ROTATION`). The protocol-version refusal also
+    /// refuses a `PrePairRequest`, answered with a `PrePairResponse`. The
+    /// refusal is the result of [`super::DeRecProtocol::process`], not an error; a refusal
     /// that could not be sent fails `process` instead.
     ///
     /// `memo` is what the requester reads, written from its side. The local
@@ -2109,7 +2232,8 @@ pub enum DeRecEvent {
         /// Human-readable reason sent to the requester.
         memo: String,
         /// The refusal's error code name, as the SDKs surface it:
-        /// `incompatible_parameter_range` or `replica_id_conflict`.
+        /// `incompatible_parameter_range`, `replica_id_conflict`,
+        /// `incompatible_protocol_version` or `incompatible_key_rotation`.
         error_code: String,
         /// Local description of the refusal. Never sent to the peer.
         message: String,
@@ -2191,6 +2315,39 @@ pub enum DeRecEvent {
         /// member; `None` for a helper.
         replica_id: Option<u64>,
         reason: NotRestoredReason,
+    },
+
+    /// A peer's envelope carried a protocol version above the one stored for
+    /// it, and the stored version was raised to `to`. Emitted after the
+    /// message that showed it was handled, ahead of that message's own
+    /// events.
+    ///
+    /// Any message that passed every check (decrypted, authenticated, right
+    /// channel and member) raises the version, even when its handling then
+    /// failed and a request was answered as [`Self::RequestFailed`]. A
+    /// message refused at the checks, or a response that fails
+    /// [`super::DeRecProtocol::process`], raises nothing.
+    ///
+    /// The stored version is what the peer advertised at pairing, or `0.0`
+    /// when it advertised none. It only rises: a lower version than the one
+    /// stored changes nothing and raises no event.
+    ///
+    /// On a helper, the owner's record is shared by every device of the
+    /// owner's replica group, since they all use the same helper channel, so
+    /// it holds the highest version any of them has sent, not the version of
+    /// one device.
+    PeerVersionChanged {
+        /// The channel the message arrived on: the helper's channel, the
+        /// replica group's channel for a group member, or the handover
+        /// channel for a member still speaking there.
+        channel_id: ChannelId,
+        /// The member's `replica_id` when the peer is a replica group
+        /// member; `None` for a helper.
+        replica_id: Option<u64>,
+        /// The version stored before, `0.0` when none was stored.
+        from: ProtocolVersion,
+        /// The version now stored.
+        to: ProtocolVersion,
     },
 
     /// A pairing flow was initiated for `channel_id` with the local
@@ -2303,8 +2460,8 @@ pub enum DeRecEvent {
     /// A recovery share request was dispatched to `channel_id` for
     /// `version`. Answered by [`Self::RecoveryShareReceived`] /
     /// [`Self::RecoveryShareRefused`] / [`Self::RecoveryShareCorrupted`], or
-    /// by [`Self::RecoverSecretFailed`] with error `"timeout"` when the
-    /// Helper stays silent; see [`DeRecFlow::RecoverSecret`].
+    /// by [`Self::RecoverSecretFailed`] with
+    /// [`RecoverFailureReason::TimedOut`] when the Helper stays silent; see [`DeRecFlow::RecoverSecret`].
     RecoverSecretStarted {
         channel_id: ChannelId,
         version: u32,
@@ -2319,12 +2476,15 @@ pub enum DeRecEvent {
     /// for `version`, or the Helper did not answer it within
     /// [`Timeouts::get_share_response`](crate::protocol::types::Timeouts::get_share_response).
     ///
-    /// `error` is exactly `"timeout"` for a Helper that did not answer in
-    /// time, reported by [`super::DeRecProtocol::tick`]; otherwise it is the
-    /// dispatch failure, rendered for display.
+    /// `reason` is [`RecoverFailureReason::TimedOut`] for a Helper that did
+    /// not answer in time, reported by [`super::DeRecProtocol::tick`];
+    /// otherwise the request was never sent.
     RecoverSecretFailed {
         channel_id: ChannelId,
         version: u32,
+        /// Why the Helper will not contribute a share.
+        reason: RecoverFailureReason,
+        /// The failure, rendered for display.
         error: String,
     },
 
@@ -2334,8 +2494,15 @@ pub enum DeRecEvent {
     /// ephemeral recovery channels. A helper gone away is the expected
     /// condition during recovery and the restore has already committed, so
     /// the peer's reachability is not load-bearing: local state is dropped
-    /// anyway and a [`Self::Unpaired`] for the same channel follows. The pair reports "the channel is gone locally, but the
-    /// peer was not told" — the application may notify it out-of-band.
+    /// anyway and a [`Self::Unpaired`] for the same channel follows. The
+    /// pair reports "the channel is gone locally, but the peer was not
+    /// told" — the application may notify it out-of-band. Also emitted when
+    /// the request went out but its pending entry could not be saved; the
+    /// channel is dropped at once, and `Unpaired` follows as well.
+    ///
+    /// When dropping the channels' local state fails, `UnpairFailed` is
+    /// emitted for each of them with no `Unpaired`: those channels stay,
+    /// and the application can unpair them one by one.
     UnpairFailed {
         channel_id: ChannelId,
         error: String,
@@ -2347,8 +2514,9 @@ pub enum DeRecEvent {
     /// [`ChannelStatus::Unpairing`](crate::protocol::types::ChannelStatus::Unpairing),
     /// and [`Self::Unpaired`] follows once the peer acknowledges or the
     /// acknowledgement window elapses, or [`Self::UnpairRejected`] if the
-    /// peer refuses. Under [`UnpairAck::NotRequired`], `Unpaired` is
-    /// emitted in the same event vec immediately after `UnpairStarted`.
+    /// peer refuses (for a recovery channel torn down by `restore`,
+    /// `UnpairRejected` and then `Unpaired`). Under
+    /// [`UnpairAck::NotRequired`], `Unpaired` follows in the same event vec.
     UnpairStarted {
         channel_id: ChannelId,
         /// Correlates this request with the response it will draw, and with

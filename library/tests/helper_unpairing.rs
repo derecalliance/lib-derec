@@ -159,6 +159,7 @@ fn unpair_answer(channel_id: ChannelId, status: StatusEnum) -> Vec<u8> {
                 memo: String::new(),
             }),
             timestamp: Some(timestamp),
+            channel_id: channel_id.0,
         }))
         .encrypt(&derec_library::types::ChannelKey::new(
             0,
@@ -174,6 +175,7 @@ fn unpair(channel_id: ChannelId) -> DeRecFlow {
     DeRecFlow::Unpair {
         channel_id,
         memo: None,
+        linked_channel_id: None,
     }
 }
 
@@ -223,7 +225,7 @@ fn a_helper_is_unpairing_until_it_acknowledges() {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id } if *channel_id == A)),
+                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id, acknowledged: true } if *channel_id == A)),
             "got {events:?}"
         );
         assert_eq!(rig.status(A).await, None, "the channel is gone");
@@ -264,7 +266,7 @@ fn an_acknowledgement_whose_teardown_fails_is_finished_by_processing_it_again() 
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id } if *channel_id == A)),
+                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id, acknowledged: true } if *channel_id == A)),
             "got {events:?}"
         );
         assert_eq!(rig.status(A).await, None, "the channel is gone");
@@ -370,7 +372,7 @@ fn the_recovery_helpers_answers_end_their_channels_after_restore() {
             threshold: Some(2),
         };
         let events = owner
-            .restore(&secret, 1, 1)
+            .restore(&secret, 1, 1, &[])
             .await
             .expect("restore succeeds");
         assert!(
@@ -391,7 +393,7 @@ fn the_recovery_helpers_answers_end_their_channels_after_restore() {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id } if *channel_id == C)),
+                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id, acknowledged: true } if *channel_id == C)),
             "got {events:?}"
         );
         assert_eq!(rig.status(C).await, None);
@@ -446,7 +448,7 @@ fn removing_a_share_holder_without_an_ack_republishes_at_once() {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id } if *channel_id == C)),
+                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id, acknowledged: false } if *channel_id == C)),
             "got {events:?}"
         );
         assert_eq!(published_to(&events), vec![A, B], "got {events:?}");
@@ -483,7 +485,7 @@ fn a_timed_out_unpair_republishes_from_tick() {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id } if *channel_id == C)),
+                .any(|e| matches!(e, DeRecEvent::Unpaired { channel_id, acknowledged: false } if *channel_id == C)),
             "got {events:?}"
         );
         assert_eq!(published_to(&events), vec![A, B], "got {events:?}");
@@ -554,7 +556,7 @@ fn a_recovery_helper_that_refuses_the_unpair_still_loses_its_channel() {
             threshold: Some(2),
         };
         owner
-            .restore(&secret, 1, 1)
+            .restore(&secret, 1, 1, &[])
             .await
             .expect("restore succeeds");
 
@@ -567,7 +569,7 @@ fn a_recovery_helper_that_refuses_the_unpair_still_loses_its_channel() {
         );
         let unpaired = events
             .iter()
-            .position(|e| matches!(e, DeRecEvent::Unpaired { channel_id } if *channel_id == C));
+            .position(|e| matches!(e, DeRecEvent::Unpaired { channel_id, acknowledged: false } if *channel_id == C));
         assert!(
             matches!((rejected, unpaired), (Some(r), Some(u)) if r < u),
             "the refusal is reported, then the channel is dropped: got {events:?}"

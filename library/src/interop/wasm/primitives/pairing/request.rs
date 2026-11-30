@@ -9,7 +9,7 @@ use super::{
 use crate::{
     interop::wasm::{
         primitives::helpers::{from_js, to_js},
-        ts_bindings_utils::{js_error, js_error_from_lib},
+        ts_bindings_utils::{i32_arg, js_error, js_error_from_lib, u64_arg},
     },
     primitives::pairing::request,
 };
@@ -44,12 +44,14 @@ pub struct ExtractResult {
 
 #[wasm_bindgen(js_name = "pairing_request_create_contact")]
 pub fn create_contact(
-    channel_id: u64,
-    contact_mode: u32,
+    channel_id: i128,
+    contact_mode: f64,
     transport_protocols: JsValue,
     nonce: JsValue,
 ) -> Result<JsValue, JsValue> {
-    let contact_mode = ContactMode::try_from(contact_mode as i32).map_err(|_| {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
+    let contact_mode = i32_arg(contact_mode, "contact_mode")?;
+    let contact_mode = ContactMode::try_from(contact_mode).map_err(|_| {
         js_error(
             "invalid_contact_mode",
             format!("invalid contact_mode value: {contact_mode}"),
@@ -112,12 +114,13 @@ pub fn decode_contact(bytes: &[u8]) -> Result<JsValue, JsValue> {
 
 #[wasm_bindgen(js_name = "pairing_request_produce")]
 pub fn produce(
-    kind: u32,
+    kind: f64,
     transport_protocols: JsValue,
     contact_message: JsValue,
     communication_info: JsValue,
     parameter_range: JsValue,
 ) -> Result<JsValue, JsValue> {
+    let kind = i32_arg(kind, "kind")?;
     let sender_kind = get_sender_kind(kind)?;
     let transport_protocols: Vec<TransportProtocol> = from_js(transport_protocols)?;
     let transport_protocols_proto: Vec<derec_proto::TransportProtocol> =

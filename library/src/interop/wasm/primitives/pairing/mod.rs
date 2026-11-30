@@ -35,7 +35,7 @@ pub(super) fn deserialize_pairing_secret_key_material(
         .map_err(|e| js_error("serialization_error", e.to_string()))
 }
 
-pub(super) fn get_sender_kind(kind: u32) -> Result<SenderKind, JsValue> {
+pub(super) fn get_sender_kind(kind: i32) -> Result<SenderKind, JsValue> {
     match kind {
         0 => Ok(SenderKind::Owner),
         1 => Ok(SenderKind::Helper),

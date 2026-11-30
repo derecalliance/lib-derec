@@ -14,21 +14,27 @@
 //!
 //! The device running the removal drops the member at once and publishes a
 //! roster without it; the removed member drops everything as soon as it is
-//! told, and receives nothing afterwards. Every other member flags the
-//! departing member when told, and removes it once a roster arrives that both
-//! omits it and post-dates the flag: absence from a roster alone never
-//! removes anyone, since a device may hold members a roster has not caught up
-//! with yet. [`reconcile`] is that second half, driven from the sharing flow
-//! as each new roster lands.
-use super::{flag_unpairing, load_member_keys};
-use crate::derec_message::apply_trace_id;
+//! told, and receives nothing afterwards. A confirmed member before 0.1
+//! instead flags itself and leaves only on a roster that omits it, so it is
+//! sent one copy that holds nothing and names no member (see [`start`]); a
+//! member still `Pending` never held the vault and is sent the notice alone.
+//! Every other member flags the departing member when told, and removes it
+//! once a roster arrives that both omits it and post-dates the flag: absence
+//! from a roster alone never removes anyone, since a device may hold members a
+//! roster has not caught up with yet. [`reconcile`] is that second half,
+//! driven from the sharing flow as each new roster lands.
+use super::{flagged_unpairing, load_member_keys};
+use crate::derec_message::{DeRecMessageBuilder, apply_trace_id, current_timestamp};
 use crate::extensions::channel_store::ChannelStoreExt as _;
+use crate::primitives::sharing::request::SHARE_ALGORITHM_REPLICA_SECRET;
 use crate::primitives::unpairing::request;
+use crate::protocol::ChannelKey;
 use crate::protocol::context::Local;
+use crate::protocol::peer_capabilities::PeerCapabilities;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, HelperFilter, ReplicaFilter, ReplicaMember,
-    ReplicaRole,
+    ReplicaRole, ReplicaSecretPayload, Secret,
 };
 use crate::protocol::{
     DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecShareStore, DeRecTransport,
@@ -36,7 +42,8 @@ use crate::protocol::{
 };
 use crate::types::{ChannelId, ReplicaId};
 use crate::{Error, Result};
-use derec_proto::{MessageBody, UnpairRequestMessage};
+use derec_proto::{MessageBody, StoreShareRequestMessage, UnpairRequestMessage};
+use prost::Message as _;
 
 /// Handle an unpairing message that names a group member.
 ///
@@ -67,7 +74,11 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
 /// this device, its own row is flagged instead, which keeps it out of the
 /// roster the caller publishes before tearing down. Either way the caller
 /// publishes the roster without `target` next; `target` is no longer on any
-/// distribution list, so it receives nothing more.
+/// distribution list, so it receives nothing more — except a confirmed
+/// member before 0.1 that was told: it leaves only on a roster that
+/// omits it, so it is sent, after its notice, a copy that holds nothing
+/// (`send_farewell`). A member still `Pending` never held the vault and is
+/// sent the notice alone.
 #[cfg_attr(feature = "logging", tracing::instrument(skip_all, fields(trace_id = trace_id, local.secret_id)))]
 pub(in crate::protocol) async fn start<S: StoreSet>(
     stores: &mut Stores<'_, S>,
@@ -116,7 +127,14 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     let mut notified = Vec::new();
     for peer in &peers {
         let key = &keys[&peer.channel_id];
-        let request = request::produce(peer.channel_id, &memo, key, &[], Some(target.0))?;
+        let request = request::produce(
+            peer.channel_id,
+            &memo,
+            key,
+            &[],
+            Some(target.0),
+            peer.channel_id,
+        )?;
         let envelope = apply_trace_id(&request.envelope, trace_id)?;
         if stores
             .transport
@@ -128,9 +146,29 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
         }
     }
 
+    // The completing roster reaches only the members that remain, so a member
+    // that leaves only on a roster is sent one of its own, after its notice.
+    // Only after a notice that went out: a member that was not told has not
+    // flagged itself, and would take the copy as an empty version instead.
+    // Only a confirmed member was ever handed the vault: one still `Pending`
+    // gets the notice alone.
+    if target.0 != own
+        && member.status != ChannelStatus::Pending
+        && notified.contains(&member.replica_id)
+        && !PeerCapabilities::from(&member.communication_info).leaves_when_told()
+    {
+        // Best effort, like the notices: a failed read skips the copy.
+        if let Ok(held) = stores.user_secrets.load_latest(secret_id).await {
+            let version = held.map_or(0, |held| held.version) + 1;
+            let key = &keys[&member.channel_id];
+            let _ = send_farewell(stores, local, &member, key, version, trace_id).await;
+        }
+    }
+
+    let mut records = Vec::new();
     let mut events = Vec::new();
     if target.0 == own {
-        flag_unpairing(stores, local, &member).await?;
+        records.push(flagged_unpairing(&member));
     } else {
         drop_member(stores, local, &member).await?;
         events.push(DeRecEvent::ReplicaRemoved {
@@ -140,21 +178,18 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
 
     // Promoted before the roster is built, so the completing publish carries the
     // new source. The departing row and the promoted row are distinct members,
-    // so the two writes cannot collide.
+    // so the two records cannot collide.
     if let Some(successor) = successor {
-        stores
-            .channels
-            .save(
-                secret_id,
-                ChannelRecord::Replica(ReplicaMember {
-                    role: ReplicaRole::Source,
-                    ..successor.clone()
-                }),
-            )
-            .await?;
+        records.push(ChannelRecord::Replica(ReplicaMember {
+            role: ReplicaRole::Source,
+            ..successor.clone()
+        }));
         events.push(DeRecEvent::ReplicaSourceChanged {
             replica_id: successor.replica_id.0,
         });
+    }
+    if !records.is_empty() {
+        stores.channels.save_many(secret_id, records).await?;
     }
 
     #[cfg(feature = "logging")]
@@ -167,6 +202,59 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     );
 
     Ok(events)
+}
+
+/// Send `member` a copy that names `version` and holds nothing: no helper, no
+/// user secret, no share and no roster. Sent only to a confirmed (`Paired`)
+/// member before 0.1, after its notice went out. A member flagged as leaving applies
+/// it as a newer version, finds itself absent from the empty roster, and
+/// tears down, without receiving any secret material it did not already
+/// hold.
+///
+/// Best effort, within these limits:
+/// - It relies on arriving after the member's notice. A member that has not
+///   flagged itself takes it as an empty version and stays, so a transport
+///   that reorders the two has the same effect.
+/// - It tears the member down only when the member holds no newer version
+///   than this device. A member ahead of this device answers
+///   `VERSION_CONFLICT` and stays flagged, as it would without the copy.
+/// - The member reports `SelfRemovedFromGroup` with the copy's version,
+///   which it never held.
+async fn send_farewell<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    member: &ReplicaMember,
+    key: &ChannelKey,
+    version: u32,
+    trace_id: u64,
+) -> Result<()> {
+    let payload = ReplicaSecretPayload {
+        secret: Some(Secret::default()),
+        shares: Vec::new(),
+        shared_key: Vec::new(),
+        version,
+        author_replica_id: local.replica_id,
+    };
+    let timestamp = current_timestamp();
+    let envelope = DeRecMessageBuilder::channel()
+        .channel_id(member.channel_id)
+        .timestamp(timestamp)
+        .message_body(MessageBody::StoreShareRequest(StoreShareRequestMessage {
+            share: payload.encode_to_vec(),
+            share_algorithm: SHARE_ALGORITHM_REPLICA_SECRET,
+            version,
+            keep_version: 0,
+            version_description: String::new(),
+            timestamp: Some(timestamp),
+            secret_id: local.secret_id,
+            reply_to_transports: Vec::new(),
+            replica_id: local.replica_id,
+        }))
+        .encrypt(key)?
+        .build()?
+        .encode_to_vec();
+    let envelope = apply_trace_id(&envelope, trace_id)?;
+    stores.transport.send(&member.transports, envelope).await
 }
 
 /// What an arriving roster means for members already flagged as leaving.
@@ -387,7 +475,10 @@ async fn on_request<S: StoreSet>(
         return Ok(vec![DeRecEvent::SelfRemovedFromGroup { version }]);
     }
 
-    flag_unpairing(stores, local, &member).await?;
+    stores
+        .channels
+        .save(local.secret_id, flagged_unpairing(&member))
+        .await?;
 
     // No event yet: nothing has been removed. The row is flagged, and the
     // removal is reported when the completing roster arrives.
@@ -446,18 +537,27 @@ mod tests {
     use super::*;
     use crate::derec_message::extract_inner_message;
     use crate::protocol::tests::{InMemChannelStore, InMemSecretStore, StoreRig, run_async};
-    use crate::protocol::tests::{LocalFixture, NoopTransport};
-    use crate::protocol::types::{
-        HelperChannel, HelperFilter, ReplicaFilter, SecretValue, UserSecrets,
+    use crate::protocol::tests::{
+        InMemPersistedStateStore, InMemShareStore, InMemUserSecretStore, LocalFixture,
+        NoopTransport, RecordingTransport,
     };
-    use crate::protocol::{DeRecSecretStore, DeRecUserSecretStore};
+    use crate::protocol::types::{
+        HelperChannel, HelperFilter, ReplicaFilter, SecretValue, Share, UserSecret, UserSecrets,
+    };
+    use crate::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
+    use crate::protocol::{
+        DeRecFlow, DeRecSecretStore, DeRecShareStore, DeRecUserSecretStore, TransportFuture,
+        now_secs,
+    };
     use crate::types::SharedKey;
     use derec_proto::{DeRecMessage, Protocol, SenderKind, TransportProtocol};
-    use prost::Message as _;
     use std::collections::HashMap;
+    use std::future;
+    use std::sync::{Arc, Mutex};
 
     const SECRET_ID: u64 = 0xDE9A27;
     const GROUP: ChannelId = ChannelId(5001);
+    const HELPER: ChannelId = ChannelId(7001);
 
     fn endpoint(uri: &str) -> TransportProtocol {
         TransportProtocol {
@@ -479,7 +579,10 @@ mod tests {
                     channel_id: GROUP,
                     replica_id: ReplicaId(id),
                     transports: vec![endpoint("https://peer.example")],
-                    communication_info: HashMap::new(),
+                    communication_info: HashMap::from([(
+                        DEREC_PROTOCOL_VERSION_KEY.to_owned(),
+                        "1.0".to_owned(),
+                    )]),
                     role,
                     status,
                     created_at: 0,
@@ -850,6 +953,40 @@ mod tests {
         });
     }
 
+    /// Flagging the departing source and promoting its successor are written
+    /// in one channel-store call.
+    #[test]
+    fn the_flag_and_the_promotion_are_saved_in_one_call() {
+        run_async(async {
+            let lf = LocalFixture::with_replica(SECRET_ID, 1002);
+            let mut rig = StoreRig::with_transport(NoopTransport);
+            seed_group_key(&mut rig.secrets).await;
+            seed_member(
+                &mut rig.channels,
+                1001,
+                ReplicaRole::Source,
+                ChannelStatus::Paired,
+            )
+            .await;
+            seed_member(
+                &mut rig.channels,
+                1002,
+                ReplicaRole::Destination,
+                ChannelStatus::Paired,
+            )
+            .await;
+            let singles = *rig.channels.save_calls.lock().unwrap();
+
+            super::start(&mut rig.stores(), &lf.local(), 1001, None, TRACE_ID)
+                .await
+                .expect("removing the source succeeds");
+
+            assert_eq!(*rig.channels.save_calls.lock().unwrap(), singles);
+            assert_eq!(*rig.channels.save_many_calls.lock().unwrap(), 1);
+            assert_eq!(role_of(&rig.channels, 1002).await, ReplicaRole::Source);
+        });
+    }
+
     /// R1 — a member already told to leave cannot be crowned on its way out.
     #[test]
     fn a_departing_member_is_not_eligible_to_succeed() {
@@ -1036,8 +1173,8 @@ mod tests {
         (protocol, user_secrets)
     }
 
-    fn unpair_replica(replica_id: u64) -> crate::protocol::DeRecFlow {
-        crate::protocol::DeRecFlow::UnpairReplica {
+    fn unpair_replica(replica_id: u64) -> DeRecFlow {
+        DeRecFlow::UnpairReplica {
             replica_id,
             memo: None,
         }
@@ -1386,6 +1523,329 @@ mod tests {
                 .find(|m| m.replica_id.0 == 1002)
                 .expect("still recorded");
             assert_eq!(departing.status, ChannelStatus::Unpairing);
+        });
+    }
+
+    const LEAVING: &str = "https://leaving.example";
+
+    /// A group of this device (1001, the source), 1002, and 1003 leaving and
+    /// advertising `advertised`, with a vault, a helper and a tracking share
+    /// held here.
+    async fn group_with_leaving<T: Default + Clone>(
+        advertised: Option<&str>,
+        transport: T,
+    ) -> StoreRig<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemPersistedStateStore,
+        T,
+    > {
+        let mut rig = StoreRig::with_transport(transport);
+        seed_group_key(&mut rig.secrets).await;
+        seed_member(
+            &mut rig.channels,
+            1001,
+            ReplicaRole::Source,
+            ChannelStatus::Paired,
+        )
+        .await;
+        seed_member(
+            &mut rig.channels,
+            1002,
+            ReplicaRole::Destination,
+            ChannelStatus::Paired,
+        )
+        .await;
+        rig.channels
+            .save(
+                SECRET_ID,
+                ChannelRecord::Replica(ReplicaMember {
+                    channel_id: GROUP,
+                    replica_id: ReplicaId(1003),
+                    transports: vec![endpoint(LEAVING)],
+                    communication_info: advertised
+                        .map(|v| {
+                            HashMap::from([(DEREC_PROTOCOL_VERSION_KEY.to_owned(), v.to_owned())])
+                        })
+                        .unwrap_or_default(),
+                    role: ReplicaRole::Destination,
+                    status: ChannelStatus::Paired,
+                    created_at: 0,
+                    handover_channel: None,
+                }),
+            )
+            .await
+            .expect("seed leaving member");
+        rig.channels
+            .save(
+                SECRET_ID,
+                ChannelRecord::Helper(HelperChannel {
+                    channel_id: HELPER,
+                    transports: vec![endpoint("https://helper.example")],
+                    communication_info: HashMap::new(),
+                    status: ChannelStatus::Paired,
+                    created_at: 0,
+                    peer_role: SenderKind::Helper,
+                    weight: 1,
+                }),
+            )
+            .await
+            .expect("seed helper");
+        rig.secrets
+            .save(
+                SECRET_ID,
+                HELPER,
+                SecretValue::SharedKey(SharedKey::new([0x33; 32])),
+            )
+            .await
+            .expect("seed helper key");
+        rig.shares
+            .save(
+                SECRET_ID,
+                HELPER,
+                Share {
+                    secret_id: SECRET_ID,
+                    version: 4,
+                    bytes: b"tracking share".to_vec(),
+                    subshares: Some(1),
+                    threshold: None,
+                },
+            )
+            .await
+            .expect("seed tracking share");
+        rig.user_secrets
+            .save_latest(
+                SECRET_ID,
+                UserSecrets {
+                    version: 4,
+                    secrets: vec![UserSecret {
+                        id: b"id".to_vec(),
+                        name: "vault".to_owned(),
+                        data: b"the secret".to_vec(),
+                    }],
+                    description: None,
+                    author_replica_id: Some(1001),
+                    threshold: None,
+                },
+            )
+            .await
+            .expect("seed snapshot");
+        rig
+    }
+
+    /// A member before 0.1 leaves only on a roster that omits it, and the
+    /// completing roster no longer reaches it, so after its notice it is sent
+    /// a copy of its own that holds nothing: none of the vault, helpers or
+    /// shares this device holds. A member from 0.1 on leaves when told and is
+    /// sent the notice alone.
+    #[test]
+    fn a_member_before_0_1_is_sent_an_empty_copy_after_its_notice() {
+        const GROUP_KEY: SharedKey = SharedKey::new([7u8; 32]);
+
+        for (advertised, farewell) in [
+            (None, true),
+            (Some("0.0"), true),
+            (Some("0.1"), false),
+            (Some("1.0"), false),
+        ] {
+            run_async(async {
+                let lf = LocalFixture::with_replica(SECRET_ID, 1001);
+                let mut rig = group_with_leaving(advertised, RecordingTransport::default()).await;
+
+                super::start(&mut rig.stores(), &lf.local(), 1003, None, TRACE_ID)
+                    .await
+                    .expect("start");
+
+                let to_leaving: Vec<MessageBody> = rig
+                    .transport
+                    .sent
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(endpoints, _)| endpoints[0].uri == LEAVING)
+                    .map(|(_, bytes)| {
+                        let envelope =
+                            DeRecMessage::decode(bytes.as_slice()).expect("envelope decodes");
+                        assert_eq!(envelope.channel_id, GROUP.0);
+                        extract_inner_message(&envelope.message, &GROUP_KEY).expect("opens")
+                    })
+                    .collect();
+
+                assert!(
+                    matches!(to_leaving.first(), Some(MessageBody::UnpairRequest(_))),
+                    "{advertised:?}: the notice comes first"
+                );
+                if !farewell {
+                    assert_eq!(to_leaving.len(), 1, "{advertised:?}");
+                    return;
+                }
+                assert_eq!(to_leaving.len(), 2, "{advertised:?}");
+                let Some(MessageBody::StoreShareRequest(copy)) = to_leaving.last() else {
+                    panic!("{advertised:?}: an empty copy follows the notice");
+                };
+                assert_eq!(copy.share_algorithm, SHARE_ALGORITHM_REPLICA_SECRET);
+                assert_eq!(copy.version, 5, "newer than any version it holds");
+                assert_eq!(copy.replica_id, Some(1001));
+                assert!(copy.version_description.is_empty());
+                let payload =
+                    ReplicaSecretPayload::decode(copy.share.as_slice()).expect("payload decodes");
+                assert_eq!(
+                    payload,
+                    ReplicaSecretPayload {
+                        secret: Some(Secret::default()),
+                        shares: Vec::new(),
+                        shared_key: Vec::new(),
+                        version: 5,
+                        author_replica_id: Some(1001),
+                    },
+                    "no secret material"
+                );
+            });
+        }
+    }
+
+    /// A member that never confirmed its pairing never held the vault, so
+    /// removing it sends its address the notice alone, whatever version it
+    /// advertised: no copy follows, during the removal or at the next
+    /// publication, and no row or key is kept for it.
+    #[test]
+    fn removing_a_pending_member_sends_it_only_the_notice() {
+        const PAIRING: ChannelId = ChannelId(5002);
+        const PAIRING_KEY: SharedKey = SharedKey::new([0x22; 32]);
+        run_async(async {
+            let (mut protocol, _user_secrets) = group_member(Some(UserSecrets {
+                version: 4,
+                secrets: vec![UserSecret {
+                    id: b"id".to_vec(),
+                    name: "vault".to_owned(),
+                    data: b"the secret".to_vec(),
+                }],
+                description: None,
+                author_replica_id: Some(1001),
+                threshold: None,
+            }))
+            .await;
+            protocol
+                .channel_store
+                .save(
+                    SECRET_ID,
+                    ChannelRecord::Replica(ReplicaMember {
+                        channel_id: PAIRING,
+                        replica_id: ReplicaId(1003),
+                        transports: vec![endpoint(LEAVING)],
+                        communication_info: HashMap::new(),
+                        role: ReplicaRole::Destination,
+                        status: ChannelStatus::Pending,
+                        created_at: now_secs(),
+                        handover_channel: None,
+                    }),
+                )
+                .await
+                .expect("seed the pending member");
+            protocol
+                .secret_store
+                .save(SECRET_ID, PAIRING, SecretValue::SharedKey(PAIRING_KEY))
+                .await
+                .expect("seed its pairing key");
+
+            protocol
+                .start(unpair_replica(1003))
+                .await
+                .expect("the removal starts");
+            protocol
+                .start(DeRecFlow::ProtectSecret {
+                    secrets: Vec::new(),
+                    description: None,
+                    weights: HashMap::new(),
+                    threshold: None,
+                })
+                .await
+                .expect("the next publication");
+
+            let to_leaving: Vec<MessageBody> = protocol
+                .transport
+                .sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(endpoints, _)| endpoints.iter().any(|e| e.uri == LEAVING))
+                .map(|(_, bytes)| {
+                    let envelope =
+                        DeRecMessage::decode(bytes.as_slice()).expect("envelope decodes");
+                    assert_eq!(envelope.channel_id, PAIRING.0);
+                    extract_inner_message(&envelope.message, &PAIRING_KEY).expect("opens")
+                })
+                .collect();
+            assert!(
+                matches!(to_leaving.as_slice(), [MessageBody::UnpairRequest(_)]),
+                "only the notice reaches the pending member: {to_leaving:?}"
+            );
+            assert!(
+                !protocol
+                    .channel_store
+                    .replicas(SECRET_ID, ReplicaFilter::default())
+                    .await
+                    .expect("roster")
+                    .iter()
+                    .any(|m| m.replica_id.0 == 1003),
+                "no row is kept for it"
+            );
+            assert!(
+                protocol
+                    .secret_store
+                    .load(SECRET_ID, PAIRING, SecretKind::SharedKey)
+                    .await
+                    .expect("load")
+                    .is_none(),
+                "no key is kept for it"
+            );
+        });
+    }
+
+    /// Transport double that records every attempt and fails the ones to
+    /// `refused`, standing in for a member that cannot be reached.
+    #[derive(Default, Clone)]
+    struct UnreachableAt {
+        attempts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl DeRecTransport for UnreachableAt {
+        fn send(&self, endpoints: &[TransportProtocol], _: Vec<u8>) -> TransportFuture<'_> {
+            let uri = endpoints[0].uri.clone();
+            self.attempts.lock().unwrap().push(uri.clone());
+            Box::pin(future::ready(if uri == LEAVING {
+                Err(Error::InvalidInput("member unreachable"))
+            } else {
+                Ok(())
+            }))
+        }
+    }
+
+    /// A member before 0.1 whose notice did not go out has not flagged
+    /// itself, so it is sent no empty copy: it would take it as an empty
+    /// version and stay.
+    #[test]
+    fn a_member_not_told_is_sent_no_empty_copy() {
+        run_async(async {
+            let lf = LocalFixture::with_replica(SECRET_ID, 1001);
+            let transport = UnreachableAt::default();
+            let mut rig = group_with_leaving(None, transport.clone()).await;
+
+            super::start(&mut rig.stores(), &lf.local(), 1003, None, TRACE_ID)
+                .await
+                .expect("start");
+
+            let attempts = transport.attempts.lock().unwrap().clone();
+            assert_eq!(
+                attempts
+                    .iter()
+                    .filter(|uri| uri.as_str() == LEAVING)
+                    .count(),
+                1,
+                "only the notice is attempted: {attempts:?}"
+            );
         });
     }
 }

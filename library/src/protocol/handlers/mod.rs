@@ -29,6 +29,7 @@
 
 pub(super) mod discovery;
 pub(super) mod pairing;
+pub(super) mod peer_version;
 pub(super) mod recovery;
 pub(super) mod replicas;
 pub(super) mod restore;
@@ -37,11 +38,13 @@ pub(super) mod unpairing;
 pub(super) mod update_channel_info;
 pub(super) mod verification;
 
-use super::{ChannelKey, DeRecEvent, IgnoreReason};
+use super::{ChannelKey, DeRecChannelStore as _, DeRecEvent, IgnoreReason};
 use crate::derec_message::decode_pairing_payload;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::protocol::obligation;
+use crate::protocol::types::ChannelQuery;
+use crate::protocol_version::ProtocolVersion;
 use crate::utils::{verify_protocol_version, verify_timestamps};
 use crate::{
     Error, Result,
@@ -50,7 +53,7 @@ use crate::{
         obligation::Obligation,
         stores::{StoreSet, Stores},
     },
-    types::ChannelId,
+    types::{ChannelId, ReplicaId},
 };
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_proto::{DeRecMessage, MessageBody};
@@ -69,7 +72,8 @@ const NO_USABLE_KEY: &str = "the secret store holds no usable key for this chann
 /// Does only the part that is identical for every message: the
 /// envelope-vs-inner timestamp binding (a mismatch is
 /// [`IgnoreReason::TimestampMismatch`](crate::protocol::IgnoreReason::TimestampMismatch)),
-/// the peer-supplied endpoint policy check, the role gate for bodies that name exactly one
+/// the protocol version gate (see
+/// [`ProtocolVersion::accepts`]), the peer-supplied endpoint policy check, the role gate for bodies that name exactly one
 /// permitted sender (see [`MessageBodyExt::expected_sender_role`](crate::extensions::message_body::MessageBodyExt::expected_sender_role)),
 /// the member gate for bodies that name a group member (the member must be
 /// recorded on the channel the message arrived on), the hand-off, and the
@@ -164,7 +168,19 @@ pub(super) async fn handle<S: StoreSet>(
     // router at the bottom answers them alongside dispatch failures.
     let mut refused: Option<Error> = None;
 
+    // The version is checked first: a peer this device does not speak to has
+    // nothing else worth checking.
+    if !ProtocolVersion::accepts(message.protocol_version_major) {
+        refused = Some(Error::IncompatibleProtocolVersion {
+            peer_major: message.protocol_version_major,
+            peer_minor: message.protocol_version_minor,
+        });
+    }
+
     for endpoint in inner_message.peer_supplied_endpoints() {
+        if refused.is_some() {
+            break;
+        }
         if let Err(e) = local.policy.check_peer(endpoint) {
             refused = Some(e.into());
             break;
@@ -209,12 +225,32 @@ pub(super) async fn handle<S: StoreSet>(
                 match replicas::sharing::complete_handover(stores, local, channel_id, author).await
                 {
                     Ok(true) => {}
+                    // An acknowledgement on the group channel from a device
+                    // no longer in the group has nothing left to apply: a
+                    // member removed here may still answer the copy it was
+                    // sent before it leaves. A member this device still
+                    // holds, named on a channel it is not on or not yet
+                    // confirmed, stays refused.
+                    Ok(false) if matches!(inner_message, MessageBody::StoreShareResponse(_)) => {
+                        match is_former_member_ack(stores, local, channel_id, author).await {
+                            Ok(true) => return Ok(vec![DeRecEvent::NoOp]),
+                            Ok(false) => refused = Some(e),
+                            Err(error) => refused = Some(error),
+                        }
+                    }
                     Ok(false) => refused = Some(e),
                     Err(error) => refused = Some(error),
                 }
             }
         }
     }
+
+    // Only a message that passed every gate shows the peer's own version.
+    let passed_gates = refused.is_none();
+    let author = match inner_message.route() {
+        Route::Replica(author) => ReplicaId::try_from(author).ok(),
+        Route::Helper => None,
+    };
 
     let outcome = match refused {
         Some(error) => Err(error),
@@ -260,15 +296,67 @@ pub(super) async fn handle<S: StoreSet>(
         },
     };
 
-    match &obligation {
+    let events = match &obligation {
         Some(obligation) => {
-            Ok(
-                obligation::settle(stores, local, obligation, auto_respond_on_failure, outcome)
-                    .await,
-            )
+            obligation::settle(stores, local, obligation, auto_respond_on_failure, outcome).await
         }
-        None => outcome,
+        None => outcome?,
+    };
+
+    // The version is recorded once the message has been handled, for every
+    // message that passed the gates, even one whose handling then failed: it
+    // was authenticated under the version it names. A message refused at the
+    // gates leaves it for the next one. A store failure here does not undo
+    // the handling, and the next message retries.
+    if !passed_gates {
+        return Ok(events);
     }
+    let seen = ProtocolVersion {
+        major: message.protocol_version_major,
+        minor: message.protocol_version_minor,
+    };
+    let raised = peer_version::raise(stores, local, channel_id, author, seen)
+        .await
+        .inspect_err(|_error| {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                channel_id = channel_id.0,
+                error = %_error,
+                "the peer's protocol version could not be recorded; the next message retries"
+            );
+        })
+        .unwrap_or_default();
+    Ok(raised.into_iter().chain(events).collect())
+}
+
+/// Whether `channel_id` is this device's replica group channel and holds no
+/// row for member `author`, in any state.
+async fn is_former_member_ack<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    channel_id: ChannelId,
+    author: u64,
+) -> Result<bool> {
+    let (Some(own), Ok(author)) = (local.replica_id, ReplicaId::try_from(author)) else {
+        return Ok(false);
+    };
+    let row = |replica_id| ChannelQuery::Replica {
+        channel_id,
+        replica_id,
+    };
+    let on_group_channel = stores
+        .channels
+        .load(local.secret_id, row(ReplicaId(own)))
+        .await?
+        .is_some_and(|own| own.channel_id() == channel_id);
+    if !on_group_channel {
+        return Ok(false);
+    }
+    Ok(stores
+        .channels
+        .load(local.secret_id, row(author))
+        .await?
+        .is_none())
 }
 
 #[cfg_attr(
@@ -306,6 +394,10 @@ pub(in crate::protocol) async fn handle_pairing<S: StoreSet>(
         channel_id,
         pairing_secret,
         message.trace_id,
+        ProtocolVersion {
+            major: message.protocol_version_major,
+            minor: message.protocol_version_minor,
+        },
     )
     .await
 }
@@ -315,7 +407,6 @@ pub(in crate::protocol) async fn handle_pairing<S: StoreSet>(
 #[cfg(test)]
 mod replica_id_discrimination_tests {
     use super::*;
-    use crate::protocol::DeRecChannelStore as _;
     use crate::protocol::tests::{StoreRig, run_async};
     use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel};
     use crate::types::ChannelId;
@@ -378,6 +469,236 @@ mod replica_id_discrimination_tests {
             assert!(
                 matches!(err, Error::InvalidInput(_)),
                 "expected an InvalidInput protocol error, got {err:?}"
+            );
+        });
+    }
+}
+
+/// A store-share exchange naming a device that is not in the group.
+#[cfg(test)]
+mod departed_member_tests {
+    use crate::derec_message::{DeRecMessageBuilder, current_timestamp};
+    use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore,
+        InMemUserSecretStore, RecordingTransport, run_async,
+    };
+    use crate::protocol::types::{
+        ChannelRecord, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole, SecretValue,
+    };
+    use crate::protocol::{
+        DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
+    };
+    use crate::types::{ChannelId, ChannelKey, ReplicaId, SharedKey};
+    use derec_proto::{
+        DeRecResult, MessageBody, Protocol, SenderKind, StoreShareRequestMessage,
+        StoreShareResponseMessage, TransportProtocol,
+    };
+    use prost::Message as _;
+    use prost_types::Timestamp;
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0xDE9A;
+    const GROUP: ChannelId = ChannelId(5001);
+    const GROUP_KEY: SharedKey = SharedKey::new([7u8; 32]);
+    const DEPARTED: u64 = 1003;
+
+    /// An envelope on the group channel carrying `body`, stamped with the
+    /// timestamp `body` carries.
+    fn envelope(timestamp: Timestamp, body: MessageBody) -> Vec<u8> {
+        envelope_on(GROUP, GROUP_KEY, timestamp, body)
+    }
+
+    /// An envelope on `channel_id` under `key` carrying `body`.
+    fn envelope_on(
+        channel_id: ChannelId,
+        key: SharedKey,
+        timestamp: Timestamp,
+        body: MessageBody,
+    ) -> Vec<u8> {
+        DeRecMessageBuilder::channel()
+            .channel_id(channel_id)
+            .timestamp(timestamp)
+            .message_body(body)
+            .encrypt(&ChannelKey::new(0, key))
+            .expect("encrypt")
+            .build()
+            .expect("build")
+            .encode_to_vec()
+    }
+
+    /// This device (1001) with one remaining member, 1002, on the group
+    /// channel; 1003 has been removed.
+    fn group() -> DeRecProtocol<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemStateStore,
+        RecordingTransport,
+    > {
+        let mut channels = InMemChannelStore::default();
+        let mut secrets = InMemSecretStore::default();
+        run_async(async {
+            for (id, role) in [
+                (1001, ReplicaRole::Source),
+                (1002, ReplicaRole::Destination),
+            ] {
+                channels
+                    .save(
+                        SECRET_ID,
+                        ChannelRecord::Replica(ReplicaMember {
+                            channel_id: GROUP,
+                            replica_id: ReplicaId(id),
+                            transports: vec![TransportProtocol {
+                                uri: "https://peer.example".to_owned(),
+                                protocol: Protocol::Https as i32,
+                            }],
+                            communication_info: HashMap::new(),
+                            role,
+                            status: ChannelStatus::Paired,
+                            created_at: 0,
+                            handover_channel: None,
+                        }),
+                    )
+                    .await
+                    .expect("seed member");
+            }
+            secrets
+                .save(SECRET_ID, GROUP, SecretValue::SharedKey(GROUP_KEY))
+                .await
+                .expect("seed group key");
+        });
+        DeRecProtocolBuilder::new(SECRET_ID)
+            .with_channel_store(channels)
+            .with_share_store(InMemShareStore::default())
+            .with_secret_store(secrets)
+            .with_user_secret_store(InMemUserSecretStore::default())
+            .with_transport(RecordingTransport::default())
+            .with_state_store(InMemStateStore)
+            .with_own_transports(["https://self.example"])
+            .with_replica_id(1001)
+            .build()
+            .expect("test protocol builds")
+    }
+
+    /// A member removed here may still answer the copy it was sent before it
+    /// leaves; its acknowledgement has nothing left to apply.
+    #[test]
+    fn an_acknowledgement_from_a_departed_member_is_a_no_op() {
+        let mut protocol = group();
+        let timestamp = current_timestamp();
+        let acknowledgement = envelope(
+            timestamp,
+            MessageBody::StoreShareResponse(StoreShareResponseMessage {
+                result: Some(DeRecResult {
+                    status: 0,
+                    memo: String::new(),
+                }),
+                secret_id: SECRET_ID,
+                version: 3,
+                timestamp: Some(timestamp),
+                replica_id: Some(DEPARTED),
+            }),
+        );
+        run_async(async {
+            let events = protocol
+                .process(&acknowledgement)
+                .await
+                .expect("not an error");
+            assert!(
+                matches!(events.as_slice(), [DeRecEvent::NoOp]),
+                "{events:?}"
+            );
+        });
+        assert!(protocol.transport.sent_envelopes().is_empty());
+    }
+
+    /// An acknowledgement naming a device that is not in the group, on a
+    /// helper channel rather than the group channel, is still refused.
+    #[test]
+    fn an_acknowledgement_naming_a_non_member_on_a_helper_channel_is_refused() {
+        const HELPER: ChannelId = ChannelId(9001);
+        const HELPER_KEY: SharedKey = SharedKey::new([9u8; 32]);
+        let mut protocol = group();
+        run_async(async {
+            protocol
+                .channel_store
+                .save(
+                    SECRET_ID,
+                    ChannelRecord::Helper(HelperChannel {
+                        channel_id: HELPER,
+                        transports: vec![TransportProtocol {
+                            uri: "https://helper.example".to_owned(),
+                            protocol: Protocol::Https as i32,
+                        }],
+                        communication_info: HashMap::new(),
+                        peer_role: SenderKind::Helper,
+                        status: ChannelStatus::Paired,
+                        created_at: 0,
+                        weight: 1,
+                    }),
+                )
+                .await
+                .expect("seed helper channel");
+            protocol
+                .secret_store
+                .save(SECRET_ID, HELPER, SecretValue::SharedKey(HELPER_KEY))
+                .await
+                .expect("seed helper key");
+        });
+        let timestamp = current_timestamp();
+        let acknowledgement = envelope_on(
+            HELPER,
+            HELPER_KEY,
+            timestamp,
+            MessageBody::StoreShareResponse(StoreShareResponseMessage {
+                result: Some(DeRecResult {
+                    status: 0,
+                    memo: String::new(),
+                }),
+                secret_id: SECRET_ID,
+                version: 3,
+                timestamp: Some(timestamp),
+                replica_id: Some(DEPARTED),
+            }),
+        );
+        run_async(async {
+            let refused = protocol
+                .process(&acknowledgement)
+                .await
+                .expect_err("refused, not ignored");
+            assert!(
+                refused.to_string().contains("not in the group"),
+                "{refused}"
+            );
+        });
+    }
+
+    /// A copy from a device that is not in the group is still refused.
+    #[test]
+    fn a_copy_from_a_device_not_in_the_group_is_refused() {
+        let mut protocol = group();
+        let timestamp = current_timestamp();
+        let copy = envelope(
+            timestamp,
+            MessageBody::StoreShareRequest(StoreShareRequestMessage {
+                secret_id: SECRET_ID,
+                version: 3,
+                timestamp: Some(timestamp),
+                replica_id: Some(DEPARTED),
+                ..Default::default()
+            }),
+        );
+        run_async(async {
+            let events = protocol.process(&copy).await.expect("reported as an event");
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [DeRecEvent::RequestFailed { message, .. }]
+                        if message.contains("not in the group")
+                ),
+                "{events:?}"
             );
         });
     }
@@ -1008,6 +1329,7 @@ mod replica_channel_binding_tests {
                     timestamp: Some(ts),
                     reply_to_transports: Vec::new(),
                     replica_id: Some(MEMBER),
+                    channel_id: HELPER_CHANNEL.0,
                 })
             });
             let _ = rig.protocol.process(&message).await;
@@ -1051,6 +1373,250 @@ mod replica_channel_binding_tests {
                     .any(|e| matches!(e, DeRecEvent::ReplicaSecretReceived { .. })),
                 "{events:?}"
             );
+        });
+    }
+}
+
+/// A peer whose protocol major version this device does not accept is
+/// refused after its message is authenticated, before any flow runs.
+#[cfg(test)]
+mod protocol_version_tests {
+    use crate::Error;
+    use crate::derec_message::current_timestamp;
+    use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore,
+        InMemUserSecretStore, RecordingTransport, run_async,
+    };
+    use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel, SecretValue};
+    use crate::protocol::{
+        AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
+    };
+    use crate::protocol_version::CURRENT;
+    use crate::types::{ChannelId, SharedKey};
+    use crate::utils::now_secs;
+    use derec_proto::{
+        DeRecMessage, DeRecResult, MessageBody, Protocol, SenderKind, StatusEnum,
+        TransportProtocol, UpdateChannelInfoRequestMessage, UpdateChannelInfoResponseMessage,
+    };
+    use prost::Message as _;
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0x7E55;
+    const CHANNEL: ChannelId = ChannelId(4343);
+    const SHARED_KEY: SharedKey = SharedKey::new([6u8; 32]);
+    const ORIGINAL_URI: &str = "https://peer.example.com/derec";
+    const MOVED_URI: &str = "https://moved.example.com/derec";
+
+    type Protocol_ = DeRecProtocol<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemStateStore,
+        RecordingTransport,
+    >;
+
+    fn endpoint(uri: &str) -> TransportProtocol {
+        TransportProtocol {
+            uri: uri.to_owned(),
+            protocol: Protocol::Https as i32,
+        }
+    }
+
+    async fn rig() -> (Protocol_, InMemChannelStore, RecordingTransport) {
+        let mut channels = InMemChannelStore::default();
+        let mut secrets = InMemSecretStore::default();
+        channels
+            .save(
+                SECRET_ID,
+                ChannelRecord::Helper(HelperChannel {
+                    channel_id: CHANNEL,
+                    transports: vec![endpoint(ORIGINAL_URI)],
+                    communication_info: HashMap::new(),
+                    status: ChannelStatus::Paired,
+                    created_at: now_secs(),
+                    peer_role: SenderKind::Helper,
+                    weight: 1,
+                }),
+            )
+            .await
+            .expect("seed channel");
+        secrets
+            .save(SECRET_ID, CHANNEL, SecretValue::SharedKey(SHARED_KEY))
+            .await
+            .expect("seed shared key");
+        let transport = RecordingTransport::default();
+        let protocol = DeRecProtocolBuilder::new(SECRET_ID)
+            .with_channel_store(channels.clone())
+            .with_share_store(InMemShareStore::default())
+            .with_secret_store(secrets)
+            .with_user_secret_store(InMemUserSecretStore::default())
+            .with_transport(transport.clone())
+            .with_state_store(InMemStateStore)
+            .with_own_transports(["https://helper.example.com"])
+            .with_threshold(2)
+            .with_auto_accept(AutoAcceptPolicy::all())
+            .with_auto_respond_on_failure(true)
+            .build()
+            .expect("test protocol builds");
+        (protocol, channels, transport)
+    }
+
+    /// `body` sealed on the channel as a peer speaking `major.minor` seals
+    /// it: the version on the envelope and its copy in the encrypted payload.
+    fn envelope(body: MessageBody, major: u32, minor: u32) -> Vec<u8> {
+        let timestamp = body_timestamp(&body);
+        DeRecMessage {
+            protocol_version_major: major,
+            protocol_version_minor: minor,
+            sequence: 0,
+            channel_id: CHANNEL.0,
+            timestamp: Some(timestamp),
+            message: derec_cryptography::channel::encrypt_message(
+                &body.encode_versioned(major, minor),
+                SHARED_KEY.as_bytes(),
+                &[1u8; 32],
+            )
+            .expect("encrypt"),
+            trace_id: 0,
+        }
+        .encode_to_vec()
+    }
+
+    fn body_timestamp(body: &MessageBody) -> prost_types::Timestamp {
+        match body {
+            MessageBody::UpdateChannelInfoRequest(r) => r.timestamp.unwrap(),
+            MessageBody::UpdateChannelInfoResponse(r) => r.timestamp.unwrap(),
+            _ => unreachable!("only update-channel-info bodies are used here"),
+        }
+    }
+
+    fn update_request() -> MessageBody {
+        MessageBody::UpdateChannelInfoRequest(UpdateChannelInfoRequestMessage {
+            communication_info: None,
+            supported_transports: vec![endpoint(MOVED_URI)],
+            timestamp: Some(current_timestamp()),
+        })
+    }
+
+    fn stored_uris(channels: &InMemChannelStore) -> Vec<String> {
+        channels
+            .helper_rows
+            .lock()
+            .unwrap()
+            .get(&(SECRET_ID, CHANNEL.0))
+            .expect("channel row")
+            .transports
+            .iter()
+            .map(|t| t.uri.clone())
+            .collect()
+    }
+
+    /// A request from a 0.x peer is processed.
+    #[test]
+    fn a_request_from_a_0x_peer_is_processed() {
+        run_async(async {
+            let (mut protocol, channels, _transport) = rig().await;
+
+            let events = protocol
+                .process(&envelope(update_request(), 0, 0))
+                .await
+                .expect("processed");
+
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, DeRecEvent::ChannelInfoUpdated { channel_id } if *channel_id == CHANNEL)),
+                "got {events:?}"
+            );
+            assert_eq!(stored_uris(&channels), vec![MOVED_URI.to_owned()]);
+        });
+    }
+
+    /// A request from a newer major is answered with
+    /// `INCOMPATIBLE_PROTOCOL_VERSION` and is not acted on.
+    #[test]
+    fn a_request_from_a_newer_major_is_refused_with_its_status() {
+        run_async(async {
+            let (mut protocol, channels, transport) = rig().await;
+            let newer = CURRENT.major + 1;
+
+            let events = protocol
+                .process(&envelope(update_request(), newer, 0))
+                .await
+                .expect("a refused request is reported, not raised");
+
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [DeRecEvent::RequestFailed { channel_id: CHANNEL, responded: true, status, .. }]
+                        if *status == StatusEnum::IncompatibleProtocolVersion as i32
+                ),
+                "got {events:?}"
+            );
+            assert_eq!(transport.sent_envelopes().len(), 1, "the refusal is sent");
+            assert_eq!(stored_uris(&channels), vec![ORIGINAL_URI.to_owned()]);
+        });
+    }
+
+    /// A newer minor of the same major is compatible.
+    #[test]
+    fn a_request_from_a_newer_minor_is_processed() {
+        run_async(async {
+            let (mut protocol, channels, _transport) = rig().await;
+
+            let events = protocol
+                .process(&envelope(
+                    update_request(),
+                    CURRENT.major,
+                    CURRENT.minor + 7,
+                ))
+                .await
+                .expect("processed");
+
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, DeRecEvent::ChannelInfoUpdated { channel_id } if *channel_id == CHANNEL)),
+                "got {events:?}"
+            );
+            assert_eq!(stored_uris(&channels), vec![MOVED_URI.to_owned()]);
+        });
+    }
+
+    /// A response from a newer major is not answered: it fails `process`
+    /// with `IncompatibleProtocolVersion`.
+    #[test]
+    fn a_response_from_a_newer_major_is_an_error() {
+        run_async(async {
+            let (mut protocol, _channels, transport) = rig().await;
+            let response =
+                MessageBody::UpdateChannelInfoResponse(UpdateChannelInfoResponseMessage {
+                    result: Some(DeRecResult {
+                        status: StatusEnum::Ok as i32,
+                        memo: String::new(),
+                    }),
+                    timestamp: Some(current_timestamp()),
+                });
+
+            let error = protocol
+                .process(&envelope(response, CURRENT.major + 1, 0))
+                .await
+                .expect_err("an incompatible response is refused");
+
+            assert!(
+                matches!(
+                    error.source,
+                    Error::IncompatibleProtocolVersion {
+                        peer_major,
+                        peer_minor: 0
+                    } if peer_major == CURRENT.major + 1
+                ),
+                "got {:?}",
+                error.source
+            );
+            assert!(transport.sent_envelopes().is_empty(), "nothing is sent");
         });
     }
 }

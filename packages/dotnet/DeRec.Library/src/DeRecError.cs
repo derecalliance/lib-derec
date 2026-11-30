@@ -128,6 +128,25 @@ public static class DeRecCode
     /// </summary>
     public const int FingerprintMismatch = 17;
 
+    /// <summary>
+    /// An authenticated message came from a peer whose protocol major version
+    /// this device does not accept. A request from it was answered with
+    /// <c>INCOMPATIBLE_PROTOCOL_VERSION</c>; a response from it is not
+    /// answered. <see cref="DeRecException.Category"/> is
+    /// <see cref="DeRecCategory.InvalidInput"/>.
+    /// </summary>
+    public const int IncompatibleProtocolVersion = 18;
+
+    /// <summary>
+    /// The operation needs a feature the peer does not support: its stored
+    /// channel info shows a protocol version below the one the feature
+    /// arrived in. Nothing was sent; the remedy is for the peer to upgrade.
+    /// <see cref="DeRecException.ChannelId"/> names the channel.
+    /// <see cref="DeRecException.Category"/> is
+    /// <see cref="DeRecCategory.InvalidInput"/>.
+    /// </summary>
+    public const int UnsupportedByPeer = 19;
+
     public const int Encryption = 20;
     public const int Keygen = 21;
     public const int FinishPairingInitiator = 22;
@@ -204,6 +223,17 @@ public static class DeRecCode
     /// <see cref="DeRecCategory.Pairing"/>.
     /// </summary>
     public const int PairingExpired = 49;
+
+    /// <summary>
+    /// This device refused the pairing: it requires key rotation and the
+    /// peer cannot follow it, or the peer is a replica below 1.0 joining a
+    /// group whose keys have moved past epoch 0. The peer is told with
+    /// <c>INCOMPATIBLE_KEY_ROTATION</c>; when the peer refuses instead, this
+    /// device sees <see cref="NonOkStatus"/> with peer status 16.
+    /// <see cref="DeRecException.Category"/> is
+    /// <see cref="DeRecCategory.Pairing"/>.
+    /// </summary>
+    public const int IncompatibleKeyRotation = 50;
 
     public const int EmptyChannels = 60;
     public const int DuplicateChannelId = 61;

@@ -4,7 +4,7 @@
 //! Pairing-flow entry points: contact creation and the
 //! fingerprint accessors that gate replica channel transitions.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
 
@@ -12,7 +12,7 @@ use derec_proto::ContactMode;
 use prost::Message as _;
 
 use super::DeRecProtocolHandle;
-use crate::interop::ffi::common::{DeRecBuffer, empty_buffer, vec_into_buffer};
+use crate::interop::ffi::common::{DeRecBuffer, empty_buffer, utf8_arg, vec_into_buffer};
 use crate::interop::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_INVALID_ENUM, DEREC_CODE_FFI_NULL_PTR, DeRecError,
     ffi_error, from_lib_error, success,
@@ -81,35 +81,39 @@ pub unsafe extern "C" fn derec_protocol_get_fingerprint(
 /// read apart from the envelope, so a caller cannot mistake a failure for a
 /// match.
 ///
+/// The fingerprint is the `fingerprint_len` UTF-8 bytes at
+/// `fingerprint_ptr`. The whole buffer is compared, so an embedded NUL byte
+/// is part of the fingerprint and never shortens it to a match. A null
+/// `fingerprint_ptr` with a non-zero `fingerprint_len` is
+/// `DEREC_CODE_FFI_NULL_PTR`; bytes that are not UTF-8 are
+/// `DEREC_CODE_FFI_BAD_UTF8`.
+///
 /// # Safety
 ///
-/// `handle` must be a valid pointer. `fingerprint_ptr` must be a valid
-/// pointer to a NUL-terminated C string. Concurrent calls on the same handle
-/// from different threads are safe: the handle's internal mutex serializes
-/// them.
+/// `handle` must be a valid pointer. `fingerprint_ptr`/`fingerprint_len`
+/// must describe a readable byte range; `fingerprint_ptr` may be null when
+/// `fingerprint_len` is zero. Concurrent calls on the same handle from
+/// different threads are safe: the handle's internal mutex serializes them.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn derec_protocol_verify_fingerprint(
     handle: *mut DeRecProtocolHandle,
     channel_id: u64,
-    fingerprint_ptr: *const c_char,
+    fingerprint_ptr: *const u8,
+    fingerprint_len: usize,
 ) -> DeRecError {
-    if handle.is_null() || fingerprint_ptr.is_null() {
-        return ffi_error(
-            DEREC_CODE_FFI_NULL_PTR,
-            "null pointer in verify_fingerprint",
-        );
+    if handle.is_null() {
+        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
     }
-    let fingerprint = match unsafe { CStr::from_ptr(fingerprint_ptr) }.to_str() {
-        Ok(s) => s.to_owned(),
-        Err(_) => {
-            return ffi_error(DEREC_CODE_FFI_BAD_PROTO, "fingerprint is not valid UTF-8");
-        }
+    let fingerprint = match unsafe { utf8_arg(fingerprint_ptr, fingerprint_len, "fingerprint_ptr") }
+    {
+        Ok(fingerprint) => fingerprint,
+        Err(error) => return error,
     };
     let h = unsafe { &*handle };
     let mut inner = h.lock_inner();
     match h
         .runtime
-        .block_on(inner.verify_fingerprint(ChannelId(channel_id), &fingerprint))
+        .block_on(inner.verify_fingerprint(ChannelId(channel_id), fingerprint))
     {
         Ok(()) => success(),
         Err(e) => from_lib_error(e),

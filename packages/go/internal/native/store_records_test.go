@@ -639,44 +639,6 @@ func TestStateItemRoundTrip_PendingUnpair(t *testing.T) {
 	}
 }
 
-func TestStateItemRoundTrip_PendingUnpairDropOnRejection(t *testing.T) {
-	cid := uint64(20)
-	sa := uint64(1700000000)
-	for _, drop := range []bool{false, true} {
-		item := StateItem{Kind: StateKindPendingUnpair, ChannelID: &cid, StartedAt: &sa, DropOnRejection: drop}
-		wire, err := EncodeStateItem(item)
-		if err != nil {
-			t.Fatalf("EncodeStateItem: %v", err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(wire, &fields); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		raw, present := fields["drop_on_rejection"]
-		if present != drop {
-			t.Fatalf("drop_on_rejection=%v: key present=%v in %s", drop, present, wire)
-		}
-		if drop && string(raw) != "true" {
-			t.Fatalf("expected drop_on_rejection:true, got %s", raw)
-		}
-		got, err := DecodeStateItem(wire)
-		if err != nil {
-			t.Fatalf("DecodeStateItem: %v", err)
-		}
-		if got.DropOnRejection != drop {
-			t.Fatalf("DropOnRejection: got %v want %v", got.DropOnRejection, drop)
-		}
-	}
-
-	got, err := DecodeStateItem([]byte(`{"kind":2,"channel_id":"20","started_at":"1700000000"}`))
-	if err != nil {
-		t.Fatalf("DecodeStateItem: %v", err)
-	}
-	if got.DropOnRejection {
-		t.Fatal("a row without drop_on_rejection must decode as false")
-	}
-}
-
 func TestStateItemRoundTrip_SharingRound(t *testing.T) {
 	ver := uint32(2)
 	sa := uint64(1234)
@@ -745,6 +707,49 @@ func TestDecodeStateItem_SharingRoundWithoutKeepVersion(t *testing.T) {
 	}
 	if strings.Contains(string(wire), "keep_version") {
 		t.Fatalf("absent keep_version must not be written, got %s", wire)
+	}
+}
+
+// A pending unpair marked to drop its channel whatever the Helper answers
+// round-trips the mark; an unmarked row (or one written before the field
+// existed) carries none and writes none back.
+func TestStateItemRoundTrip_PendingUnpairDropOnRejection(t *testing.T) {
+	cid := uint64(9)
+	sa := uint64(100)
+	drop := true
+	wire, err := EncodeStateItem(StateItem{
+		Kind:            StateKindPendingUnpair,
+		ChannelID:       &cid,
+		StartedAt:       &sa,
+		DropOnRejection: &drop,
+	})
+	if err != nil {
+		t.Fatalf("EncodeStateItem: %v", err)
+	}
+	if !strings.Contains(string(wire), `"drop_on_rejection":true`) {
+		t.Fatalf("drop_on_rejection must be written, got %s", wire)
+	}
+	got, err := DecodeStateItem(wire)
+	if err != nil {
+		t.Fatalf("DecodeStateItem: %v", err)
+	}
+	if got.DropOnRejection == nil || !*got.DropOnRejection {
+		t.Fatalf("DropOnRejection = %v", got.DropOnRejection)
+	}
+
+	older, err := DecodeStateItem([]byte(`{"kind":2,"channel_id":"9","started_at":"100"}`))
+	if err != nil {
+		t.Fatalf("DecodeStateItem: %v", err)
+	}
+	if older.DropOnRejection != nil {
+		t.Fatalf("absent drop_on_rejection must stay absent, got %v", *older.DropOnRejection)
+	}
+	wire, err = EncodeStateItem(older)
+	if err != nil {
+		t.Fatalf("EncodeStateItem: %v", err)
+	}
+	if strings.Contains(string(wire), "drop_on_rejection") {
+		t.Fatalf("absent drop_on_rejection must not be written, got %s", wire)
 	}
 }
 

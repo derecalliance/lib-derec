@@ -461,9 +461,8 @@ type stateItemWire struct {
 	// Threshold is SharingRound only. Absent on rows written before 0.0.9,
 	// which the library judges against the builder's threshold.
 	Threshold *uint32 `json:"threshold,omitempty"`
-	// DropOnRejection is PendingUnpair only. Written only when true; absent
-	// on rows written before 0.1.0, which decode as false.
-	DropOnRejection bool `json:"drop_on_rejection,omitempty"`
+	// DropOnRejection is PendingUnpair only. Absent when false.
+	DropOnRejection *bool `json:"drop_on_rejection,omitempty"`
 }
 
 type replicaDiscoveryWire struct {

@@ -64,18 +64,23 @@ impl DeRecChannelStore for InMemChannelStore {
     }
 
     fn save(&mut self, sid: u64, record: ChannelRecord) -> ChannelStoreFuture<'_, ()> {
-        match record {
-            ChannelRecord::Helper(h) => {
-                self.helper_rows
-                    .lock()
-                    .unwrap()
-                    .insert((sid, h.channel_id.0), h);
-            }
-            ChannelRecord::Replica(r) => {
-                self.member_rows
-                    .lock()
-                    .unwrap()
-                    .insert((sid, r.replica_id.0), r);
+        self.save_many(sid, vec![record])
+    }
+    fn save_many(&mut self, sid: u64, records: Vec<ChannelRecord>) -> ChannelStoreFuture<'_, ()> {
+        for record in records {
+            match record {
+                ChannelRecord::Helper(h) => {
+                    self.helper_rows
+                        .lock()
+                        .unwrap()
+                        .insert((sid, h.channel_id.0), h);
+                }
+                ChannelRecord::Replica(r) => {
+                    self.member_rows
+                        .lock()
+                        .unwrap()
+                        .insert((sid, r.replica_id.0), r);
+                }
             }
         }
         Box::pin(future::ready(Ok(())))
@@ -241,6 +246,12 @@ impl DeRecChannelStore for FlakyChannelStore {
         }
         self.inner.save(sid, record)
     }
+    fn save_many(&mut self, sid: u64, records: Vec<ChannelRecord>) -> ChannelStoreFuture<'_, ()> {
+        if *self.fail_save.lock().unwrap() {
+            return channel_backend_error();
+        }
+        self.inner.save_many(sid, records)
+    }
     fn remove(&mut self, sid: u64, query: ChannelQuery) -> ChannelStoreFuture<'_, bool> {
         if *self.fail_remove.lock().unwrap() {
             return channel_backend_error();
@@ -337,19 +348,32 @@ impl DeRecSecretStore for InMemSecretStore {
         Box::pin(future::ready(Ok(out)))
     }
     fn save(&mut self, sid: u64, cid: ChannelId, value: SecretValue) -> SecretStoreFuture<'_, ()> {
-        let kind = match &value {
+        self.save_many(sid, vec![(cid, value)])
+    }
+    fn save_many(
+        &mut self,
+        sid: u64,
+        entries: Vec<(ChannelId, SecretValue)>,
+    ) -> SecretStoreFuture<'_, ()> {
+        let fail = *self.fail_save.lock().unwrap();
+        let kind_of = |value: &SecretValue| match value {
             SecretValue::SharedKey(_) => SecretKind::SharedKey,
             SecretValue::PairingSecret(_) => SecretKind::PairingSecret,
             SecretValue::PairingContact(_) => SecretKind::PairingContact,
             SecretValue::KeyRing(_) => SecretKind::KeyRing,
         };
-        if *self.fail_save.lock().unwrap() == Some(kind) {
+        if entries
+            .iter()
+            .any(|(_, value)| fail == Some(kind_of(value)))
+        {
             return Box::pin(std::future::ready(Err(SecretStoreError::Backend(
                 "secret store unavailable".into(),
             ))));
         }
-        let k = kind as u8;
-        self.data.lock().unwrap().insert((sid, cid.0, k), value);
+        let mut data = self.data.lock().unwrap();
+        for (cid, value) in entries {
+            data.insert((sid, cid.0, kind_of(&value) as u8), value);
+        }
         Box::pin(future::ready(Ok(())))
     }
     fn remove(&mut self, sid: u64, cid: ChannelId, kind: SecretKind) -> SecretStoreFuture<'_, ()> {
@@ -387,12 +411,13 @@ pub struct InMemShareStore {
     /// What [`DeRecShareStore::keep_version`] answers on every call; when
     /// unset it answers `version - 1`, the version distributed before.
     pub keep: Arc<Mutex<Option<u32>>>,
-    /// When set, every `save` fails with a backend error and stores nothing.
+    /// When set, every `save` and `save_many` fails with a backend error and
+    /// stores nothing.
     fail_save: Arc<Mutex<bool>>,
 }
 
 impl InMemShareStore {
-    /// Fail every `save` with a backend error.
+    /// Fail every `save` and `save_many` with a backend error.
     pub fn set_fail_save(&self, fail: bool) {
         *self.fail_save.lock().unwrap() = fail;
     }
@@ -447,13 +472,22 @@ impl DeRecShareStore for InMemShareStore {
         Box::pin(future::ready(Ok(None)))
     }
     fn save(&mut self, sid: u64, cid: ChannelId, share: Share) -> ShareStoreFuture<'_, ()> {
+        self.save_many(sid, vec![(cid, share)])
+    }
+    fn save_many(
+        &mut self,
+        sid: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()> {
         if *self.fail_save.lock().unwrap() {
             return Box::pin(std::future::ready(Err(ShareStoreError::Backend(
                 "share store backend unavailable".to_owned().into(),
             ))));
         }
-        let v = share.version;
-        self.data.lock().unwrap().insert((sid, cid.0, v), share);
+        let mut data = self.data.lock().unwrap();
+        for (cid, share) in entries {
+            data.insert((sid, cid.0, share.version), share);
+        }
         Box::pin(future::ready(Ok(())))
     }
     fn remove_channel(&mut self, _: u64, _: ChannelId) -> ShareStoreFuture<'_, ()> {
@@ -580,6 +614,16 @@ impl DeRecShareStore for RefusingShareStore {
         }
         self.inner.save(secret_id, channel_id, share)
     }
+    fn save_many(
+        &mut self,
+        secret_id: u64,
+        entries: Vec<(ChannelId, Share)>,
+    ) -> ShareStoreFuture<'_, ()> {
+        if *self.save_backend_error.lock().unwrap() {
+            return Self::backend_error();
+        }
+        self.inner.save_many(secret_id, entries)
+    }
     fn remove_channel(
         &mut self,
         secret_id: u64,
@@ -685,6 +729,9 @@ impl DeRecStateStore for InMemStateStore {
     fn save(&mut self, _: u64, _: StateItem) -> StateStoreFuture<'_, ()> {
         Box::pin(future::ready(Ok(())))
     }
+    fn save_many(&mut self, _: u64, _: Vec<StateItem>) -> StateStoreFuture<'_, ()> {
+        Box::pin(future::ready(Ok(())))
+    }
     fn load(&self, _: u64, _: StateKey) -> StateStoreFuture<'_, Option<StateItem>> {
         Box::pin(future::ready(Ok(None)))
     }
@@ -710,7 +757,13 @@ pub struct InMemPersistedStateStore {
 }
 impl DeRecStateStore for InMemPersistedStateStore {
     fn save(&mut self, sid: u64, item: StateItem) -> StateStoreFuture<'_, ()> {
-        self.data.lock().unwrap().insert((sid, item.key()), item);
+        self.save_many(sid, vec![item])
+    }
+    fn save_many(&mut self, sid: u64, items: Vec<StateItem>) -> StateStoreFuture<'_, ()> {
+        let mut data = self.data.lock().unwrap();
+        for item in items {
+            data.insert((sid, item.key()), item);
+        }
         Box::pin(future::ready(Ok(())))
     }
     fn load(&self, sid: u64, key: StateKey) -> StateStoreFuture<'_, Option<StateItem>> {

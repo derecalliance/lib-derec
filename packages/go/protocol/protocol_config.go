@@ -110,11 +110,34 @@ type DeRecProtocolConfig struct {
 	// to pass to Reject. Default: false.
 	AutoRespondOnFailure *bool `json:"auto_respond_on_failure,omitempty"`
 
-	// KeyRotation decides whether the owner advances channel keys: each
+	// KeyRotation is this device's key-rotation stance. With
+	// KeyRotationPreferred or KeyRotationRequired the owner advances each
 	// helper channel one epoch in every sharing round that reaches the
 	// threshold, and the replica group channel one epoch on every publish
-	// to replicas. false keeps the current key. Default: false.
-	KeyRotation *bool `json:"key_rotation,omitempty"`
+	// to replicas; a channel advances only when both ends rotate and every
+	// other replica group member follows rotation too.
+	// KeyRotationRequired also refuses to pair with a peer that does not
+	// rotate. KeyRotationOff keeps the current key. Default: KeyRotationOff.
+	KeyRotation *KeyRotation `json:"key_rotation,omitempty"`
+
+	// SharingAfterPairing decides whether a completed pairing with a
+	// helper starts a sharing round on its own: when EventTypePairingCompleted
+	// reports a Paired helper channel, or when VerifyFingerprint confirms a
+	// NoKeys pairing. false publishes nothing; the application starts
+	// FlowKindProtectSecret when it decides. A pairing the helper has not
+	// confirmed is not to be trusted: confirm it with DiscoveryAfterPairing
+	// and share once EventTypeSecretsDiscovered arrives from that helper.
+	// Replica pairings and the publish after an unpair are not affected.
+	// Default: true.
+	SharingAfterPairing *bool `json:"sharing_after_pairing,omitempty"`
+
+	// DiscoveryAfterPairing decides whether a completed pairing with a
+	// helper sends it a Discovery request on its own, at the same moments
+	// SharingAfterPairing would share. The helper's answer confirms the
+	// channel; a request that cannot be sent is reported as
+	// EventTypeDiscoveryFailed. Independent of SharingAfterPairing: with both
+	// on, the sharing round does not wait for the answer. Default: false.
+	DiscoveryAfterPairing *bool `json:"discovery_after_pairing,omitempty"`
 
 	// AutoReplyTo controls whether outbound requests carry an ephemeral
 	// replyTo pointing at OwnTransports. Default: false.
@@ -232,6 +255,12 @@ func (c *DeRecProtocolConfig) UnmarshalJSON(data []byte) error {
 	}
 	if layer.KeyRotation != nil {
 		c.KeyRotation = layer.KeyRotation
+	}
+	if layer.SharingAfterPairing != nil {
+		c.SharingAfterPairing = layer.SharingAfterPairing
+	}
+	if layer.DiscoveryAfterPairing != nil {
+		c.DiscoveryAfterPairing = layer.DiscoveryAfterPairing
 	}
 	if layer.AutoReplyTo != nil {
 		c.AutoReplyTo = layer.AutoReplyTo
@@ -370,6 +399,42 @@ func (a *UnpairAck) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return fmt.Errorf("invalid unpair_ack: %q", name)
+}
+
+// keyRotationNames are the names the canonical config JSON gives KeyRotation.
+var keyRotationNames = map[KeyRotation]string{
+	KeyRotationOff:       "off",
+	KeyRotationPreferred: "preferred",
+	KeyRotationRequired:  "required",
+}
+
+// MarshalJSON writes a KeyRotation as its name, or as its number when it has
+// none, for the library to refuse.
+func (k KeyRotation) MarshalJSON() ([]byte, error) {
+	if name, ok := keyRotationNames[k]; ok {
+		return json.Marshal(name)
+	}
+	return json.Marshal(int32(k))
+}
+
+// UnmarshalJSON reads a KeyRotation from its name or its number.
+func (k *KeyRotation) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil {
+		var code int32
+		if err := json.Unmarshal(data, &code); err != nil {
+			return fmt.Errorf("key_rotation must be a name or a number: %s", data)
+		}
+		*k = KeyRotation(code)
+		return nil
+	}
+	for value, n := range keyRotationNames {
+		if n == name {
+			*k = value
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid key_rotation: %q", name)
 }
 
 // MarshalJSON writes an own_transports entry, its protocol as the lowercase

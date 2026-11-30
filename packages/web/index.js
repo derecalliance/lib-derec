@@ -12,6 +12,11 @@ import {
   envelope_read_sequence,
   channel_key_derive,
   protocol_version as protocolVersionImpl,
+  minSupportedProtocolVersion as minSupportedProtocolVersionImpl,
+  deprecatedBelowProtocolVersion as deprecatedBelowProtocolVersionImpl,
+  parseProtocolVersion as parseProtocolVersionImpl,
+  compareProtocolVersions as compareProtocolVersionsImpl,
+  reservedKeys as reservedKeysImpl,
   generate_replica_id as generateReplicaIdImpl,
   shareStoreRefusal as shareStoreRefusalImpl,
 } from "./derec_library.js";
@@ -47,6 +52,26 @@ export function advertisedEndpoints(message) {
 
 export function protocol_version() {
   return protocolVersionImpl();
+}
+
+export function minSupportedProtocolVersion() {
+  return minSupportedProtocolVersionImpl();
+}
+
+export function deprecatedBelowProtocolVersion() {
+  return deprecatedBelowProtocolVersionImpl();
+}
+
+export function parseProtocolVersion(text) {
+  return parseProtocolVersionImpl(text);
+}
+
+export function compareProtocolVersions(a, b) {
+  return compareProtocolVersionsImpl(a, b);
+}
+
+export function reservedKeys() {
+  return reservedKeysImpl();
 }
 
 export function generate_replica_id() {
@@ -93,7 +118,7 @@ export const ContactMode = Object.freeze({ InlineKeys: 0, HashedKeys: 1, NoKeys:
 
 export const FlowKind = Object.freeze({ Pairing: 0, Discovery: 1, ProtectSecret: 2, VerifyShares: 3, RecoverSecret: 4, Unpair: 5, UpdateChannelInfo: 6, ReplicaDiscovery: 7, UnpairReplica: 8 });
 
-export const StatusEnum = Object.freeze({ Ok: 0, Partial: 1, Fail: 2, SizeLimitExceeded: 3, TooFrequent: 4, UnknownSecretId: 5, UnknownShareVersion: 6, DecryptionFailed: 7, VerificationFailed: 8, FormatError: 9, Rejected: 10, IncompatibleParameterRange: 11, UnsupportedTransportProtocol: 12, VersionConflict: 13, ReplicaIdConflict: 14, RequestToClose: 99 });
+export const StatusEnum = Object.freeze({ Ok: 0, Partial: 1, Fail: 2, SizeLimitExceeded: 3, TooFrequent: 4, UnknownSecretId: 5, UnknownShareVersion: 6, DecryptionFailed: 7, VerificationFailed: 8, FormatError: 9, Rejected: 10, IncompatibleParameterRange: 11, UnsupportedTransportProtocol: 12, VersionConflict: 13, ReplicaIdConflict: 14, IncompatibleProtocolVersion: 15, IncompatibleKeyRotation: 16, RequestToClose: 99 });
 
 import {
   discovery_request_produce,

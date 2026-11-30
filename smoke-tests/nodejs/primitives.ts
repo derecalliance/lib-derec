@@ -242,7 +242,7 @@ export function runPrimitivesSmoke(): void {
   const helperSecretList: SecretVersionEntry[] = [
     {
       secret_id: secretId,
-      versions: [{ version, description: "smoke-test secret" }],
+      versions: [{ version, description: "smoke-test secret", channel_id: discChannel }],
     },
   ];
   const discRespEnvelope = primitives.discovery.response.produce(
@@ -259,6 +259,9 @@ export function runPrimitivesSmoke(): void {
   const entry = discResult.secret_list[0]!;
   if (entry.secret_id !== secretId) {
     throw new Error(`discovery: secret_id mismatch (${entry.secret_id} vs ${secretId})`);
+  }
+  if (entry.versions[0]?.channel_id !== discChannel) {
+    throw new Error(`discovery: a version names the channel its share is stored on (${entry.versions[0]?.channel_id} vs ${discChannel})`);
   }
   console.log(`  [response.process] ${discResult.secret_list.length} secret(s) discovered`);
 
@@ -391,8 +394,51 @@ export function runPrimitivesSmoke(): void {
     throw new Error("derive(K0, 0, 512): expected a 32-byte key");
   }
   console.log("  [derive] backward and >512 refused (invalid_input), 512 accepted  ✓");
+  expectInvalidInput("derive(K0, -1, -1)", () => channel_key.derive(k0, -1, -1));
+  expectInvalidInput("derive(K0, 0, 1.5)", () => channel_key.derive(k0, 0, 1.5));
+  console.log("  [derive] a negative or fractional epoch refused (invalid_input)  ✓");
 
   console.log("✓ Rotated channel passed.\n");
+
+
+  console.log("=== [Primitives] Unpairing Flow ===");
+
+  // `unpair_channel_id` names the channel to unpair. For an ordinary unpair
+  // it is the channel the request travels on; for a linked unpair the owner
+  // asks the helper, over one channel, to unpair another channel linked to
+  // it, and the helper's answer names that channel back.
+  const unpairRoundTrip = (label: string, unpairChannelId: bigint): void => {
+    const travelChannel = 2n;
+    const key = keyFor(travelChannel);
+
+    const reqEnvelope = primitives.unpairing.request.produce(
+      travelChannel, "bye", key, 0, undefined, unpairChannelId,
+    );
+    const { request } = primitives.unpairing.request.extract(reqEnvelope.envelope, key);
+    if (request.memo !== "bye") {
+      throw new Error(`${label}: memo mismatch (${request.memo})`);
+    }
+    if (request.channel_id !== unpairChannelId) {
+      throw new Error(`${label}: request names ${request.channel_id}, expected ${unpairChannelId}`);
+    }
+
+    const respEnvelope = primitives.unpairing.response.produce(
+      travelChannel, key, 0, request.channel_id,
+    );
+    const { response } = primitives.unpairing.response.extract(respEnvelope.envelope, key);
+    if (response.channel_id !== unpairChannelId) {
+      throw new Error(`${label}: response names ${response.channel_id}, expected ${unpairChannelId}`);
+    }
+    const result = primitives.unpairing.response.process(response);
+    if (!result.acknowledged) {
+      throw new Error(`${label}: response not acknowledged`);
+    }
+    console.log(`  [${label}] request on ${travelChannel} names ${unpairChannelId}, response echoes it  ✓`);
+  };
+  unpairRoundTrip("ordinary", 2n);
+  unpairRoundTrip("linked", 3n);
+
+  console.log("✓ Unpairing flow passed.\n");
 
 
   console.log("=== [Primitives] Pairing Flow (INLINE_KEYS) ===");

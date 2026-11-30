@@ -287,7 +287,7 @@ var File_derecsecret_proto protoreflect.FileDescriptor
 
 const file_derecsecret_proto_rawDesc = "" +
 	"\n" +
-	"\x11derecsecret.proto\x12 org.derecalliance.derec.protobuf\x1a\fresult.proto\x1a\x14parameterrange.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x82\x01\n" +
+	"\x11derecsecret.proto\x12 org.derecalliance.derec.protobuf\x1a\x14parameterrange.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x82\x01\n" +
 	"\x12HelperSpecificInfo\x12\x16\n" +
 	"\x06helper\x18\x01 \x01(\fR\x06helper\x12T\n" +
 	"\fhelperParams\x18\x02 \x01(\v20.org.derecalliance.derec.protobuf.ParameterRangeR\fhelperParams\"\xd9\x02\n" +
@@ -335,7 +335,6 @@ func file_derecsecret_proto_init() {
 	if File_derecsecret_proto != nil {
 		return
 	}
-	file_result_proto_init()
 	file_parameterrange_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{

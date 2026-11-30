@@ -309,6 +309,19 @@ public interface IChannelStore
 {
     ChannelRecord? Load(ulong secretId, ulong channelId, ulong replicaId);
     void Save(ulong secretId, ChannelRecord record);
+
+    /// <summary>
+    /// Save every record in <paramref name="records"/>, in one call.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Save"/> applied to each entry: each record replaces
+    /// whatever is stored under the same key, and an empty list writes
+    /// nothing. The library calls it when it saves several records at once,
+    /// so a backend that can write them in one statement or transaction
+    /// should.
+    /// </remarks>
+    void SaveMany(ulong secretId, IReadOnlyList<ChannelRecord> records);
+
     bool Remove(ulong secretId, ulong channelId, ulong replicaId);
 
     /// <summary>
@@ -384,6 +397,19 @@ public interface ISecretStore
     /// </summary>
     IReadOnlyList<SecretValue?> LoadMany(ulong secretId, ulong[] channelIds, SecretKind kind);
     void Save(ulong secretId, ulong channelId, SecretValue value);
+
+    /// <summary>
+    /// Save every secret in <paramref name="entries"/>, in one call.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Save"/> applied to each entry: each value replaces whatever
+    /// is stored for the same channel and kind, and an empty list writes
+    /// nothing. The library calls it when it saves several secrets at once,
+    /// so a backend that can write them in one statement or transaction
+    /// should.
+    /// </remarks>
+    void SaveMany(ulong secretId, IReadOnlyList<(ulong ChannelId, SecretValue Value)> entries);
+
     void Remove(ulong secretId, ulong channelId, SecretKind kind);
 
     /// <summary>
@@ -470,6 +496,19 @@ public interface IShareStore
     /// </para>
     /// </summary>
     void Save(ulong secretId, ulong channelId, Share share);
+
+    /// <summary>
+    /// Save every share in <paramref name="entries"/>, in one call.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Save"/> applied to each entry: each share is keyed by the
+    /// <paramref name="secretId"/> argument and its entry's <c>ChannelId</c>,
+    /// refused the same way, and an empty list writes nothing. The library
+    /// calls it when it saves several shares at once, so a backend that can
+    /// write them in one statement or transaction should.
+    /// </remarks>
+    void SaveMany(ulong secretId, IReadOnlyList<(ulong ChannelId, Share Share)> entries);
+
     void RemoveChannel(ulong secretId, ulong channelId);
     /// <summary>
     /// Drop the shares stored under <c>(secretId, channelId)</c> at each of
@@ -537,8 +576,8 @@ public interface IShareStore
 
 /// <summary>
 /// The reason a <see cref="ShareStoreRefusedException"/> refuses a
-/// <see cref="IShareStore.Save"/> or <see cref="IShareStore.RecordVerification"/>
-/// call. The library maps each variant to the matching protocol status
+/// <see cref="IShareStore.Save"/>, <see cref="IShareStore.SaveMany"/> or
+/// <see cref="IShareStore.RecordVerification"/> call. The library maps each variant to the matching protocol status
 /// answered to the owner.
 /// </summary>
 public enum ShareStoreRefusal
@@ -549,8 +588,8 @@ public enum ShareStoreRefusal
 }
 
 /// <summary>
-/// Thrown from <see cref="IShareStore.Save"/> or
-/// <see cref="IShareStore.RecordVerification"/> to refuse the write or
+/// Thrown from <see cref="IShareStore.Save"/>, <see cref="IShareStore.SaveMany"/>
+/// or <see cref="IShareStore.RecordVerification"/> to refuse the write or
 /// verification with <see cref="Refusal"/>. The library turns this into the
 /// matching protocol status answered to the owner, rather than treating it
 /// as a backend failure.
@@ -790,11 +829,9 @@ public sealed record StateKey(StateKind Kind, ulong? ChannelId, ulong? SecretId,
 /// the builder's threshold.
 /// </param>
 /// <param name="DropOnRejection">
-/// Whether the channel is dropped whatever the Helper answers (only for
-/// <see cref="StateKind.PendingUnpair"/>). Set for the unpair of a recovery
-/// channel that a restore started: a Helper that refuses it no longer leaves
-/// that channel paired. <c>false</c> on every other row, and on rows written
-/// without it.
+/// <c>true</c> on a pending unpair whose channel is dropped whatever the
+/// Helper answers (only for <see cref="StateKind.PendingUnpair"/>). Null when
+/// unset; the library reads a row without it as <c>false</c>.
 /// </param>
 /// <remarks>
 /// Fields are carried exactly as the library wrote them. A replica-id set
@@ -819,7 +856,7 @@ public sealed record StateItem(
     ulong[]? ShareChannels = null,
     uint? KeepVersion = null,
     uint? Threshold = null,
-    bool DropOnRejection = false)
+    bool? DropOnRejection = null)
 {
     public StateKey Key() => Kind switch
     {
@@ -847,7 +884,7 @@ public sealed record StateItem(
         ulong startedAt) =>
         new(StateKind.PendingRecovery, null, secretId, version, startedAt, null, shares, pending,
             ShareChannels: shareChannels);
-    public static StateItem PendingUnpair(ulong channelId, ulong startedAt, bool dropOnRejection = false) =>
+    public static StateItem PendingUnpair(ulong channelId, ulong startedAt, bool? dropOnRejection = null) =>
         new(StateKind.PendingUnpair, channelId, null, null, startedAt, null, null,
             DropOnRejection: dropOnRejection);
     public static StateItem SharingRound(
@@ -887,6 +924,17 @@ public interface IStateStore
     /// Idempotent.
     /// </summary>
     void Save(ulong secretId, StateItem item);
+
+    /// <summary>
+    /// Save every item in <paramref name="items"/>, in one call.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Save"/> applied to each item: each replaces whatever row
+    /// is stored under the same key, and an empty list writes nothing. The
+    /// library calls it when it saves several rows at once, so a backend that
+    /// can write them in one statement or transaction should.
+    /// </remarks>
+    void SaveMany(ulong secretId, IReadOnlyList<StateItem> items);
 
     /// <summary>
     /// Read the row at <c>(secretId, key)</c>. Return <c>null</c> when

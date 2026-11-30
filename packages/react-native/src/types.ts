@@ -28,6 +28,18 @@ export interface SecretStore {
     kind: 0 | 1 | 2 | 3,
     value: Uint8Array,
   ): Promise<void>;
+  /**
+   * Save every secret `entries` carries, in one call. Each entry is a
+   * `[channelId, kind, value]` triple addressed and encoded the way `save`'s
+   * arguments are, and replaces whatever is stored under the same
+   * `(channelId, kind)`. An empty list writes nothing. The library calls it
+   * when it writes several secrets at once, so a backend that can write them
+   * in one statement or transaction should.
+   */
+  saveMany(
+    secretId: string,
+    entries: [channelId: string, kind: 0 | 1 | 2 | 3, value: Uint8Array][],
+  ): Promise<void>;
   remove(secretId: string, channelId: string, kind: 0 | 1 | 2 | 3): Promise<void>;
   /**
    * Remove every secret `entries` names, in one call. Each entry is a
@@ -214,6 +226,19 @@ export interface ChannelStore {
     replicaId: string,
     bytes: Uint8Array,
   ): Promise<void>;
+  /**
+   * Save every record `records` carries, in one call. Each entry is a
+   * `[channelId, replicaId, bytes]` triple addressed and encoded the way
+   * `save`'s arguments are: `replicaId` `"0"` is the helper channel at
+   * `channelId`, any other value is that member only. Each entry replaces
+   * whatever is stored under the same key. An empty list writes nothing. The
+   * library calls it when it writes several records at once, so a backend
+   * that can write them in one statement or transaction should.
+   */
+  saveMany(
+    secretId: string,
+    records: [channelId: string, replicaId: string, bytes: Uint8Array][],
+  ): Promise<void>;
   remove(secretId: string, channelId: string, replicaId: string): Promise<boolean>;
   /**
    * Remove every record `queries` addresses, in one call. Each entry is a
@@ -321,6 +346,18 @@ export interface ShareStore {
    * failure.
    */
   save(secretId: string, channelId: string, share: Share): Promise<void>;
+  /**
+   * Save every share `entries` carries, in one call. Each entry is a
+   * `[channelId, share]` pair addressed the way `save`'s arguments are, and
+   * refused the same way: reject, or throw, a {@link shareStoreRefusal}
+   * `Error` to refuse the update. An empty list writes nothing. The library
+   * calls it when it writes several shares at once, so a backend that can
+   * write them in one statement or transaction should.
+   */
+  saveMany(
+    secretId: string,
+    entries: [channelId: string, share: Share][],
+  ): Promise<void>;
   latestVersion(secretId: string): Promise<number | null>;
   removeChannel(secretId: string, channelId: string): Promise<void>;
   /**
@@ -441,6 +478,14 @@ export interface UserSecretStore {
  */
 export interface StateStore {
   save(secretId: string, itemJson: Uint8Array): Promise<void>;
+  /**
+   * Save every item `itemsJson` carries, in one call. `itemsJson` is a JSON
+   * array of the item objects `save` receives one at a time as `itemJson`;
+   * each replaces any row with the same key. An empty list writes nothing.
+   * The library calls it when it writes several rows at once, so a backend
+   * that can write them in one statement or transaction should.
+   */
+  saveMany(secretId: string, itemsJson: Uint8Array): Promise<void>;
   load(
     secretId: string,
     keyJson: Uint8Array,
@@ -523,13 +568,58 @@ export interface Transport {
   ): Promise<void>;
 }
 
+/** How the owner treats key rotation with a peer: `"off"` never rotates,
+ *  `"preferred"` rotates with peers that support it, `"required"` refuses
+ *  peers that do not. */
+export type KeyRotation = "off" | "preferred" | "required";
+
+/** A protocol version. */
+export type ProtocolVersion = { major: number; minor: number };
+
+/** The reserved `communication_info` key names, each from the library. */
+export interface ReservedKeyNames {
+  min_protocol_version: string;
+  protocol_version: string;
+  deprecated_below: string;
+  key_rotation: string;
+  replica_id: string;
+}
+
 /**
  * The DeRec protocol version this build speaks — the `protocolVersionMajor` /
  * `protocolVersionMinor` it writes into every envelope it produces. Not the
  * package version.
  */
-export function protocol_version(): { major: number; minor: number } {
+export function protocol_version(): ProtocolVersion {
   return getNative().version();
+}
+
+/** The oldest protocol version the library accepts. */
+export function minSupportedProtocolVersion(): ProtocolVersion {
+  return getNative().min_supported_protocol_version();
+}
+
+/** Versions below this one are deprecated. */
+export function deprecatedBelowProtocolVersion(): ProtocolVersion {
+  return getNative().deprecated_below_protocol_version();
+}
+
+/** Parses `"major.minor"`. Throws the core's `invalid_input` error for text
+ *  that is not a version. */
+export function parseProtocolVersion(text: string): ProtocolVersion {
+  return getNative().parse_protocol_version(text);
+}
+
+/** Orders two versions: `-1` when `a` is older than `b`, `0` when equal, `1`
+ *  when newer. */
+export function compareProtocolVersions(a: ProtocolVersion, b: ProtocolVersion): -1 | 0 | 1 {
+  return getNative().compare_protocol_versions(a.major, a.minor, b.major, b.minor);
+}
+
+/** The reserved `communication_info` key names the library writes and
+ *  reads. */
+export function reservedKeys(): ReservedKeyNames {
+  return getNative().reserved_keys();
 }
 
 /**
@@ -648,6 +738,8 @@ export enum StatusEnum {
   UnsupportedTransportProtocol = 12,
   VersionConflict = 13,
   ReplicaIdConflict = 14,
+  IncompatibleProtocolVersion = 15,
+  IncompatibleKeyRotation = 16,
   RequestToClose = 99,
 }
 
@@ -765,9 +857,45 @@ export interface RecoverSecretParams {
   version: number;
 }
 export interface UnpairParams {
+  /** The channel the request travels on. */
   channel_id: string;
 
   memo?: string;
+  /**
+   * The older channel to unpair instead of `channel_id`, as a decimal
+   * string; absent unpairs `channel_id` itself. The request still travels on
+   * `channel_id` and the helper keeps it. This is how a restored owner that
+   * kept a recovery channel retires the channel it used before: the helper
+   * accepts only when this channel is linked to `channel_id` and a share is
+   * already stored on `channel_id`, so publish on the kept channel first.
+   * Every event of the flow (`UnpairStarted`, `Unpaired`, `UnpairRejected`)
+   * names this channel, and `channel_id` is never set to `"Unpairing"`.
+   * Naming `channel_id` itself rejects with `invalid_input`.
+   */
+  linked_channel_id?: string;
+}
+
+/**
+ * A recovery channel `restore` keeps in place of a roster helper's channel.
+ * Both ids are decimal strings, as events carry them.
+ *
+ * After recovering, the owner holds two channels to each helper that served
+ * a share: the old one named in the recovered roster, whose key every lost
+ * device still holds, and the recovery channel it paired on, whose key only
+ * this device holds. Naming the pair makes `restore` keep the recovery
+ * channel for that helper instead of writing the old one back. The old
+ * channel is then retired with a linked `start(FlowKind.Unpair)`
+ * (`linked_channel_id`) once a round is stored on the kept one.
+ *
+ * Discovery tells the application which old channel each recovery channel
+ * replaces: every version a helper reports in `SecretsDiscovered` names the
+ * channel its share is stored on.
+ */
+export interface KeepRecoveryChannel {
+  /** The helper's channel in the recovered roster. */
+  roster_channel_id: string;
+  /** The recovery channel paired with the same helper, kept in its place. */
+  recovery_channel_id: string;
 }
 export interface UpdateChannelInfoParams {
   target?: Target;
@@ -803,7 +931,7 @@ export interface Timeouts {
   /** How long a recovery waits for a helper to answer its share request. A
    *  recovery decides only once every helper it asked has answered or this
    *  has elapsed since the requests went out; each silent helper is then
-   *  reported as `RecoverSecretFailed` with error `"timeout"`. The budget is
+   *  reported as `RecoverSecretFailed` with reason `"TimedOut"`. The budget is
    *  a **human** one when helpers approve share requests by hand. The same
    *  budget bounds a replica version check (`FlowKind.ReplicaDiscovery`):
    *  once it elapses, the check concludes on the versions already reported.
@@ -930,12 +1058,19 @@ export type DeRecEvent =
    *  from the application's own share store does not raise it. */
   | { type: "ShareRefused"; channel_id: string; version: number; status: StatusEnum; memo: string }
   | { type: "ShareConfirmed"; channel_id: string; version: number }
-  /** A helper rejected or failed to store our share. `status` and `memo`
-   *  come from the helper's response, except for a helper that did not
-   *  answer within `timeouts.sharing_round_secs`: `tick()` then reports it
-   *  with status `FAIL` and memo `"timeout"`. The memo of a helper's own
-   *  answer is free text and can read the same. */
-  | { type: "ShareRejected"; channel_id: string; version: number; status: StatusEnum; memo: string }
+  /** A helper rejected or failed to store our share. `reason` is
+   *  `"Refused"` when the helper answered with a non-OK status, in which
+   *  case `status` and `memo` are its answer, or `"TimedOut"` when it did not
+   *  answer within `timeouts.sharing_round_secs`, in which case `tick()`
+   *  reports it and `status` and `memo` carry no answer. */
+  | {
+      type: "ShareRejected";
+      channel_id: string;
+      version: number;
+      reason: ShareRejectReason;
+      status: StatusEnum;
+      memo: string;
+    }
   /** A publishing round finished — every targeted helper confirmed,
    *  rejected, or timed out.
    *
@@ -969,10 +1104,16 @@ export type DeRecEvent =
   /** A secret sync could not be delivered to a member, or the member did not
    *  acknowledge it within `timeouts.sharing_round_secs` — distinct from
    *  `ReplicaSyncRejected`, which is the member answering "no". `reason` is
-   *  `"timeout"` when the member did not acknowledge in time (reported by
-   *  `tick()`); otherwise the transport or encoding failure, rendered for
-   *  display. */
-  | { type: "ReplicaSyncFailed"; replica_id: string; version: number; reason: string }
+   *  `"TimedOut"` when the member did not acknowledge in time (reported by
+   *  `tick()`), or `"DispatchFailed"` when nothing could be sent to it.
+   *  `error` is the failure, rendered for display. */
+  | {
+      type: "ReplicaSyncFailed";
+      replica_id: string;
+      version: number;
+      reason: ReplicaSyncFailureReason;
+      error: string;
+    }
   /** A member left the group and its roster row was dropped. Fires on the
    *  device that ran the removal, when it starts it, and on every other
    *  remaining member when the roster without the member arrives. The
@@ -1027,13 +1168,19 @@ export type DeRecEvent =
       type: "SecretsDiscovered";
       channel_id: string;
 
-      secrets: Array<{ secret_id: string; versions: Array<{ version: number; description: string }> }>;
+      secrets: Array<{
+        secret_id: string;
+        /** `channel_id` is the decimal id of the channel the version's share
+         *  is stored on; on a recovery channel it names the old channel that
+         *  recovery channel replaces (see `KeepRecoveryChannel`). */
+        versions: Array<{ version: number; description: string; channel_id: string }>;
+      }>;
     }
   /** A helper's share was collected for a recovery. Nothing is
    *  reconstructed until every helper asked has answered or
    *  `timeouts.get_share_response_secs` has passed since the requests went
    *  out (each silent helper is then reported as `RecoverSecretFailed` with
-   *  error `"timeout"`). The recovery then decides exactly once:
+   *  reason `"TimedOut"`). The recovery then decides exactly once:
    *  `SecretRecovered`, `RecoveryDisputed`, `RecoveryConflict` or
    *  `RecoveryIncomplete`. */
   | { type: "RecoveryShareReceived"; channel_id: string; shares_received: number }
@@ -1089,8 +1236,9 @@ export type DeRecEvent =
         }>;
         /** Replica composite. Absent when this `secret_id` has no
          *  replica setup. Carries the full member roster, the one channel
-         *  they share, and the 32-byte group key. Required by `restore` to
-         *  rebuild replica state without re-pairing. */
+         *  they share, and the 32-byte group key. `restore` never writes the
+         *  group back: it reports each member as `PeerNotRestored` with
+         *  reason `"ReplicaGroupDropped"`. */
         replicas?: {
           /** The one channel every member is addressed on. */
           channel_id: string;
@@ -1157,7 +1305,14 @@ export type DeRecEvent =
    *  collected. Start `RecoverSecret` again to retry. */
   | { type: "RecoveryIncomplete"; secret_id: string; version: number; shares_received: number }
 
-  | { type: "Unpaired"; channel_id: string }
+  /** The local channel state for `channel_id` was dropped by an unpair flow,
+   *  on both sides. `acknowledged` is `true` when both sides agreed to the
+   *  unpair: the peer answered `Ok` on the initiator, or this device answered
+   *  `Ok` on the responder. It is `false` when no acknowledgement was asked
+   *  for (unpair ack `"not_required"`), when `timeouts.unpair_ack_secs`
+   *  elapsed without an answer, or when the peer refused the teardown of a
+   *  recovery channel by `restore`, right after `UnpairRejected`. */
+  | { type: "Unpaired"; channel_id: string; acknowledged: boolean }
 
   | { type: "UnpairRejected"; channel_id: string; status: StatusEnum; memo: string }
 
@@ -1170,12 +1325,15 @@ export type DeRecEvent =
    *  body could not be decoded (`FORMAT_ERROR`). Never answered. */
   | { type: "ErrorResponseReceived"; channel_id: string; status: StatusEnum; memo: string }
   /** This device refused an inbound `PairRequest` under a protocol rule
-   *  (`INCOMPATIBLE_PARAMETER_RANGE` or `REPLICA_ID_CONFLICT`), whatever the
-   *  auto-accept or `auto_respond_on_failure` setting, and sent the requester a
-   *  `PairResponse` carrying `status` and `memo`. No channel was created.
-   *  Returned by `process()`; it does not throw. `memo` is what the requester
-   *  reads, written from its side. `error_code` (`"incompatible_parameter_range"`
-   *  or `"replica_id_conflict"`) and `message` carry the local reason, as on
+   *  (`INCOMPATIBLE_PARAMETER_RANGE`, `REPLICA_ID_CONFLICT` or
+   *  `INCOMPATIBLE_PROTOCOL_VERSION`), whatever the auto-accept or
+   *  `auto_respond_on_failure` setting, and sent the requester a `PairResponse`
+   *  carrying `status` and `memo`. No channel was created. A `PrePairRequest`
+   *  from a peer whose protocol major version this device does not accept is
+   *  refused the same way, with a `PrePairResponse`. Returned by `process()`; it
+   *  does not throw. `memo` is what the requester reads, written from its side.
+   *  `error_code` (`"incompatible_parameter_range"`, `"replica_id_conflict"` or
+   *  `"incompatible_protocol_version"`) and `message` carry the local reason, as on
    *  `RequestFailed`; `message` is never sent to the peer. */
   | {
       type: "PairingRefused";
@@ -1495,7 +1653,9 @@ export type DeRecEvent =
    *  Confirming does not replay it: after `verifyFingerprint` succeeds, a
    *  replica destination calls `start(FlowKind.ReplicaDiscovery)` to pull
    *  the copy itself. `"Expired"` means the message was older than the
-   *  inbound timeout. `"TimestampMismatch"` means the envelope's timestamp
+   *  inbound timeout, or a pairing request reached the contact's creator
+   *  with its contact or own timestamp older than the pairing lifetime,
+   *  or missing; it is not answered. `"TimestampMismatch"` means the envelope's timestamp
    *  and the encrypted inner message's timestamp differ, or either is
    *  absent. `"StaleResponse"` means a `VerifyShareResponse` answered an
    *  earlier challenge that a newer one on the channel has replaced; the
@@ -1522,6 +1682,11 @@ export type DeRecEvent =
    *  cannot reach that peer. Every other entry and the user-secret snapshot
    *  were restored; `reason` says why this one was not. `"NoTransports"`
    *  means the recovered roster names no endpoint for it.
+   *  `"ReplicaGroupDropped"` means the entry is a member of the recovered
+   *  replica group, which restore never carries forward: one such event is
+   *  returned per member, in roster order. The member's name and role are in
+   *  the recovered secret's `replicas`; devices the owner still has join
+   *  again by pairing.
    *
    *  For a helper, `channel_id` is its channel and `replica_id` is absent.
    *  For a replica group member, `channel_id` is the group's channel and
@@ -1533,6 +1698,10 @@ export type DeRecEvent =
       replica_id?: string;
       reason: NotRestoredReason;
     }
+  /** A peer's stored protocol version was raised: `from` and `to` are
+   *  `"major.minor"`. `replica_id` is present when the peer is a replica
+   *  group member. */
+  | { type: "PeerVersionChanged"; channel_id: string; replica_id?: string; from: string; to: string }
   /** A pairing handshake was dispatched successfully. `kind` is the
    *  local party's role — same value the subsequent `PairingCompleted`
    *  will carry. Emitted by `start(Pairing)`. */
@@ -1571,11 +1740,15 @@ export type DeRecEvent =
     }
   /** A recovery share request was dispatched to `channel_id`. */
   | { type: "RecoverSecretStarted"; channel_id: string; version: number; trace_id: string }
-  /** A recovery share request could not be dispatched to `channel_id`. */
+  /** A recovery share request could not be dispatched to `channel_id`, or
+   *  the helper did not answer it within `timeouts.get_share_response_secs`.
+   *  `reason` says why; `"TimedOut"` is reported by `tick()`, and otherwise
+   *  the request was never sent. */
   | {
       type: "RecoverSecretFailed";
       channel_id: string;
       version: number;
+      reason: RecoverFailureReason;
       error: string;
     }
   /** An unpair request was dispatched to `channel_id`, by
@@ -1583,9 +1756,9 @@ export type DeRecEvent =
    *  `UnpairAck.Required` the channel is now `"Unpairing"`, and an
    *  `Unpaired` event follows once the peer acknowledges or the
    *  acknowledgement window elapses, or `UnpairRejected` if the peer
-   *  refuses: after `start(Unpair)` the channel is `"Paired"` again; a
-   *  recovery channel `restore` unpaired is dropped instead, and
-   *  `Unpaired` follows the `UnpairRejected`. Under
+   *  refuses (the channel is `"Paired"` again, except a recovery channel
+   *  torn down by `restore`, which goes anyway: `UnpairRejected`, then
+   *  `Unpaired`). Under
    *  `UnpairAck.NotRequired`, `Unpaired` follows in the same event vec. */
   | { type: "UnpairFailed"; channel_id: string; error: string }
   | { type: "UnpairStarted"; channel_id: string; trace_id: string }
@@ -1673,6 +1846,8 @@ export interface VersionList {
 export interface VersionListEntry {
   version: number;
   version_description: string;
+  /** The channel this version's share is stored on. */
+  channel_id: bigint;
 }
 
 export interface GetSecretIdsVersionsResponseMessage {
@@ -1686,6 +1861,8 @@ export interface GetSecretIdsVersionsResponseMessage {
 export interface VersionEntry {
   version: number;
   description: string;
+  /** The channel this version's share is stored on. `0` is malformed. */
+  channel_id: bigint;
 }
 
 export interface SecretVersionEntry {
@@ -1718,12 +1895,26 @@ export type IgnoreReason = "PendingVerification" | "Expired" | "TimestampMismatc
 
 /** Why a `PeerNotRestored` event left a roster entry without a channel.
  *  Matches the Rust `NotRestoredReason` discriminants one-for-one. */
-export type NotRestoredReason = "NoTransports";
+export type NotRestoredReason = "NoTransports" | "ReplicaGroupDropped";
 
 /** Why a `VerifySharesFailed` event reached no verdict for a channel.
  *  Matches the Rust `VerifyFailureReason` discriminants
  *  one-for-one. */
 export type VerifyFailureReason = "NoSharedKey" | "NoProof" | "DispatchFailed";
+
+/** Why a `RecoverSecretFailed` event reports a helper that will not
+ *  contribute a share to the recovery. Matches the Rust
+ *  `RecoverFailureReason` discriminants one-for-one. */
+export type RecoverFailureReason = "NoSharedKey" | "DispatchFailed" | "TimedOut";
+
+/** Why a `ShareRejected` event reports a helper that did not store a share.
+ *  Matches the Rust `ShareRejectReason` discriminants one-for-one. */
+export type ShareRejectReason = "Refused" | "TimedOut";
+
+/** Why a `ReplicaSyncFailed` event reports a member that did not receive a
+ *  sync. Matches the Rust `ReplicaSyncFailureReason` discriminants
+ *  one-for-one. */
+export type ReplicaSyncFailureReason = "DispatchFailed" | "TimedOut";
 
 /** Why a `RecoveryShareCorrupted` event set a helper's share aside.
  *  Matches the Rust `CorruptionReason` discriminants one-for-one:
@@ -1828,7 +2019,9 @@ export interface DeRecAutoAcceptConfig {
  *   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
  *   "auto_accept": { "pairing": true, "store_share": true },
  *   "auto_respond_on_failure": false,
- *   "key_rotation": false,
+ *   "key_rotation": "off",
+ *   "sharing_after_pairing": true,
+ *   "discovery_after_pairing": false,
  *   "auto_reply_to": false,
  *   "unpair_ack": "required",
  *   "unsafe_connection": false,
@@ -1848,7 +2041,10 @@ export interface DeRecProtocolConfig {
   parameter_range?: DeRecParameterRangeConfig;
   auto_accept?: DeRecAutoAcceptConfig;
   auto_respond_on_failure?: boolean;
-  key_rotation?: boolean;
+  /** `"off"`, `"preferred"` or `"required"`; see {@link KeyRotation}. */
+  key_rotation?: KeyRotation;
+  sharing_after_pairing?: boolean;
+  discovery_after_pairing?: boolean;
   auto_reply_to?: boolean;
   /** Its name, or the discriminant `0` (`"required"`) / `1`
    *  (`"not_required"`). */
@@ -2005,11 +2201,16 @@ export interface UnpairRequestMessage {
   reply_to?: TransportProtocol[];
   /** Replica-group member that sent this; see `replicaId` semantics. */
   replica_id?: bigint;
+  /** The channel to unpair: the one the request travels on for an ordinary
+   *  unpair, an older linked one for a linked unpair. */
+  channel_id: bigint;
 }
 
 export interface UnpairResponseMessage {
   result?: DeRecResult;
   timestamp?: Timestamp;
+  /** The channel the request named, echoed. */
+  channel_id: bigint;
 }
 
 export interface VerifyShareRequestMessage {
