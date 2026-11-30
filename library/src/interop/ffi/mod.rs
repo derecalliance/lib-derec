@@ -14,6 +14,7 @@ pub mod protocol_names;
 pub mod protocol_version;
 pub mod recovery;
 pub mod replica_id;
+pub mod reserved_keys;
 pub mod sharing;
 pub mod unpairing;
 pub mod verification;

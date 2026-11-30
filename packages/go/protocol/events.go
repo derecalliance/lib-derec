@@ -59,6 +59,7 @@ const (
 	EventTypeNoOp                      = "NoOp"
 	EventTypeMessageIgnored            = "MessageIgnored"
 	EventTypePeerNotRestored           = "PeerNotRestored"
+	EventTypePeerVersionChanged        = "PeerVersionChanged"
 	EventTypePairingStarted            = "PairingStarted"
 	EventTypeDiscoveryStarted          = "DiscoveryStarted"
 	EventTypeDiscoveryFailed           = "DiscoveryFailed"
@@ -236,7 +237,16 @@ type Event struct {
 	// PeerNotRestored — the replica group member Restore wrote no record for
 	// (ChannelID is then the group's channel); nil when the entry is a helper,
 	// whose channel ChannelID names.
+	//
+	// PeerVersionChanged — the replica group member the changed version
+	// belongs to; nil when the peer is a helper, whose channel ChannelID
+	// names.
 	ReplicaID *uint64 `json:"replica_id,string"`
+
+	// PeerVersionChanged — the protocol version stored for the peer before
+	// and after, as "major.minor". The stored version only ever rises.
+	From string `json:"from"`
+	To   string `json:"to"`
 
 	// ReplicaSyncFailed — why the member did not receive the sync, one of the
 	// ReplicaSyncFailureReason* constants: ReplicaSyncFailureReasonTimedOut

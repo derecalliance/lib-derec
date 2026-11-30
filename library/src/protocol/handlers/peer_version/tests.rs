@@ -8,15 +8,16 @@ use crate::protocol::tests::{
     InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore, InMemUserSecretStore,
     LocalFixture, RecordingTransport, StoreRig, run_async,
 };
-use crate::protocol::types::{ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole};
+use crate::protocol::types::{ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole, Share};
 use crate::protocol::{
-    DeRecChannelStore, DeRecEvent, DeRecProtocol, DeRecSecretStore, SecretValue,
+    DeRecChannelStore, DeRecEvent, DeRecProtocol, DeRecSecretStore, DeRecShareStore, SecretValue,
 };
 use crate::protocol_version::CURRENT;
 use crate::types::{ChannelKey, SharedKey};
 use derec_proto::{
     DeRecResult, ErrorResponseMessage, GetSecretIdsVersionsRequestMessage, MessageBody,
     PairResponseMessage, Protocol, SenderKind, StatusEnum, TransportProtocol,
+    VerifyShareRequestMessage,
 };
 use prost::Message as _;
 use prost_types::Timestamp;
@@ -330,7 +331,7 @@ fn the_event_comes_first_and_the_message_is_still_handled() {
 }
 
 #[test]
-fn a_failed_message_raises_nothing() {
+fn a_response_that_fails_process_raises_nothing() {
     run_async(async {
         let channels = InMemChannelStore::default();
         seed_helper(&mut channels.clone(), info("0.1")).await;
@@ -347,6 +348,82 @@ fn a_failed_message_raises_nothing() {
         assert!(outcome.is_err(), "{outcome:?}");
         let helper = channels.helper_rows.lock().unwrap()[&(SECRET_ID, CHANNEL.0)].clone();
         assert_eq!(helper.communication_info[DEREC_PROTOCOL_VERSION_KEY], "0.1");
+    });
+}
+
+/// A request that passed every gate and whose handling then failed, here on
+/// a stored share that cannot be read, was still authenticated under the
+/// version it names, so the version is raised.
+#[test]
+fn a_request_answered_as_request_failed_still_raises() {
+    run_async(async {
+        let channels = InMemChannelStore::default();
+        let mut owner_info = info("0.1");
+        owner_info.remove("name");
+        channels
+            .clone()
+            .save(
+                SECRET_ID,
+                ChannelRecord::Helper(HelperChannel {
+                    channel_id: CHANNEL,
+                    transports: vec![endpoint()],
+                    communication_info: owner_info,
+                    peer_role: SenderKind::Owner,
+                    status: ChannelStatus::Paired,
+                    created_at: 0,
+                    weight: 1,
+                }),
+            )
+            .await
+            .expect("seed owner");
+        let mut protocol = device(&channels, &[CHANNEL]).await;
+        protocol.auto_accept.verify_share = true;
+        protocol
+            .share_store
+            .save(
+                SECRET_ID,
+                CHANNEL,
+                Share {
+                    secret_id: SECRET_ID,
+                    version: 42,
+                    bytes: vec![0xFF; 4],
+                    subshares: None,
+                    threshold: None,
+                },
+            )
+            .await
+            .expect("seed an unreadable share");
+        let unreadable_share = envelope(CHANNEL, |timestamp| {
+            MessageBody::VerifyShareRequest(VerifyShareRequestMessage {
+                secret_id: SECRET_ID,
+                version: 42,
+                nonce: 7,
+                timestamp: Some(timestamp),
+                ..Default::default()
+            })
+        });
+
+        let events = protocol
+            .process(&unreadable_share)
+            .await
+            .expect("the failure is reported as an event");
+
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    DeRecEvent::PeerVersionChanged { from, to, .. },
+                    DeRecEvent::AutoAccepted { .. },
+                    DeRecEvent::RequestFailed { .. },
+                ] if *from == version(0, 1) && *to == CURRENT
+            ),
+            "{events:?}"
+        );
+        let helper = channels.helper_rows.lock().unwrap()[&(SECRET_ID, CHANNEL.0)].clone();
+        assert_eq!(
+            helper.communication_info[DEREC_PROTOCOL_VERSION_KEY],
+            CURRENT.to_string()
+        );
     });
 }
 

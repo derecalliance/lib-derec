@@ -19,14 +19,19 @@ use derec_library::protocol::types::{
     KeepRecoveryChannel, ReplicaFilter, ReplicaInfo, ReplicaMember, ReplicaRole, Secret, Target,
     Timeouts, UserSecret, UserSecrets,
 };
+use derec_library::protocol::utils::reserved_keys::{
+    DEREC_DEPRECATED_BELOW_KEY, DEREC_KEY_ROTATION_KEY, DEREC_MIN_PROTOCOL_VERSION_KEY,
+    DEREC_PROTOCOL_VERSION_KEY, DEREC_REPLICA_ID_KEY, strip_reserved,
+};
 use derec_library::protocol::{
-    AutoAcceptPolicy, ChannelStoreFuture, CorruptionReason, DeRecChannelStore, DeRecEvent,
-    DeRecFlow, DeRecProtocol, DeRecProtocolBuilder, DeRecSecretStore, DeRecShareStore,
-    DeRecStateStore, DeRecStores, DeRecTransport, DeRecUserSecretStore, ExpiredChannelCleanup,
-    IgnoreReason, KeyRotation, MissingPolicy, NotRestoredReason, PendingActionKind,
-    RecoverFailureReason, RecoveryHelper, Refusal, RestoreError, SecretKind, SecretStoreError,
-    SecretStoreFuture, SecretValue, Share, ShareStoreError, ShareStoreFuture, StateItem, StateKey,
-    StateStoreFuture, TransportFuture, VerifyFailureReason,
+    Action, AutoAcceptPolicy, ChannelRequest, ChannelStoreFuture, CorruptionReason,
+    DeRecChannelStore, DeRecEvent, DeRecFlow, DeRecProtocol, DeRecProtocolBuilder,
+    DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecStores, DeRecTransport,
+    DeRecUserSecretStore, ExpiredChannelCleanup, IgnoreReason, KeyRotation, MissingPolicy,
+    NotRestoredReason, PendingActionKind, RecoverFailureReason, RecoveryHelper, Refusal,
+    RestoreError, SecretKind, SecretStoreError, SecretStoreFuture, SecretValue, Share,
+    ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateStoreFuture, TransportFuture,
+    VerifyFailureReason,
 };
 use derec_library::protocol_version::ProtocolVersion;
 use derec_library::transport::TransportValidationError;
@@ -66,6 +71,7 @@ pub async fn run_all() {
     run_weighted_helpers_flow().await;
     run_sticky_threshold_flow().await;
     run_key_rotation_flow().await;
+    run_backward_compatibility_flow().await;
     run_max_subshares_flow().await;
     run_share_store_refusal_flow().await;
     run_share_size_refusal_flow().await;
@@ -995,8 +1001,14 @@ impl Peer {
     }
 
     /// Build a peer that advances each helper channel one key epoch per
-    /// sharing round that reaches the threshold.
+    /// sharing round that reaches the threshold, against peers that rotate
+    /// too.
     fn rotating(label: &'static str, uri: &str) -> Self {
+        Self::with_key_rotation(label, uri, KeyRotation::Preferred)
+    }
+
+    /// Build a peer with the given key-rotation stance.
+    fn with_key_rotation(label: &'static str, uri: &str, key_rotation: KeyRotation) -> Self {
         let transport = InProcessTransport::new();
         let protocol = DeRecProtocolBuilder::new(DEFAULT_TEST_SECRET_ID)
             .with_channel_store(InMemoryChannelStore::default())
@@ -1007,7 +1019,7 @@ impl Peer {
             .with_state_store(InMemoryStateStore::default())
             .with_own_transports([uri])
             .with_threshold(2)
-            .with_key_rotation(KeyRotation::Preferred)
+            .with_key_rotation(key_rotation)
             .build()
             .expect("test fixture: builder.build() should succeed");
         Self {
@@ -1276,6 +1288,20 @@ async fn pair(owner: &mut Peer, helper: &mut Peer, channel_id: ChannelId) -> Cha
         seen_pairing_id, channel_id,
         "PairingCompleted.pairing_channel_id must echo the transient contact channel_id"
     );
+    for event in helper_to_owner.iter().chain(owner_to_helper.iter()) {
+        if let DeRecEvent::PairingCompleted {
+            peer_communication_info,
+            ..
+        } = event
+        {
+            assert!(
+                peer_communication_info
+                    .keys()
+                    .all(|k| !k.starts_with("derec.")),
+                "PairingCompleted.peer_communication_info must omit the reserved derec.* entries, got {peer_communication_info:?}"
+            );
+        }
+    }
     for (cid, pid) in &completions[1..] {
         assert_eq!(
             *cid, new_channel_id,
@@ -1598,16 +1624,21 @@ async fn run_no_keys_fingerprint_mismatch_flow() {
     let channel_id = pair_no_keys(&mut owner, &mut helper, ChannelId(4322), 1235).await;
     let owner_sid = owner.protocol.secret_id();
 
+    let fingerprint = owner
+        .protocol
+        .get_fingerprint(channel_id)
+        .await
+        .expect("owner get_fingerprint failed");
     let err = owner
         .protocol
-        .verify_fingerprint(channel_id, "0000-0000-0000-0000")
+        .verify_fingerprint(channel_id, &format!("{fingerprint}\0junk"))
         .await
-        .expect_err("a mismatched fingerprint must not verify");
+        .expect_err("a fingerprint with a NUL-joined suffix must not verify");
     assert!(
         matches!(err, Error::FingerprintMismatch { channel_id: c } if c == channel_id),
         "expected FingerprintMismatch, got {err:?}"
     );
-    println!("  verify_fingerprint(wrong) fails with FingerprintMismatch  ✓");
+    println!("  verify_fingerprint(correct + NUL suffix) fails with FingerprintMismatch  ✓");
 
     assert!(
         owner
@@ -4681,6 +4712,373 @@ async fn run_key_rotation_flow() {
     println!("Protocol key rotation flow test passed.");
 }
 
+/// Every helper channel `peer` stores.
+async fn stored_helper_rows(peer: &Peer) -> Vec<HelperChannel> {
+    peer.protocol
+        .channel_store
+        .helpers(peer.protocol.secret_id(), HelperFilter::default())
+        .await
+        .unwrap_or_else(|e| panic!("[{}] helpers() failed: {e}", peer.label))
+}
+
+/// The communication info `peer` stores for helper channel `channel_id`.
+async fn stored_info(peer: &Peer, channel_id: ChannelId) -> HashMap<String, String> {
+    peer.protocol
+        .channel_store
+        .load(
+            peer.protocol.secret_id(),
+            ChannelQuery::Helper { channel_id },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("[{}] channel load failed: {e}", peer.label))
+        .unwrap_or_else(|| panic!("[{}] must store channel {channel_id:?}", peer.label))
+        .communication_info()
+        .clone()
+}
+
+/// Make `creator` mint a contact and `scanner` start pairing from it as an
+/// owner, returning the scanner's `PairRequest`.
+async fn start_contact_pairing(
+    creator: &mut Peer,
+    scanner: &mut Peer,
+    pairing_channel_id: ChannelId,
+) -> Vec<u8> {
+    let contact = creator
+        .protocol
+        .create_contact(Some(pairing_channel_id), ContactMode::InlineKeys, None)
+        .await
+        .expect("creator.create_contact failed");
+    scanner
+        .protocol
+        .start(DeRecFlow::Pairing {
+            kind: SenderKind::Owner,
+            contact,
+            peer_communication_info: HashMap::new(),
+        })
+        .await
+        .expect("scanner start(Pairing) failed");
+    let mut sent = scanner.drain();
+    assert_eq!(sent.len(), 1, "the scanner sends exactly one PairRequest");
+    sent.remove(0).1
+}
+
+/// The protocol-version accessors, parse and compare, the reserved
+/// communication-info keys, what a pairing stores about the peer,
+/// key-rotation negotiation between peers, the refusal of a linked unpair
+/// toward a peer that advertises no version, and a stored peer version raised
+/// by the next message.
+async fn run_backward_compatibility_flow() {
+    println!("=== Protocol backward compatibility flow test ===");
+
+    assert_eq!(
+        ProtocolVersion::current(),
+        ProtocolVersion { major: 1, minor: 0 }
+    );
+    assert_eq!(
+        ProtocolVersion::min_supported(),
+        ProtocolVersion { major: 0, minor: 0 }
+    );
+    assert_eq!(
+        ProtocolVersion::deprecated_below(),
+        ProtocolVersion { major: 0, minor: 0 }
+    );
+    println!("  Current 1.0, MinSupported 0.0, DeprecatedBelow 0.0  ✓");
+
+    let parse = |text: &str| {
+        text.parse::<ProtocolVersion>()
+            .unwrap_or_else(|e| panic!("{text:?} must parse: {e}"))
+    };
+    let (v09, v010, v10) = (parse("0.9"), parse("0.10"), parse("1.0"));
+    assert_eq!(
+        v010,
+        ProtocolVersion {
+            major: 0,
+            minor: 10
+        }
+    );
+    assert!(v09 < v010 && v010 < v10 && v10 == ProtocolVersion::current());
+    for malformed in ["", "1", "1.", "a.b", "1.0.0", "-1.0", "1.0\0junk"] {
+        assert!(
+            matches!(
+                malformed.parse::<ProtocolVersion>(),
+                Err(Error::InvalidInput(_))
+            ),
+            "{malformed:?} must fail as InvalidInput"
+        );
+    }
+    println!("  parse and compare order numerically; a malformed text is InvalidInput  ✓");
+
+    let floor = Peer::with_min_protocol_version(
+        "floor",
+        "https://floor.example.com",
+        DEFAULT_TEST_SECRET_ID,
+        ProtocolVersion { major: 0, minor: 1 },
+    );
+    let plain = Peer::new("plain", "https://plain.example.com");
+    assert_eq!(
+        floor.protocol.effective_min_protocol_version(),
+        ProtocolVersion { major: 0, minor: 1 }
+    );
+    assert_eq!(
+        plain.protocol.effective_min_protocol_version(),
+        ProtocolVersion::min_supported()
+    );
+    println!("  effective_min_protocol_version reports the advertised floor  ✓");
+
+    assert_eq!(DEREC_MIN_PROTOCOL_VERSION_KEY, "derec.min_protocol_version");
+    assert_eq!(DEREC_PROTOCOL_VERSION_KEY, "derec.protocol_version");
+    assert_eq!(DEREC_DEPRECATED_BELOW_KEY, "derec.deprecated_below");
+    assert_eq!(DEREC_KEY_ROTATION_KEY, "derec.key_rotation");
+    assert_eq!(DEREC_REPLICA_ID_KEY, "derec.replica_id");
+    println!("  the reserved keys carry the library's names  ✓");
+
+    // A pairing stores the four reserved entries of the peer on both ends.
+    {
+        let mut owner = Peer::new("owner", "https://owner-compat.example.com");
+        let mut helper = Peer::with_key_rotation(
+            "helper",
+            "https://helper-compat.example.com",
+            KeyRotation::Preferred,
+        );
+        let channel = pair(&mut owner, &mut helper, ChannelId(91)).await;
+        for (side, peer_rotation) in [(&owner, "enabled"), (&helper, "disabled")] {
+            let info = stored_info(side, channel).await;
+            for key in [
+                DEREC_MIN_PROTOCOL_VERSION_KEY,
+                DEREC_PROTOCOL_VERSION_KEY,
+                DEREC_DEPRECATED_BELOW_KEY,
+                DEREC_KEY_ROTATION_KEY,
+            ] {
+                assert!(
+                    info.contains_key(key),
+                    "[{}] the stored channel info must hold {key}, got {info:?}",
+                    side.label
+                );
+            }
+            assert_eq!(
+                info.get(DEREC_PROTOCOL_VERSION_KEY).map(String::as_str),
+                Some("1.0"),
+                "[{}] the peer reads as 1.0",
+                side.label
+            );
+            assert_eq!(
+                info.get(DEREC_KEY_ROTATION_KEY).map(String::as_str),
+                Some(peer_rotation),
+                "[{}] the peer's key rotation",
+                side.label
+            );
+        }
+    }
+    println!("  a pairing stores the peer's four reserved entries on both ends  ✓");
+
+    // A channel advances only when both ends rotate; a stored peer version is
+    // raised by the next message from that peer.
+    {
+        let mut owner = Peer::rotating("owner", "https://owner-compat.example.com");
+        let mut helper_a = Peer::new("helper-a", "https://helper-a-compat.example.com");
+        let mut helper_b = Peer::rotating("helper-b", "https://helper-b-compat.example.com");
+        let channel_a = pair(&mut owner, &mut helper_a, ChannelId(92)).await;
+        let channel_b = pair(&mut owner, &mut helper_b, ChannelId(93)).await;
+
+        owner
+            .protocol
+            .start(DeRecFlow::ProtectSecret {
+                secrets: vec![UserSecret {
+                    id: vec![31],
+                    name: "compat".to_owned(),
+                    data: vec![1],
+                }],
+                description: None,
+                weights: HashMap::new(),
+                threshold: None,
+            })
+            .await
+            .expect("owner start(ProtectSecret) failed");
+        // The round is sent; the owner then reads helper-b as last seen at 0.1,
+        // and its answer shows 1.0.
+        let owner_sid = owner.protocol.secret_id();
+        let mut held = owner
+            .protocol
+            .channel_store
+            .load(
+                owner_sid,
+                ChannelQuery::Helper {
+                    channel_id: channel_b,
+                },
+            )
+            .await
+            .expect("owner channel load failed")
+            .and_then(|record| record.as_helper().cloned())
+            .expect("the owner stores helper-b's channel");
+        held.communication_info
+            .insert(DEREC_PROTOCOL_VERSION_KEY.to_owned(), "0.1".to_owned());
+        owner
+            .protocol
+            .channel_store
+            .save(owner_sid, ChannelRecord::Helper(held))
+            .await
+            .expect("rewrite helper-b's stored version");
+
+        let events = pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
+        let confirmed = events
+            .iter()
+            .filter(|e| matches!(e, DeRecEvent::ShareConfirmed { version: 1, .. }))
+            .count();
+        assert_eq!(confirmed, 2, "both helpers confirm v1");
+        let raised: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, DeRecEvent::PeerVersionChanged { .. }))
+            .collect();
+        assert!(
+            matches!(
+                raised.as_slice(),
+                [DeRecEvent::PeerVersionChanged {
+                    channel_id,
+                    replica_id: None,
+                    from,
+                    to,
+                }] if *channel_id == channel_b
+                    && *from == ProtocolVersion { major: 0, minor: 1 }
+                    && *to == ProtocolVersion::current()
+            ),
+            "one message raises helper-b from 0.1 to 1.0, got {raised:?}"
+        );
+        assert_eq!(stored_key_epoch(&owner, channel_b).await, 1);
+        assert_eq!(stored_key_epoch(&helper_b, channel_b).await, 1);
+        assert_eq!(stored_key_epoch(&owner, channel_a).await, 0);
+        assert_eq!(stored_key_epoch(&helper_a, channel_a).await, 0);
+    }
+    println!(
+        "  Preferred advances a channel only against a peer that rotates; a stored 0.1 is raised to 1.0 by one message  ✓"
+    );
+
+    // A node that requires rotation refuses a peer that does not offer it:
+    // at the creator, which answers with the refusal, and at the scanner,
+    // which refuses the response.
+    {
+        let mut creator = Peer::with_key_rotation(
+            "creator",
+            "https://helper-compat.example.com",
+            KeyRotation::Required,
+        );
+        let mut scanner = Peer::new("scanner", "https://owner-compat.example.com");
+        let request = start_contact_pairing(&mut creator, &mut scanner, ChannelId(94)).await;
+        let events = deliver(&mut creator, &request).await;
+        let refusals: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, DeRecEvent::PairingRefused { .. }))
+            .collect();
+        assert!(
+            matches!(
+                refusals.as_slice(),
+                [DeRecEvent::PairingRefused { status: 16, error_code, .. }]
+                    if error_code == "incompatible_key_rotation"
+            ),
+            "the Required creator refuses with INCOMPATIBLE_KEY_ROTATION, got {events:?}"
+        );
+        assert_eq!(StatusEnum::IncompatibleKeyRotation as i32, 16);
+        let mut response = creator.drain();
+        assert_eq!(
+            response.len(),
+            1,
+            "the creator sends one refusing PairResponse"
+        );
+        let err = scanner
+            .protocol
+            .process(&response.remove(0).1)
+            .await
+            .expect_err("the scanner must see the refusal");
+        assert!(
+            matches!(err.as_non_ok_status(), Some((16, _)))
+                && matches!(err.source, Error::Pairing(PairingError::NonOkStatus { .. })),
+            "the scanner sees a non-OK status with peer status 16, got {err:?}"
+        );
+        assert!(
+            stored_helper_rows(&creator).await.is_empty(),
+            "the refusing creator holds no channel"
+        );
+        assert!(
+            stored_helper_rows(&scanner)
+                .await
+                .iter()
+                .all(|c| c.status != ChannelStatus::Paired),
+            "the refused scanner holds no paired channel"
+        );
+    }
+    {
+        let mut creator = Peer::new("creator", "https://helper-compat.example.com");
+        let mut scanner = Peer::with_key_rotation(
+            "scanner",
+            "https://owner-compat.example.com",
+            KeyRotation::Required,
+        );
+        let request = start_contact_pairing(&mut creator, &mut scanner, ChannelId(95)).await;
+        deliver(&mut creator, &request).await;
+        let mut response = creator.drain();
+        assert_eq!(
+            response.len(),
+            1,
+            "the creator answers with one PairResponse"
+        );
+        let err = scanner
+            .protocol
+            .process(&response.remove(0).1)
+            .await
+            .expect_err("a Required scanner refuses an Off creator's response");
+        assert!(
+            matches!(
+                err.source,
+                Error::Pairing(PairingError::IncompatibleKeyRotation { .. })
+            ),
+            "expected IncompatibleKeyRotation, got {err:?}"
+        );
+        assert!(
+            stored_helper_rows(&scanner).await.is_empty(),
+            "a Required scanner keeps no channel with an Off creator"
+        );
+        // The refusing scanner closes the creator's channel with an ordinary unpair.
+        let mut unpair = scanner.drain();
+        assert_eq!(unpair.len(), 1, "the refusing scanner sends one unpair");
+        deliver(&mut creator, &unpair.remove(0).1).await;
+        assert!(
+            stored_helper_rows(&creator).await.is_empty(),
+            "the Off creator holds no channel once the unpair arrives"
+        );
+    }
+    println!(
+        "  Required against Off, both directions: PairingRefused at the creator, IncompatibleKeyRotation at the scanner, no channel left  ✓"
+    );
+
+    // A linked unpair toward a peer whose stored info shows no version is
+    // refused locally.
+    {
+        let legacy = 0x1E6AC1_u64;
+        let mut node = Peer::new("owner", "https://owner-compat.example.com");
+        seed_channel(&mut node, seeded_helper(legacy, ChannelStatus::Paired)).await;
+        let err = node
+            .protocol
+            .start(DeRecFlow::Unpair {
+                channel_id: ChannelId(legacy),
+                memo: None,
+                linked_channel_id: Some(ChannelId(0x1E6AC2)),
+            })
+            .await
+            .expect_err("a linked unpair toward a peer below 1.0 is refused");
+        assert!(
+            matches!(err, Error::UnsupportedByPeer { channel_id, .. } if channel_id == ChannelId(legacy)),
+            "expected UnsupportedByPeer naming the channel, got {err:?}"
+        );
+        assert_eq!(err.channel_id(), Some(ChannelId(legacy)));
+        assert!(
+            node.drain().is_empty(),
+            "the refused linked unpair sends nothing"
+        );
+    }
+    println!("  linked unpair toward a peer below 1.0 → UnsupportedByPeer, nothing sent  ✓");
+
+    println!("Protocol backward compatibility flow test passed.");
+}
+
 fn sorted_counts(mut counts: Vec<(ChannelId, Option<u32>)>) -> Vec<(ChannelId, Option<u32>)> {
     counts.sort_unstable();
     counts
@@ -7752,7 +8150,83 @@ async fn run_update_channel_info_flow() {
         .await
         .expect("owner start(UpdateChannelInfo) failed");
 
-    let events = pump(&mut owner, &mut helper).await;
+    // The helper's request is processed without auto-accept so the pending
+    // action itself can be read before it is resolved.
+    let mut sent = owner.drain();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the owner sends one UpdateChannelInfo request"
+    );
+    let mut events = helper
+        .protocol
+        .process(&sent.remove(0).1)
+        .await
+        .expect("helper process(UpdateChannelInfo) failed");
+    let (action_channel, action) = match events.as_slice() {
+        [DeRecEvent::ActionRequired { channel_id, action }] => (*channel_id, action.clone()),
+        other => panic!("expected a single ActionRequired, got {other:?}"),
+    };
+    assert_eq!(
+        action_channel, channel_id,
+        "the action is tied to the channel the update arrived on"
+    );
+    let Action::Request(ChannelRequest::UpdateChannelInfo(request)) = action.action() else {
+        panic!("expected ActionRequired(UpdateChannelInfo)");
+    };
+    assert_eq!(
+        request
+            .supported_transports
+            .iter()
+            .map(|t| t.uri.as_str())
+            .collect::<Vec<_>>(),
+        [new_uri.as_str()],
+        "the action carries the announced endpoints"
+    );
+    let announced = action
+        .updated_communication_info()
+        .expect("the update carries communication info");
+    for (key, value) in &announced {
+        match key.as_str() {
+            DEREC_MIN_PROTOCOL_VERSION_KEY
+            | DEREC_DEPRECATED_BELOW_KEY
+            | DEREC_KEY_ROTATION_KEY => {}
+            DEREC_PROTOCOL_VERSION_KEY | DEREC_REPLICA_ID_KEY => {
+                panic!("the announced info must not carry {key}, got {announced:?}")
+            }
+            _ => assert_eq!(
+                new_info.get(key),
+                Some(value),
+                "the announced entry {key} = {value:?} was not announced, got {announced:?}"
+            ),
+        }
+    }
+    for key in [
+        DEREC_MIN_PROTOCOL_VERSION_KEY,
+        DEREC_DEPRECATED_BELOW_KEY,
+        DEREC_KEY_ROTATION_KEY,
+    ] {
+        assert!(
+            announced.contains_key(key),
+            "the announced info must carry {key}, got {announced:?}"
+        );
+    }
+    assert_eq!(
+        strip_reserved(&announced),
+        new_info,
+        "the announced info carries exactly the free-form entries"
+    );
+    println!(
+        "  ActionRequired(UpdateChannelInfo) carries the announced info plus readable reserved entries only  ✓"
+    );
+    events.append(
+        &mut helper
+            .protocol
+            .accept(action)
+            .await
+            .expect("helper accept(UpdateChannelInfo) failed"),
+    );
+    events.append(&mut pump(&mut helper, &mut owner).await);
 
     let helper_updated = events.iter().any(|e| {
         matches!(
@@ -7796,16 +8270,21 @@ async fn run_update_channel_info_flow() {
         );
     }
     for key in [
-        "derec.min_protocol_version",
-        "derec.protocol_version",
-        "derec.deprecated_below",
-        "derec.key_rotation",
+        DEREC_MIN_PROTOCOL_VERSION_KEY,
+        DEREC_PROTOCOL_VERSION_KEY,
+        DEREC_DEPRECATED_BELOW_KEY,
+        DEREC_KEY_ROTATION_KEY,
     ] {
         assert!(
             stored_info.contains_key(key),
             "helper's stored communication_info must carry {key}, got {stored_info:?}"
         );
     }
+    assert_eq!(
+        strip_reserved(stored_info),
+        new_info,
+        "the update stores exactly the announced free-form entries"
+    );
 
     let empty_result = owner
         .protocol

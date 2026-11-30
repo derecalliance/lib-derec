@@ -53,6 +53,24 @@ function baseBuilder() {
     .withOwnTransports([{ uri: 'https://example.com/derec', protocol: 'https' }]);
 }
 
+describe('DeRecProtocol.effectiveMinProtocolVersion', () => {
+  it('forwards to the host and returns its value unchanged', async () => {
+    const reported = { major: 0, minor: 1 };
+    let calls = 0;
+    // @ts-expect-error test-only global
+    globalThis.__DeRec.protocol_new = () => ({
+      secretId: () => 7n,
+      effectiveMinProtocolVersion: async () => {
+        calls += 1;
+        return reported;
+      },
+    });
+    const protocol = baseBuilder().build();
+    expect(await protocol.effectiveMinProtocolVersion()).toBe(reported);
+    expect(calls).toBe(1);
+  });
+});
+
 describe('DeRecProtocolBuilder', () => {
   it('sends secret_id as a decimal string', () => {
     baseBuilder().build();
@@ -127,7 +145,7 @@ describe('DeRecProtocolBuilder', () => {
     baseBuilder()
       .withThreshold(5)
       .withAutoRespondOnFailure(true)
-      .withKeyRotation(true)
+      .withKeyRotation('preferred')
       .withSharingAfterPairing(false)
       .withDiscoveryAfterPairing(true)
       .withUnpairAck('not_required')
@@ -136,7 +154,7 @@ describe('DeRecProtocolBuilder', () => {
       .build();
     expect(lastConfig!.threshold).toBe(5);
     expect(lastConfig!.auto_respond_on_failure).toBe(true);
-    expect(lastConfig!.key_rotation).toBe(true);
+    expect(lastConfig!.key_rotation).toBe('preferred');
     expect(lastConfig!.sharing_after_pairing).toBe(false);
     expect(lastConfig!.discovery_after_pairing).toBe(true);
     expect(lastConfig!.unpair_ack).toBe('not_required');

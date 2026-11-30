@@ -2,10 +2,11 @@
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
 use super::*;
+use crate::extensions::communication_info::CommunicationInfoExt as _;
 use derec_proto::{
-    GetSecretIdsVersionsRequestMessage, GetShareRequestMessage, PrePairRequestMessage,
-    StoreShareRequestMessage, UnpairRequestMessage, UpdateChannelInfoRequestMessage,
-    VerifyShareRequestMessage,
+    CommunicationInfo, GetSecretIdsVersionsRequestMessage, GetShareRequestMessage,
+    PrePairRequestMessage, StoreShareRequestMessage, UnpairRequestMessage,
+    UpdateChannelInfoRequestMessage, VerifyShareRequestMessage,
 };
 
 fn channel_request(request: ChannelRequest) -> PendingAction {
@@ -86,6 +87,42 @@ fn pending_action_kind_round_trips_each_variant() {
         respond_to_failure_action().kind(),
         PendingActionKind::Failed
     );
+}
+
+/// The communication info an accepted update stores: free-form entries and
+/// the readable, normalised min, deprecated and rotation values. The peer's
+/// version, its replica id and unreadable values are left out. Any other
+/// action has none.
+#[test]
+fn updated_communication_info_is_what_an_accept_stores() {
+    let raw = HashMap::from([
+        ("name".to_owned(), "Renamed".to_owned()),
+        ("derec.protocol_version".to_owned(), "1.0".to_owned()),
+        ("derec.replica_id".to_owned(), "00ff".to_owned()),
+        ("derec.min_protocol_version".to_owned(), "0.01".to_owned()),
+        ("derec.deprecated_below".to_owned(), "garbage".to_owned()),
+        ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+    ]);
+    let action = channel_request(ChannelRequest::UpdateChannelInfo(
+        UpdateChannelInfoRequestMessage {
+            communication_info: Some(CommunicationInfo::from_map(&raw)),
+            ..Default::default()
+        },
+    ));
+    assert_eq!(
+        action.updated_communication_info(),
+        Some(HashMap::from([
+            ("name".to_owned(), "Renamed".to_owned()),
+            ("derec.min_protocol_version".to_owned(), "0.1".to_owned()),
+            ("derec.key_rotation".to_owned(), "enabled".to_owned()),
+        ]))
+    );
+    assert_eq!(
+        update_channel_info_action().updated_communication_info(),
+        None
+    );
+    assert_eq!(store_share_action().updated_communication_info(), None);
+    assert_eq!(pre_pair_action().updated_communication_info(), None);
 }
 
 /// A failed request is only ever rejected, so no policy, however

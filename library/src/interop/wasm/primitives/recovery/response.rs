@@ -8,7 +8,7 @@ use crate::{
             recovery::request::GetShareRequestMessage,
             sharing::request::StoreShareRequestMessage,
         },
-        ts_bindings_utils::js_error_from_lib,
+        ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
     },
     primitives::recovery::response,
 };
@@ -38,14 +38,16 @@ pub struct RecoverResult {
 
 #[wasm_bindgen(js_name = "recovery_response_produce")]
 pub fn produce(
-    channel_id: u64,
+    channel_id: i128,
     request: JsValue,
     stored_share_request: JsValue,
     shared_key: &[u8],
     // The epoch of `shared_key` in the channel's key chain, stamped into
     // the envelope's `sequence` so the receiver can pick the key.
-    epoch: u32,
+    epoch: f64,
 ) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
+    let epoch = u32_arg(epoch, "epoch")?;
     let shared_key = parse_shared_key(shared_key)?;
     let request: GetShareRequestMessage = from_js(request)?;
     let request_proto: derec_proto::GetShareRequestMessage = request.into();
@@ -76,7 +78,9 @@ pub fn extract(envelope_bytes: &[u8], shared_key: &[u8]) -> Result<JsValue, JsVa
 }
 
 #[wasm_bindgen(js_name = "recovery_response_recover")]
-pub fn recover(secret_id: u64, version: u32, responses: JsValue) -> Result<JsValue, JsValue> {
+pub fn recover(secret_id: i128, version: f64, responses: JsValue) -> Result<JsValue, JsValue> {
+    let secret_id = u64_arg(secret_id, "secret_id")?;
+    let version = u32_arg(version, "version")?;
     let responses: Vec<GetShareResponseMessage> = from_js(responses)?;
     let responses_proto: Vec<derec_proto::GetShareResponseMessage> =
         responses.into_iter().map(Into::into).collect();

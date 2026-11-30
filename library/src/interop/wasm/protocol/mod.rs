@@ -55,13 +55,15 @@ mod stores;
 
 use std::collections::HashMap;
 
+use crate::interop::builder_dependency::BuilderDependency;
 use crate::interop::protocol_names::{key_rotation_from_name, unpair_ack_from_name};
 use crate::interop::recovered_secret;
 use crate::interop::strict_json::object_into;
 use crate::interop::wasm::primitives::pairing::ContactMessage as PairingContactMessage;
+use crate::interop::wasm::protocol_version::version_to_js;
 use crate::protocol_version::ProtocolVersion;
 use crate::{
-    interop::wasm::ts_bindings_utils::{js_error, js_error_from_lib},
+    interop::wasm::ts_bindings_utils::{js_error, js_error_from_lib, u32_arg},
     protocol::{
         AutoAcceptPolicy, DeRecFlow, DeRecProtocol, DeRecProtocolBuilder, DeRecProtocolConfig,
         TimeoutsConfig,
@@ -238,25 +240,22 @@ impl DeRecProtocolBuilderWasm {
     pub fn with_stores(mut self, stores: JsValue) -> Result<DeRecProtocolBuilderWasm, JsValue> {
         // `Reflect::get` returns `undefined` for an absent key rather than
         // erroring, so a missing or explicit `null`/`undefined` store must
-        // be rejected here with the same message `build()` gives an unset
-        // store — otherwise it is stored as `Some(undefined)` and survives
-        // to construct a store wrapper over a value that isn't one.
-        let get = |key: &str, setter_name: &str| -> Result<JsValue, JsValue> {
+        // be rejected here with the error `build()` gives an unset store —
+        // otherwise it is stored as `Some(undefined)` and survives to
+        // construct a store wrapper over a value that isn't one.
+        let get = |key: &str, dependency: BuilderDependency| -> Result<JsValue, JsValue> {
             let value = Reflect::get(&stores, &JsValue::from_str(key))
                 .map_err(|e| js_error("decode_error", format!("missing {key}: {e:?}")))?;
             if value.is_undefined() || value.is_null() {
-                return Err(js_error(
-                    "builder_missing",
-                    format!("{setter_name} is required"),
-                ));
+                return Err(js_error_from_lib(dependency.missing()));
             }
             Ok(value)
         };
-        self.channel_store = Some(get("channelStore", "withChannelStore")?);
-        self.share_store = Some(get("shareStore", "withShareStore")?);
-        self.secret_store = Some(get("secretStore", "withSecretStore")?);
-        self.user_secret_store = Some(get("userSecretStore", "withUserSecretStore")?);
-        self.state_store = Some(get("stateStore", "withStateStore")?);
+        self.channel_store = Some(get("channelStore", BuilderDependency::ChannelStore)?);
+        self.share_store = Some(get("shareStore", BuilderDependency::ShareStore)?);
+        self.secret_store = Some(get("secretStore", BuilderDependency::SecretStore)?);
+        self.user_secret_store = Some(get("userSecretStore", BuilderDependency::UserSecretStore)?);
+        self.state_store = Some(get("stateStore", BuilderDependency::StateStore)?);
         Ok(self)
     }
 
@@ -390,16 +389,25 @@ impl DeRecProtocolBuilderWasm {
     /// [`crate::protocol::DeRecProtocolBuilder::with_min_protocol_version`].
     /// Default: 0.0.
     #[wasm_bindgen(js_name = withMinProtocolVersion)]
-    pub fn with_min_protocol_version(mut self, major: u32, minor: u32) -> DeRecProtocolBuilderWasm {
+    pub fn with_min_protocol_version(
+        mut self,
+        major: f64,
+        minor: f64,
+    ) -> Result<DeRecProtocolBuilderWasm, JsValue> {
+        let major = u32_arg(major, "major")?;
+        let minor = u32_arg(minor, "minor")?;
         self.config.min_protocol_version = Some(ProtocolVersion { major, minor });
-        self
+        Ok(self)
     }
 
     /// `mode` is exactly `"off"` (default), `"preferred"` or `"required"`,
     /// naming the variants of [`crate::protocol::KeyRotation`]. Unless
-    /// `"off"`, the owner advances each helper channel one epoch in every
-    /// sharing round that reaches the threshold, and the replica group
-    /// channel one epoch on every publish to replicas.
+    /// `"off"`, the owner advances each helper channel whose helper follows
+    /// rotation one epoch in every sharing round that reaches the threshold,
+    /// and the replica group channel one epoch on every publish to replicas,
+    /// in both cases only while every replica group member follows rotation
+    /// too; `"required"` also refuses a pairing with a peer that cannot
+    /// follow.
     #[wasm_bindgen(js_name = withKeyRotation)]
     pub fn with_key_rotation(mut self, mode: String) -> Result<DeRecProtocolBuilderWasm, JsValue> {
         self.config.key_rotation = Some(key_rotation_from_name(&mode).ok_or_else(|| {
@@ -593,27 +601,20 @@ impl DeRecProtocolBuilderWasm {
         Ok(self)
     }
 
-    /// Finalize the configuration. Throws if any of the required
-    /// setters was not called.
+    /// Finalize the configuration. Throws the core's `invalid_input` error,
+    /// naming the missing dependency, if a store or the transport was not
+    /// set.
     pub fn build(self) -> Result<DeRecProtocolWasm, JsValue> {
-        let channel_store = self
-            .channel_store
-            .ok_or_else(|| js_error("builder_missing", "withChannelStore is required"))?;
-        let share_store = self
-            .share_store
-            .ok_or_else(|| js_error("builder_missing", "withShareStore is required"))?;
-        let secret_store = self
-            .secret_store
-            .ok_or_else(|| js_error("builder_missing", "withSecretStore is required"))?;
-        let user_secret_store = self
-            .user_secret_store
-            .ok_or_else(|| js_error("builder_missing", "withUserSecretStore is required"))?;
-        let state_store = self
-            .state_store
-            .ok_or_else(|| js_error("builder_missing", "withStateStore is required"))?;
-        let transport = self
-            .transport
-            .ok_or_else(|| js_error("builder_missing", "withTransport is required"))?;
+        let require = |value: Option<JsValue>, dependency: BuilderDependency| {
+            value.ok_or_else(|| js_error_from_lib(dependency.missing()))
+        };
+        let channel_store = require(self.channel_store, BuilderDependency::ChannelStore)?;
+        let share_store = require(self.share_store, BuilderDependency::ShareStore)?;
+        let secret_store = require(self.secret_store, BuilderDependency::SecretStore)?;
+        let user_secret_store =
+            require(self.user_secret_store, BuilderDependency::UserSecretStore)?;
+        let state_store = require(self.state_store, BuilderDependency::StateStore)?;
+        let transport = require(self.transport, BuilderDependency::Transport)?;
         let builder = DeRecProtocolBuilder::new(self.secret_id)
             .with_channel_store(JsChannelStore(channel_store))
             .with_share_store(JsShareStore(share_store))
@@ -636,6 +637,15 @@ impl DeRecProtocolWasm {
     #[wasm_bindgen(js_name = "secretId")]
     pub fn secret_id(&self) -> u64 {
         self.secret_id
+    }
+
+    /// The lowest protocol version this device advertises as its minimum, as
+    /// `{ major, minor }`; see
+    /// [`crate::protocol::DeRecProtocol::effective_min_protocol_version`].
+    #[wasm_bindgen(js_name = "effectiveMinProtocolVersion")]
+    pub async fn effective_min_protocol_version(&self) -> Result<JsValue, JsValue> {
+        let version = self.inner.lock().await.effective_min_protocol_version();
+        version_to_js(version)
     }
 
     /// Single entry point for all three contact modes (`InlineKeys`,

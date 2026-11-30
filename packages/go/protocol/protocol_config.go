@@ -110,11 +110,15 @@ type DeRecProtocolConfig struct {
 	// to pass to Reject. Default: false.
 	AutoRespondOnFailure *bool `json:"auto_respond_on_failure,omitempty"`
 
-	// KeyRotation decides whether the owner advances channel keys: each
+	// KeyRotation is this device's key-rotation stance. With
+	// KeyRotationPreferred or KeyRotationRequired the owner advances each
 	// helper channel one epoch in every sharing round that reaches the
 	// threshold, and the replica group channel one epoch on every publish
-	// to replicas. false keeps the current key. Default: false.
-	KeyRotation *bool `json:"key_rotation,omitempty"`
+	// to replicas; a channel advances only when both ends rotate and every
+	// other replica group member follows rotation too.
+	// KeyRotationRequired also refuses to pair with a peer that does not
+	// rotate. KeyRotationOff keeps the current key. Default: KeyRotationOff.
+	KeyRotation *KeyRotation `json:"key_rotation,omitempty"`
 
 	// SharingAfterPairing decides whether a completed pairing with a
 	// helper starts a sharing round on its own: when EventTypePairingCompleted
@@ -395,6 +399,42 @@ func (a *UnpairAck) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return fmt.Errorf("invalid unpair_ack: %q", name)
+}
+
+// keyRotationNames are the names the canonical config JSON gives KeyRotation.
+var keyRotationNames = map[KeyRotation]string{
+	KeyRotationOff:       "off",
+	KeyRotationPreferred: "preferred",
+	KeyRotationRequired:  "required",
+}
+
+// MarshalJSON writes a KeyRotation as its name, or as its number when it has
+// none, for the library to refuse.
+func (k KeyRotation) MarshalJSON() ([]byte, error) {
+	if name, ok := keyRotationNames[k]; ok {
+		return json.Marshal(name)
+	}
+	return json.Marshal(int32(k))
+}
+
+// UnmarshalJSON reads a KeyRotation from its name or its number.
+func (k *KeyRotation) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil {
+		var code int32
+		if err := json.Unmarshal(data, &code); err != nil {
+			return fmt.Errorf("key_rotation must be a name or a number: %s", data)
+		}
+		*k = KeyRotation(code)
+		return nil
+	}
+	for value, n := range keyRotationNames {
+		if n == name {
+			*k = value
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid key_rotation: %q", name)
 }
 
 // MarshalJSON writes an own_transports entry, its protocol as the lowercase

@@ -36,6 +36,7 @@ var layoutMirrors = []layoutMirror{
 	{"DeRecProtocolNewResult", reflect.TypeOf(DeRecProtocolNewResult{}), [][2]string{{"Error", "error"}, {"Handle", "handle"}}},
 	{"DeRecProtocolProcessResult", reflect.TypeOf(DeRecProtocolProcessResult{}), [][2]string{{"Error", "error"}, {"EventsJSON", "events_json"}, {"HasChannelID", "has_channel_id"}, {"ChannelID", "channel_id"}}},
 	{"DeRecProtocolRestoreResult", reflect.TypeOf(DeRecProtocolRestoreResult{}), [][2]string{{"Error", "error"}, {"EventsJSON", "events_json"}, {"ConflictingChannelIDsJSON", "conflicting_channel_ids_json"}}},
+	{"DeRecProtocolVersionResult", reflect.TypeOf(DeRecProtocolVersionResult{}), [][2]string{{"Error", "error"}, {"Version", "version"}}},
 	{"DeRecProtocolVersion", reflect.TypeOf(DeRecProtocolVersion{}), [][2]string{{"Major", "major"}, {"Minor", "minor"}}},
 	{"DeRecRemovedChannelsResult", reflect.TypeOf(DeRecRemovedChannelsResult{}), [][2]string{{"Error", "error"}, {"Channels", "channels"}}},
 	{"DecodeContactMessageResult", reflect.TypeOf(decodeContactMessageResult{}), [][2]string{{"Error", "error"}, {"ContactJSON", "contact_json"}}},

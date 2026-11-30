@@ -28,6 +28,22 @@ const (
 	UnpairAckNotRequired UnpairAck = 1
 )
 
+// KeyRotation is a device's key-rotation stance. Mirrors
+// derec_library::protocol::KeyRotation; in the canonical config JSON it is
+// "off", "preferred" or "required".
+type KeyRotation int32
+
+const (
+	// KeyRotationOff never advances a channel key. Default.
+	KeyRotationOff KeyRotation = 0
+	// KeyRotationPreferred advances a channel key when the peer rotates too
+	// and keeps the current key otherwise.
+	KeyRotationPreferred KeyRotation = 1
+	// KeyRotationRequired also refuses to pair with a peer that does not
+	// rotate, with derec.CodeIncompatibleKeyRotation.
+	KeyRotationRequired KeyRotation = 2
+)
+
 // AutoAcceptPolicy is a per-flow auto-accept toggle set, mirroring the
 // Rust AutoAcceptPolicy field for field. When a flow's field is true, the
 // orchestrator internally accepts the matching inbound request instead of
@@ -227,25 +243,6 @@ func New(
 	userSecretStore := stores.UserSecret
 	stateStore := stores.State
 
-	if channelStore == nil {
-		return nil, errors.New("protocol: New: channelStore is required")
-	}
-	if shareStore == nil {
-		return nil, errors.New("protocol: New: shareStore is required")
-	}
-	if secretStore == nil {
-		return nil, errors.New("protocol: New: secretStore is required")
-	}
-	if userSecretStore == nil {
-		return nil, errors.New("protocol: New: userSecretStore is required")
-	}
-	if stateStore == nil {
-		return nil, errors.New("protocol: New: stateStore is required")
-	}
-	if transport == nil {
-		return nil, errors.New("protocol: New: transport is required")
-	}
-
 	configJSON, err := json.Marshal(config.DeRecProtocolConfig)
 	if err != nil {
 		return nil, fmt.Errorf("protocol: New: marshal config: %w", err)
@@ -326,6 +323,20 @@ func (p *DeRecProtocol) VerifyFingerprint(channelID uint64, fingerprint string) 
 		return errors.New("protocol: VerifyFingerprint: protocol is closed")
 	}
 	return p.instance.VerifyFingerprint(channelID, fingerprint)
+}
+
+// EffectiveMinProtocolVersion returns the lowest protocol version this device
+// advertises as its minimum: the higher of the core's floor and the
+// configured MinProtocolVersion.
+func (p *DeRecProtocol) EffectiveMinProtocolVersion() (derec.ProtocolVersion, error) {
+	if p.closed {
+		return derec.ProtocolVersion{}, errors.New("protocol: EffectiveMinProtocolVersion: protocol is closed")
+	}
+	major, minor, err := p.instance.EffectiveMinProtocolVersion()
+	if err != nil {
+		return derec.ProtocolVersion{}, err
+	}
+	return derec.ProtocolVersion{Major: major, Minor: minor}, nil
 }
 
 // RemoveExpiredChannels removes Pending channels older than

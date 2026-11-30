@@ -748,8 +748,10 @@ func TestNew_RequiresEveryStoreAndTransport(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := tc.call(); err == nil {
-				t.Fatal("expected an error")
+			_, err := tc.call()
+			var de *derec.Error
+			if !errors.As(err, &de) || de.Category != derec.CategoryInvalidInput || de.Code != derec.CodeInvalidInput {
+				t.Fatalf("want the library's invalid-input error, got %v", err)
 			}
 		})
 	}

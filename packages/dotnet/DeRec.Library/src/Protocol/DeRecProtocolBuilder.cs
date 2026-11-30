@@ -39,7 +39,7 @@ public sealed record DeRecStores(
 /// <para>
 /// Optional setters left uncalled take the library's defaults: <see cref="WithThreshold"/> (3),
 /// <see cref="WithTimeouts"/> (library defaults), <see cref="WithCommunicationInfo"/> (empty),
-/// <see cref="WithAutoRespondOnFailure"/> (false), <see cref="WithKeyRotation"/> (false),
+/// <see cref="WithAutoRespondOnFailure"/> (false), <see cref="WithKeyRotation"/> (<see cref="KeyRotation.Off"/>),
 /// <see cref="WithSharingAfterPairing"/> (true), <see cref="WithDiscoveryAfterPairing"/> (false),
 /// <see cref="WithUnpairAck"/> (<see cref="UnpairAck.Required"/>),
 /// <see cref="WithAutoReplyTo"/> (false), <see cref="WithReplicaId"/> (unset),
@@ -264,12 +264,16 @@ public sealed class DeRecProtocolBuilder
     /// <summary>
     /// Whether the owner advances channel keys: each helper channel one epoch
     /// in every sharing round that reaches the threshold, and the replica
-    /// group channel one epoch on every publish to replicas. Turning it off
-    /// keeps the current key. Default: false.
+    /// group channel one epoch on every publish to replicas. A channel
+    /// advances only when both ends rotate and every other replica group
+    /// member follows rotation too. <see cref="KeyRotation.Off"/> keeps the
+    /// current key; <see cref="KeyRotation.Required"/> also refuses to pair
+    /// with a peer that does not rotate. Default:
+    /// <see cref="KeyRotation.Off"/>.
     /// </summary>
-    public DeRecProtocolBuilder WithKeyRotation(bool enabled)
+    public DeRecProtocolBuilder WithKeyRotation(KeyRotation keyRotation)
     {
-        _config = _config with { KeyRotation = enabled };
+        _config = _config with { KeyRotation = keyRotation };
         return this;
     }
 
@@ -469,19 +473,12 @@ public sealed class DeRecProtocolBuilder
     }
 
     /// <summary>
-    /// Finalize the configuration. Throws
-    /// <see cref="InvalidOperationException"/> if any of the required
-    /// setters was not called.
+    /// Finalize the configuration. Throws <see cref="DeRecException"/> with
+    /// <see cref="DeRecCode.InvalidInput"/>, naming the missing dependency,
+    /// if a store or the transport was not set.
     /// </summary>
     public DeRecProtocol Build()
     {
-        if (_channelStore is null) throw new InvalidOperationException("WithChannelStore is required");
-        if (_shareStore is null) throw new InvalidOperationException("WithShareStore is required");
-        if (_secretStore is null) throw new InvalidOperationException("WithSecretStore is required");
-        if (_userSecretStore is null) throw new InvalidOperationException("WithUserSecretStore is required");
-        if (_stateStore is null) throw new InvalidOperationException("WithStateStore is required");
-        if (_transport is null) throw new InvalidOperationException("WithTransport is required");
-
         return new DeRecProtocol(
             secretId: _secretId,
             channelStore: _channelStore,

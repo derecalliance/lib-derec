@@ -98,21 +98,21 @@ public sealed class DeRecProtocol : IDisposable
     /// </summary>
     internal DeRecProtocol(
         ulong secretId,
-        IChannelStore channelStore,
-        IShareStore shareStore,
-        ISecretStore secretStore,
-        IUserSecretStore userSecretStore,
-        IStateStore stateStore,
-        ITransport transport,
+        IChannelStore? channelStore,
+        IShareStore? shareStore,
+        ISecretStore? secretStore,
+        IUserSecretStore? userSecretStore,
+        IStateStore? stateStore,
+        ITransport? transport,
         DeRecProtocolConfig config)
     {
         SecretId = secretId;
-        _channelStore = channelStore;
-        _shareStore = shareStore;
-        _secretStore = secretStore;
-        _userSecretStore = userSecretStore;
-        _stateStore = stateStore;
-        _transport = transport;
+        _channelStore = channelStore!;
+        _shareStore = shareStore!;
+        _secretStore = secretStore!;
+        _userSecretStore = userSecretStore!;
+        _stateStore = stateStore!;
+        _transport = transport!;
 
         _channelLoad = ChannelLoadImpl;
         _channelSave = ChannelSaveImpl;
@@ -233,11 +233,22 @@ public sealed class DeRecProtocol : IDisposable
         configJson["secret_id"] = secretId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         byte[] configJsonBytes = JsonSerializer.SerializeToUtf8Bytes(configJson, JsonOpts);
 
-        var result = NP.derec_protocol_new(
-            configJsonBytes, (UIntPtr)configJsonBytes.Length,
-            // communication_info travels in configJsonBytes; the proto buffer stays empty.
-            null, UIntPtr.Zero,
-            ref channelCb, ref secretCb, ref shareCb, ref userSecretCb, ref stateCb, ref transportCb);
+        // An unset store or transport crosses as a null table; the library
+        // refuses it with its own error.
+        NP.DeRecProtocolNewResult result;
+        unsafe
+        {
+            result = NP.derec_protocol_new(
+                configJsonBytes, (UIntPtr)configJsonBytes.Length,
+                // communication_info travels in configJsonBytes; the proto buffer stays empty.
+                null, UIntPtr.Zero,
+                channelStore is null ? null : &channelCb,
+                secretStore is null ? null : &secretCb,
+                shareStore is null ? null : &shareCb,
+                userSecretStore is null ? null : &userSecretCb,
+                stateStore is null ? null : &stateCb,
+                transport is null ? null : &transportCb);
+        }
 
         ThrowOnError(result.Error);
         _handle = result.Handle;
@@ -305,10 +316,11 @@ public sealed class DeRecProtocol : IDisposable
     public Task VerifyFingerprintAsync(ulong channelId, string fingerprint)
     {
         EnsureNotDisposed();
-        byte[] fpBytes = Encoding.UTF8.GetBytes(fingerprint + '\0');
+        ArgumentNullException.ThrowIfNull(fingerprint);
+        byte[] fpBytes = Encoding.UTF8.GetBytes(fingerprint);
         return Task.Run(() =>
         {
-            var err = NP.derec_protocol_verify_fingerprint(_handle, channelId, fpBytes);
+            var err = NP.derec_protocol_verify_fingerprint(_handle, channelId, fpBytes, (UIntPtr)fpBytes.Length);
             ThrowOnError(err);
         });
     }
@@ -697,6 +709,19 @@ public sealed class DeRecProtocol : IDisposable
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOpts);
         var err = NP.derec_protocol_set_own_transports(_handle, json, (UIntPtr)json.Length);
         ThrowOnError(err);
+    }
+
+    /// <summary>
+    /// The lowest protocol version this node advertises to its peers: the
+    /// configured <see cref="DeRecProtocolBuilder.WithMinProtocolVersion"/>
+    /// floor, raised to what the library itself supports.
+    /// </summary>
+    public ProtocolVersion EffectiveMinProtocolVersion()
+    {
+        EnsureNotDisposed();
+        var result = DeRec.Library.Native.ProtocolVersion.derec_protocol_effective_min_protocol_version(_handle);
+        ThrowOnError(result.Error);
+        return new ProtocolVersion(result.Version.Major, result.Version.Minor);
     }
 
     public void Dispose()
@@ -1767,6 +1792,21 @@ public enum UnpairAck
 {
     Required = 0,
     NotRequired = 1,
+}
+
+/// <summary>
+/// Whether this node advances channel keys. See
+/// <c>DeRecProtocolBuilder::with_key_rotation</c> on the Rust side.
+/// Integer values must match the Rust-side enum.
+/// </summary>
+public enum KeyRotation
+{
+    /// <summary>Keys are never advanced, and the peer is told rotation is disabled.</summary>
+    Off = 0,
+    /// <summary>Keys advance on every channel whose peer also rotates.</summary>
+    Preferred = 1,
+    /// <summary>Like <see cref="Preferred"/>, and a peer that does not rotate is refused at pairing.</summary>
+    Required = 2,
 }
 
 /// <summary>

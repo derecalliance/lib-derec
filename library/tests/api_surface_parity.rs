@@ -242,12 +242,6 @@ const UNEXPORTED: &[Allow] = &[
         "secret_id",
         "each FFI SDK keeps the secret_id it passed to derec_protocol_new; WASM exports it",
     ),
-    (
-        "rust",
-        "DeRecProtocol",
-        "effective_min_protocol_version",
-        "the advertised minimum protocol version is a Rust-only accessor until the SDKs expose it",
-    ),
 ];
 
 /// FFI and WASM exports that back no fixture entry.
@@ -619,6 +613,7 @@ fn type_files(sdk: &str) -> Vec<(String, String)> {
             "packages/dotnet/DeRec.Library/src/TransportProtocol.cs",
             "packages/dotnet/DeRec.Library/src/ContactMessage.cs",
             "packages/dotnet/DeRec.Library/src/ProtocolVersion.cs",
+            "packages/dotnet/DeRec.Library/src/ReservedKeys.cs",
         ]),
         "go" => {
             let mut v = go_package("packages/go/protocol");
@@ -888,6 +883,11 @@ fn rust_protocol_methods_are_named_and_exported() {
     let mut problems = Vec::new();
     for m in &rust {
         if allowed(UNEXPORTED, "rust", "DeRecProtocol", m) {
+            if named.contains(m) {
+                problems.push(format!(
+                    "api_surface.json names DeRecProtocol::{m}, which UNEXPORTED still exempts"
+                ));
+            }
             continue;
         }
         if !named.contains(m) {
@@ -931,8 +931,16 @@ fn rust_protocol_methods_are_named_and_exported() {
 #[test]
 fn fixture_covers_every_ffi_protocol_export() {
     // Expressed as a constructor and a disposer in each SDK, and the protocol
-    // version helper, rather than as methods.
-    const NOT_METHODS: &[&str] = &["new", "free", "version"];
+    // version helpers, rather than as methods.
+    const NOT_METHODS: &[&str] = &[
+        "new",
+        "free",
+        "version",
+        "min_supported_version",
+        "deprecated_below",
+        "version_parse",
+        "version_compare",
+    ];
 
     let header = read("packages/react-native/cpp/derec_ffi.h");
     let mut in_header: BTreeSet<String> = BTreeSet::new();
@@ -959,7 +967,11 @@ fn fixture_covers_every_ffi_protocol_export() {
 
     let missing: Vec<&String> = exported
         .iter()
-        .filter(|e| !NOT_METHODS.contains(&e.as_str()) && !named.contains(*e))
+        .filter(|e| {
+            !NOT_METHODS.contains(&e.as_str())
+                && !named.contains(*e)
+                && !allowed(UNEXPORTED, "rust", "DeRecProtocol", e)
+        })
         .collect();
     assert!(
         missing.is_empty(),
@@ -1995,7 +2007,8 @@ fn every_sdk_declares_every_shared_helper() {
                     .map(|m| m.name)
                     .collect()
             };
-            if !top(dts).contains(&name) {
+            let declared = top(dts).contains(&name);
+            if !declared {
                 problems.push(format!(
                     "{sdk}: {dts} does not declare function `{name}` ({what})"
                 ));
@@ -2048,6 +2061,7 @@ fn allow_lists_have_no_stale_entries() {
     rust_primitives_are_named_and_exported();
     assert_all_used("EXTRA_MEMBERS", EXTRA_MEMBERS);
     assert_all_used("UNEXPORTED", UNEXPORTED);
+    every_sdk_declares_every_shared_helper();
 }
 
 // ── prose vs core ──────────────────────────────────────────────────────────

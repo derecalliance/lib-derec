@@ -555,6 +555,11 @@ func TestOrchestrator_ConfigCommunicationInfoReachesPairingPeer(t *testing.T) {
 		if ev.Type != EventTypePairingCompleted {
 			continue
 		}
+		for key := range ev.PeerCommunicationInfo {
+			if strings.HasPrefix(key, "derec.") {
+				t.Fatalf("PairingCompleted must omit the reserved entries, got %q", key)
+			}
+		}
 		switch {
 		case sameMap(ev.PeerCommunicationInfo, ownerInfo):
 			sawOwnerInfo = true

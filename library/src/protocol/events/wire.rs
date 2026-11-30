@@ -19,11 +19,9 @@
 //! - Byte fields serialize as bytes: a JSON array of numbers over the FFI,
 //!   a `Uint8Array` over WASM.
 
-use crate::extensions::communication_info::CommunicationInfoExt as _;
 use crate::interop::protocol_names;
 use crate::protocol::RecoveryHelper;
 use crate::protocol::events::PendingActionKind;
-use crate::protocol::peer_capabilities::announced_info;
 use crate::protocol::types::ReplicaRole;
 use crate::protocol::utils::{pending_action_wire, reserved_keys::encode_replica_id};
 use crate::protocol::{
@@ -1032,20 +1030,15 @@ impl Event {
                     Action::Request(ChannelRequest::Unpair(request)) => Some(request.memo.clone()),
                     _ => None,
                 };
-                let (updated_communication_info, updated_transports) = match action.action() {
-                    Action::Request(ChannelRequest::UpdateChannelInfo(request)) => (
-                        request
-                            .communication_info
-                            .as_ref()
-                            .map(|info| announced_info(&info.to_map())),
-                        request
-                            .supported_transports
-                            .iter()
-                            .cloned()
-                            .map(Into::into)
-                            .collect(),
-                    ),
-                    _ => (None, Vec::new()),
+                let updated_communication_info = action.updated_communication_info();
+                let updated_transports = match action.action() {
+                    Action::Request(ChannelRequest::UpdateChannelInfo(request)) => request
+                        .supported_transports
+                        .iter()
+                        .cloned()
+                        .map(Into::into)
+                        .collect(),
+                    _ => Vec::new(),
                 };
                 let action_bytes = pending_action_wire::serialize(action)?;
                 Self::ActionRequired {
@@ -1389,9 +1382,11 @@ fn extract_share_metadata(action: &PendingAction) -> (Option<u32>, Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extensions::communication_info::CommunicationInfoExt as _;
 
     use crate::protocol::types::HelperInfo;
-    use crate::types::ChannelId;
+    use crate::protocol::{ChannelKey, FailedRequest, ReplyTarget};
+    use crate::types::{ChannelId, SharedKey};
 
     use derec_proto::StatusEnum;
 
@@ -1419,9 +1414,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["share_size"], 1234);
@@ -1442,9 +1437,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["share_secret_id"], "42");
@@ -1557,9 +1552,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["unpair_memo"], "moving devices");
@@ -1584,9 +1579,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(json["updated_communication_info"]["name"], "Alice");
@@ -1610,9 +1605,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert!(json.get("updated_communication_info").is_none());
@@ -1643,9 +1638,9 @@ mod tests {
                     ..Default::default()
                 }),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
+            .sealed_with(&ChannelKey {
                 epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
+                key: SharedKey::new([0; 32]),
             }),
         );
         assert_eq!(
@@ -1959,15 +1954,15 @@ mod tests {
         let action = PendingAction::failure(
             ChannelId(u64::MAX),
             9,
-            crate::protocol::ReplyTarget {
+            ReplyTarget {
                 channel_id: ChannelId(u64::MAX),
                 endpoints: Vec::new(),
             },
-            crate::protocol::FailedRequest::Undecodable,
+            FailedRequest::Undecodable,
         )
-        .sealed_with(&crate::protocol::ChannelKey {
+        .sealed_with(&ChannelKey {
             epoch: 0,
-            key: crate::types::SharedKey::new([0; 32]),
+            key: SharedKey::new([0; 32]),
         });
         let expected_bytes = pending_action_wire::serialize(action.clone()).expect("serializes");
         let mapped = Event::from_event(DeRecEvent::RequestFailed {

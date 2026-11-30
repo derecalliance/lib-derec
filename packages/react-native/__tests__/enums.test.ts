@@ -149,6 +149,7 @@ const NAME_UNIONS: Record<string, Record<string, true>> = {
     UnpairStarted: true,
     UpdateChannelInfoStarted: true,
     UpdateChannelInfoFailed: true,
+    PeerVersionChanged: true,
   } satisfies Record<DeRecEvent['type'], true>,
 };
 

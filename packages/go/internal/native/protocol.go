@@ -104,7 +104,7 @@ var (
 
 	protocolVerifyFingerprintOnce sync.Once
 	protocolVerifyFingerprintFn   func(
-		handle uintptr, channelID uint64, fingerprintPtr *byte,
+		handle uintptr, channelID uint64, fingerprintPtr *byte, fingerprintLen uintptr,
 	) DeRecError
 
 	protocolRemoveExpiredChannelsOnce sync.Once
@@ -193,8 +193,10 @@ func marshalProtocolConfig(secretID uint64, configJSON []byte) ([]byte, error) {
 // many native arguments in a single call — it panics with "too many stack
 // arguments" past a handful of parameters. The six callback structs are
 // still passed as individual pointers into cb, which must outlive the
-// returned handle — see builtCallbacks' doc comment.
-func protocolNew(secretID uint64, configJSON []byte, cb *builtCallbacks) (uintptr, error) {
+// returned handle — see builtCallbacks' doc comment. A store or transport
+// missing from s crosses as a null table, which the library refuses with
+// its own error.
+func protocolNew(secretID uint64, configJSON []byte, s *storeSet, cb *builtCallbacks) (uintptr, error) {
 	protocolNewOnce.Do(func() {
 		purego.RegisterFunc(&protocolNewFn, symbol("derec_protocol_new"))
 	})
@@ -208,7 +210,12 @@ func protocolNew(secretID uint64, configJSON []byte, cb *builtCallbacks) (uintpt
 		bytePtr(buf), uintptr(len(buf)),
 		// communication_info travels in buf; the proto buffer stays empty.
 		nil, 0,
-		&cb.Channel, &cb.Secret, &cb.Share, &cb.UserSecret, &cb.State, &cb.Transport,
+		tableOrNil(s.channel != nil, &cb.Channel),
+		tableOrNil(s.secret != nil, &cb.Secret),
+		tableOrNil(s.share != nil, &cb.Share),
+		tableOrNil(s.userSecret != nil, &cb.UserSecret),
+		tableOrNil(s.state != nil, &cb.State),
+		tableOrNil(s.transport != nil, &cb.Transport),
 	)
 	if err := errorFrom(res.Error); err != nil {
 		return 0, err
@@ -217,6 +224,14 @@ func protocolNew(secretID uint64, configJSON []byte, cb *builtCallbacks) (uintpt
 		return 0, fmt.Errorf("native: derec_protocol_new returned a null handle without an error")
 	}
 	return res.Handle, nil
+}
+
+// tableOrNil is table when present, else a nil pointer of its type.
+func tableOrNil[T any](present bool, table *T) *T {
+	if !present {
+		return nil
+	}
+	return table
 }
 
 // ProtocolFree wraps derec_protocol_free. Safe to call with handle == 0
@@ -266,7 +281,7 @@ func NewProtocolInstance(
 	if err != nil {
 		return nil, err
 	}
-	handle, err := protocolNew(secretID, configJSON, built)
+	handle, err := protocolNew(secretID, configJSON, s, built)
 	if err != nil {
 		built.release()
 		return nil, err
@@ -330,9 +345,8 @@ func (p *ProtocolInstance) VerifyFingerprint(channelID uint64, fingerprint strin
 	protocolVerifyFingerprintOnce.Do(func() {
 		purego.RegisterFunc(&protocolVerifyFingerprintFn, symbol("derec_protocol_verify_fingerprint"))
 	})
-	// NUL-terminated: the FFI reads fingerprint_ptr via CStr::from_ptr.
-	fpBytes := append([]byte(fingerprint), 0)
-	return errorFrom(protocolVerifyFingerprintFn(p.handle, channelID, bytePtr(fpBytes)))
+	fpBytes := []byte(fingerprint)
+	return errorFrom(protocolVerifyFingerprintFn(p.handle, channelID, bytePtr(fpBytes), uintptr(len(fpBytes))))
 }
 
 // OwnTransport is one entry of the endpoint list SetOwnTransports takes.

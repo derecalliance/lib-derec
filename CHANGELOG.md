@@ -28,39 +28,342 @@ This release includes every change in 0.1.0, listed in its own section below.
   Migration: pass the channel the message travels on for an ordinary unpair,
   and the linked channel for a linked unpair.
 
-- **Changed: the protocol version is 1.0, and peers on another major are
-  refused.** *(breaking; every SDK)*
+- **Changed: the protocol version is 1.0, and 0.x peers stay supported.**
+  *(every SDK)*
 
   `ProtocolVersion::current()`, the version written into every envelope's
   `protocolVersionMajor` / `protocolVersionMinor`, is now `1.0`; 0.0.x wrote
-  `0.0` and 0.1.0 `0.1`. 1.0.0-alpha.1 changes the wire (the unpair and
-  Discovery fields, the envelope `sequence` as the key epoch), so a 0.x peer
-  cannot follow it, and the major is now checked against a fixed range:
+  `0.0` and 0.1.0 `0.1`. A peer is accepted when its major lies between
+  `MIN_SUPPORTED` and `CURRENT`, both included: `0` and `1`, so every 0.x
+  release (0.0.10, 0.0.11, 0.1.0) keeps working with 1.0, as owner, helper
+  or replica-group member. The minor is never a reason to refuse.
+  `ProtocolVersion::accepts(major)` answers it.
 
-  - A peer is accepted when its major is between `MIN_SUPPORTED` and
-    `CURRENT` (both `1` today); the minor is never a reason to refuse.
-    `ProtocolVersion::accepts(major)` answers it.
-  - An authenticated request from any other major is answered, in a response
-    of the requested type, with the new status `INCOMPATIBLE_PROTOCOL_VERSION`
-    (`15`), and is not acted on: a channel request is reported as
-    `RequestFailed` (answered, or handed over as a token, per
-    `auto_respond_on_failure`, like the other gates), and a `PairRequest` or
+  - On every channel the library uses the newest protocol both ends
+    support: each 1.0 behaviour is used toward a peer only when that peer
+    supports it, and for an optional one has enabled it. There is no global
+    legacy switch. The entries below list each such behaviour.
+  - An authenticated request from a major above `CURRENT` is answered, in a
+    response of the requested type, with the new status
+    `INCOMPATIBLE_PROTOCOL_VERSION` (`15`), and is not acted on: a channel
+    request is reported as `RequestFailed` (answered, or handed over as a
+    token, per `auto_respond_on_failure`), and a `PairRequest` or
     `PrePairRequest` as `PairingRefused`.
-  - A response from such a peer is not answered and fails `process` with the
-    new `Error::IncompatibleProtocolVersion { peer_major, peer_minor }`, error
-    code `incompatible_protocol_version` (`18`, FFI
+  - A response from such a peer is not answered and fails `process` with
+    the new `Error::IncompatibleProtocolVersion { peer_major, peer_minor }`,
+    error code `incompatible_protocol_version` (`18`, FFI
     `DEREC_CODE_INCOMPATIBLE_PROTOCOL_VERSION`).
+  - The application floor (`with_min_protocol_version`, from 0.1.0) is the
+    opt-in cut-off for older releases within the range.
 
   Go's `CurrentProtocolVersion`, .NET's `ProtocolVersion.Current()` and
   `protocol_version()` in Node, web and React Native report the new value,
   and every SDK gains the status and the error code.
 
-  The range is protocol identity and applies before 0.1.0's
-  application-set floor (`with_min_protocol_version`), which still ignores
-  a peer below it within the range.
+  Migration: none for the version itself; devices need not upgrade
+  together. See the official docs, "Compatibility with older versions".
 
-  Migration: upgrade every device together; a 0.x peer's requests are
-  refused and its responses rejected.
+- **Added: peers advertise their version and key-rotation stance.**
+  *(every SDK)*
+
+  Every `PairRequestMessage` and `PairResponseMessage` a device sends, and
+  every `UpdateChannelInfo` that carries `communication_info`, now carries
+  four reserved `communication_info` entries:
+
+  | Key | Value | A peer that sends none reads as |
+  | --- | --- | --- |
+  | `derec.min_protocol_version` | `"major.minor"`: the higher of `MIN_SUPPORTED` and the app floor | `0.0` |
+  | `derec.protocol_version` | `"major.minor"`: `CURRENT` | `0.0` |
+  | `derec.deprecated_below` | `"major.minor"`: `DEPRECATED_BELOW` | nothing deprecated (stored as `0.0`) |
+  | `derec.key_rotation` | `"enabled"` or `"disabled"` | `"unsupported"` |
+
+  - The receiver stores them in the peer's `HelperChannel` or
+    `ReplicaMember` `communication_info`, with the default for any that is
+    missing; every other `derec.*` key a peer sends is dropped, and any
+    `derec.*` key an application passes in is stripped, as before. A record
+    stored before this release carries none and reads as the defaults. The
+    constants are in `protocol::utils::reserved_keys`
+    (`DEREC_MIN_PROTOCOL_VERSION_KEY`, `DEREC_PROTOCOL_VERSION_KEY`,
+    `DEREC_DEPRECATED_BELOW_KEY`, `DEREC_KEY_ROTATION_KEY`).
+  - The entries live only on the stored channel record; pairing events
+    carry none of them (see the next entry).
+  - The published roster carries exactly these four entries on every
+    helper and member row, normalised, and no other `derec.*` key. A
+    restored or hydrated record therefore reads the capabilities the
+    publisher stored, and a restored owner resumes rotation where they
+    allow it.
+  - The stored `derec.protocol_version` only rises. Once a message has
+    passed every check (decrypted, authenticated, right channel and member)
+    and been handled, an envelope version above the stored one raises it,
+    even when the handling failed and a request was answered as
+    `RequestFailed`; a message refused at the checks, or a response whose
+    handling fails `process`, raises nothing. It is raised on the helper's
+    record, or on the member's row when a replica message names its author
+    (a group-channel message that names none raises nothing). The new
+    `DeRecEvent::PeerVersionChanged { channel_id, replica_id, from, to }`
+    reports it, ahead of the message's own events. Nothing lowers the
+    stored version, so a peer that downgrades is still treated as the
+    newer one.
+  - `UpdateChannelInfo`: the receiver keeps its stored reserved entries,
+    replaces the minimum, deprecation point and rotation stance with those
+    the update states readably, and never takes `derec.protocol_version`
+    or `derec.replica_id` from an update. The library never sends an update
+    on its own: channels paired before the upgrade, or rebuilt by `restore`
+    from a roster published before 1.0, read the peer as `0.0` until its
+    next message raises the version or it re-advertises with an
+    `UpdateChannelInfo` the application starts. Replica group members
+    cannot re-advertise this way (`UpdateChannelInfo` reaches helper
+    channels only); their version still rises with their messages.
+  - A replica group formed before 1.0 stays at its current key epoch on
+    all its channels, the group channel and every helper channel, after its
+    members upgrade, even with `Preferred` on every device: a member's
+    rotation stance comes from its pairing, or from a roster that member
+    published (a publish carries only the publisher's own stance), and
+    `UpdateChannelInfo` does not apply on the group channel. It stays there
+    until every member has published at least once on 1.0, or has been
+    removed and paired again; while only the source publishes, it never
+    rotates.
+  - A device that hydrates a roster takes each row's capabilities from the
+    publisher's copy, the version excepted (it only rises), so a stance a
+    helper re-advertised to one device can be replaced by the older one in
+    another member's next roster.
+  - `PendingAction::updated_communication_info()` (Rust) returns what
+    accepting an `UpdateChannelInfo` stores: the free-form entries and the
+    readable minimum, deprecation point and rotation stance, normalised.
+    The SDKs' `updated_communication_info` field on `ActionRequired`
+    carries the same map.
+  - Version accessors in every SDK: `ProtocolVersion::min_supported()` /
+    `MIN_SUPPORTED` (`0.0`), `ProtocolVersion::deprecated_below()` /
+    `DEPRECATED_BELOW` (`0.0`),
+    `DeRecProtocol::effective_min_protocol_version()`, and `FromStr` /
+    `Display` for `"major.minor"`. .NET:
+    `ProtocolVersion.MinSupported()`, `DeprecatedBelow()`, `Parse`,
+    `CompareTo`, `protocol.EffectiveMinProtocolVersion()`, `ReservedKeys`.
+    Go: `derec.MinSupportedProtocolVersion()`,
+    `DeprecatedBelowProtocolVersion()`, `ParseProtocolVersion`,
+    `CompareProtocolVersions`, `ReservedKeys()`,
+    `p.EffectiveMinProtocolVersion()`. Node, web and React Native:
+    `minSupportedProtocolVersion()`, `deprecatedBelowProtocolVersion()`,
+    `parseProtocolVersion`, `compareProtocolVersions`, `reservedKeys()`,
+    `protocol.effectiveMinProtocolVersion()`. FFI:
+    `derec_protocol_min_supported_version`, `derec_protocol_deprecated_below`,
+    `derec_protocol_version_parse`, `derec_protocol_version_compare`,
+    `derec_protocol_effective_min_protocol_version`, `derec_reserved_keys`.
+  - `PeerVersionChanged` in every SDK: .NET `PeerVersionChangedEvent`, Go
+    `EventTypePeerVersionChanged`, Node, web and React Native
+    `{ type: "PeerVersionChanged" }`, with `from` and `to` as
+    `"major.minor"`.
+
+  The library computes no compatibility status. An application warns its
+  user from these data: a peer below its effective minimum or its
+  `DEPRECATED_BELOW`, or its own `CURRENT` below a peer's minimum or
+  deprecation point. The library README's "Compatibility warnings" lists
+  the checks.
+
+- **Changed: pairing events carry only the peer's free-form entries.**
+  *(behaviour change; every SDK)*
+
+  `peer_communication_info` on `PairingCompleted` and on a pairing
+  `ActionRequired` (.NET `PeerCommunicationInfo`, Go
+  `PeerCommunicationInfo`) carries only the free-form entries the peer
+  sent. The four reserved entries it advertised are stored on its channel
+  record and appear nowhere else; an application that needs the peer's
+  version or rotation stance reads them from its channel store.
+
+- **Changed: `with_key_rotation` takes `KeyRotation`, and both ends must
+  rotate.** *(breaking; every SDK)*
+
+  `DeRecProtocolBuilder::with_key_rotation(KeyRotation)` replaces the
+  `bool`: `KeyRotation::Off` (default), `Preferred` or `Required`. In a
+  config, `key_rotation` is `"off"`, `"preferred"` or `"required"`. .NET
+  `WithKeyRotation(KeyRotation.Preferred)`; Go `Config.KeyRotation` is a
+  `*protocol.KeyRotation` (`KeyRotationOff`, `KeyRotationPreferred`,
+  `KeyRotationRequired`); Node, web and React Native
+  `withKeyRotation("preferred")`. Over WASM any other name throws
+  `invalid_key_rotation`; over FFI (.NET, Go, React Native) an unknown
+  value in the config fails with `ffi_bad_proto` (category `ffi`).
+
+  - `Off` advertises `disabled`, the other two `enabled`. A peer follows
+    rotation when it advertised `enabled` and speaks 1.0 or later.
+  - A helper channel advances only when this device's setting is not
+    `Off`, the helper follows rotation, and every other replica group
+    member follows it too; the group channel advances only when every
+    other member does. A 0.x device drops the `key_epoch` a published
+    secret records, so no channel such a device holds ever rotates. A
+    channel whose condition stops holding stays on its current key.
+  - `Required` refuses to pair with a peer that does not follow. On the
+    request leg the responder answers with the new status
+    `INCOMPATIBLE_KEY_ROTATION` (`16`) and reports `PairingRefused` with
+    `error_code` `incompatible_key_rotation`; the requester's `process`
+    fails with `non_ok_status` (peer status 16) and it keeps its `Pending`
+    row until the expired-channel sweep. On the response leg the requester
+    fails `process` with the new `PairingError::IncompatibleKeyRotation`
+    (code `incompatible_key_rotation`, `50`, FFI
+    `DEREC_CODE_INCOMPATIBLE_KEY_ROTATION`) and abandons its side: an owner
+    closes the new channel with an ordinary unpair, a helper or replica
+    sends nothing.
+  - Whatever the setting, a replica below 1.0 is refused at pairing with
+    status `16`, on either leg, once this device holds a channel key past
+    epoch 0: it would drop the epoch of the key it is sent. The creator
+    judges a request again when the application accepts it, since a
+    publish in between can move a key: a refusal then answers with the
+    same status, reports `PairingRefused` from `accept`, and keeps no
+    member.
+  - A peer advertising a `derec.min_protocol_version` above this device's
+    `CURRENT` is refused the same way, with `INCOMPATIBLE_PROTOCOL_VERSION`.
+  - The setting is checked at pairing only, and there is no recovery
+    exemption: an owner set to `Required` cannot recover from helpers that
+    do not follow rotation.
+
+  Migration: replace `with_key_rotation(true)` with
+  `with_key_rotation(KeyRotation::Preferred)` and `false` with `Off`; in a
+  config, `true` with `"preferred"` and `false` with `"off"`.
+
+- **Added: `Error::UnsupportedByPeer`; a linked unpair toward a peer below
+  1.0 is refused.** *(every SDK)*
+
+  A peer before 1.0 has no field naming the channel to unpair, so a linked
+  unpair would make it unpair the channel the request travels on.
+  `start(DeRecFlow::Unpair { linked_channel_id: Some(..), .. })` toward a
+  helper whose stored version is below 1.0 now fails with
+  `Error::UnsupportedByPeer { channel_id, feature: "linked_unpair" }`,
+  code `unsupported_by_peer` (`19`, category `invalid_input`, FFI
+  `DEREC_CODE_UNSUPPORTED_BY_PEER`), before anything is sent or stored. A
+  channel paired before the upgrade reads `0.0`, so it is refused until the
+  peer's first 1.0 message raises its stored version. .NET
+  `DeRecCode.UnsupportedByPeer`, Go `derec.CodeUnsupportedByPeer`.
+
+- **Changed: removing a 0.0.x replica member sends it an empty copy.**
+  *(every SDK)*
+
+  A member before 0.1 flags itself on its removal notice and leaves only on
+  a roster that omits it. When the notice went out to such a member and the
+  member is confirmed (`Paired`), the device removing it now sends it, after
+  the notice, one copy that holds nothing — no secret, shares, group key or
+  member — so it tears down. A member still `Pending` never held the vault:
+  it is sent the notice alone, and no row or key is kept for it. It
+  relies on in-order delivery after the notice; a member holding a newer
+  version answers `VERSION_CONFLICT` and stays flagged. A late
+  acknowledgement from a member already removed is ignored (`NoOp`) instead
+  of failing `process`.
+
+- **Changed: `verify_fingerprint` refuses an expired pending pairing.**
+  *(behaviour change under the default settings; every SDK)*
+
+  With expired-channel cleanup enabled (the default), `verify_fingerprint`
+  on a `Pending` pairing older than the `expired_channels` window clears it,
+  as the sweep would, and fails with `PairingError::Expired`
+  (`pairing_expired`), whatever the fingerprint. Before, a confirmation
+  between the deadline and the next sweep brought the expired pairing to
+  `Paired`. With cleanup disabled nothing changes.
+
+  Migration: pair again when it fails; tests that seed `Pending` records
+  with an old `created_at` and then confirm them must use a recent one.
+
+- **Changed: the FFI's text inputs are a pointer and a length.**
+  *(breaking for direct C callers; .NET, Go and React Native)*
+
+  `derec_protocol_verify_fingerprint` and `derec_protocol_version_parse`
+  read a NUL-terminated C string, so every FFI SDK cut a string at an
+  embedded NUL and the core compared or parsed a shorter value: a
+  fingerprint with the right prefix and a NUL-joined suffix could confirm a
+  channel. Both now take UTF-8 bytes and their length, like every other FFI
+  input:
+
+  ```c
+  struct DeRecError derec_protocol_verify_fingerprint(
+      struct DeRecProtocolHandle *handle, uint64_t channel_id,
+      const uint8_t *fingerprint_ptr, size_t fingerprint_len);
+  struct DeRecProtocolVersionResult derec_protocol_version_parse(
+      const uint8_t *text_ptr, size_t text_len);
+  ```
+
+  The core sees the whole string: an embedded NUL makes a fingerprint a
+  mismatch (`fingerprint_mismatch`) and a version text `invalid_input`. A
+  null pointer with a non-zero length is `DEREC_CODE_FFI_NULL_PTR` and bytes
+  that are not UTF-8 `DEREC_CODE_FFI_BAD_UTF8` (a fingerprint's was
+  `DEREC_CODE_FFI_BAD_PROTO`); `derec_protocol_reject`'s memo, which also
+  gave `DEREC_CODE_FFI_BAD_PROTO` for bytes that are not UTF-8, now gives
+  `DEREC_CODE_FFI_BAD_UTF8` too. The .NET, Go and React Native wrappers pass
+  the full string; their public signatures are unchanged. Node and web
+  already passed the full string. .NET `VerifyFingerprintAsync` throws
+  `ArgumentNullException` for a null fingerprint; before, it sent an empty
+  fingerprint, which mismatched and revoked a `Pending` pairing.
+
+  Migration: C callers pass the UTF-8 bytes and their length instead of a
+  NUL-terminated string.
+
+- **Fixed: .NET `ProtocolVersion.ToString()` writes `"major.minor"`.**
+  *(.NET)*
+
+  It wrote `"DeRec 1.0"`, which `ProtocolVersion.Parse` refuses; it now
+  writes `"1.0"`, the text `Parse` reads back and the Rust `Display`
+  writes.
+
+  Migration: code that relied on the `DeRec ` prefix adds it itself.
+
+- **Changed: React Native refuses a bad argument with a `DeRecError`.**
+  *(React Native)*
+
+  The native layer threw a plain `Error` for a wrong argument count, an
+  integer outside its C type's range, or a value of the wrong type where a
+  string, boolean or byte buffer was expected. It now throws
+  `{ category: "ffi", code: "invalid_input", message }`. `createContact`'s
+  flags, `start`'s flow kind and `reject`'s status were converted unchecked;
+  they are range-checked too. An enum argument (contact mode, status, kind)
+  is checked only against the `int32` range and is then judged by the
+  library, which refuses an unknown value with `ffi_invalid_enum`, as in
+  .NET and Go.
+
+  Node and web do not report these the same way: some of their arguments
+  are refused with category `"wasm"` and another code (`decode_error`,
+  `invalid_status`). `compareProtocolVersions` with an out-of-range
+  component is `invalid_input` in every JavaScript SDK.
+
+  Migration: handle these as a `DeRecError` with code `invalid_input`.
+
+- **Changed: a protocol built without a store or transport is the
+  library's `invalid_input`.** *(every SDK)*
+
+  The library reports the missing dependency itself, naming it (`a share
+  store is required`), with category `input` and code `invalid_input`, the
+  same in every SDK. Before, .NET threw `InvalidOperationException`, Go
+  returned a plain error, Node and web threw `wasm` / `builder_missing`, and
+  React Native a plain `Error`. .NET, Go and React Native now pass an unset
+  store to `derec_protocol_new` as a null callback table, which the FFI
+  refuses with this error instead of `DEREC_CODE_FFI_NULL_PTR`. The
+  WASM-only code `builder_missing` is gone from the Node and web
+  `DeRecErrorCode` unions.
+
+  Migration: match a missing store on `invalid_input` (category `input`)
+  instead of `builder_missing`, `InvalidOperationException` or the error
+  text.
+
+- **Fixed: Node and web refuse an out-of-range integer argument.**
+  *(Node, web)*
+
+  The primitives (`channel_key_derive`, every `*_produce` / `*_extract`
+  helper taking an id, epoch, version, threshold or kind) and
+  `withMinProtocolVersion` took wasm-bindgen `u32` / `u64` parameters,
+  which wrap: `-1` became epoch `4294967295`, `-1n` channel id
+  `18446744073709551615`, and `1.5` was truncated to `1`. They now refuse
+  such a value with `{ category: "wasm", code: "invalid_input" }`, naming
+  the argument. An enum argument (contact mode, kind) is checked against
+  the `int32` range and then judged by its own check, as before. The
+  TypeScript types are unchanged. In .NET and Go these arguments are
+  unsigned types, so a negative value cannot be passed.
+
+  Migration: none for valid input.
+
+- **Policy: compatibility and deprecation.**
+
+  Each release stays compatible with the releases its `MIN_SUPPORTED`
+  covers; 0.x stays supported until about 1.5.x. A version on its way out
+  is first placed below `DEPRECATED_BELOW`, which peers learn from
+  `derec.deprecated_below`, one release before `MIN_SUPPORTED` passes it,
+  and API on its way out is marked deprecated one release before removal.
+  Every move of `MIN_SUPPORTED` or `DEPRECATED_BELOW` is recorded here. At
+  1.0.0 nothing is deprecated.
 
 - **Removed: the unused `result.proto` import in `derecsecret.proto`.**
 
@@ -197,19 +500,23 @@ This release includes every change in 0.1.0, listed in its own section below.
 
   - Wire: `UnpairRequestMessage.channelId` (field 6) names the channel to
     unpair and `UnpairResponseMessage.channelId` (field 3) echoes it, so the
-    owner matches each answer to its own request. Both are always set; `0`
-    is malformed.
+    owner matches each answer to its own request. Every 1.0 sender sets
+    both; a peer before 1.0 has no such field, and `0` means the channel the
+    message arrived on, an ordinary unpair.
   - FFI flow params and the WASM `Unpair` flow accept an optional
     `linked_channel_id`; every SDK's `Unpair` params gain `linkedChannelId`.
 
-  **Migration:** none for ordinary unpairs. Peers on an older version send no
-  `channelId`, which a 1.0.0 peer refuses as malformed.
+  **Migration:** none for ordinary unpairs. A peer on an older version sends
+  no `channelId`, which a 1.0.0 peer reads as the arrival channel; a linked
+  unpair toward such a peer is refused locally with `UnsupportedByPeer`.
 
 - **Added: Discovery names the channel that stores each version.**
   *(breaking on the wire; every SDK)*
 
   `GetSecretIdsVersionsResponseMessage.VersionList.VersionEntry.channelId`
-  (field 3, always set) names the channel the version's share is stored on.
+  (field 3) names the channel the version's share is stored on. Every 1.0
+  helper sets it; from a helper before 1.0 it is `0`, unknown, and such an
+  entry maps nothing, so leave that helper out of `keep_recovery_channels`.
   A helper answers across every channel linked to the recovery channel, so
   this is how a recovering owner learns which old roster channel each
   recovery channel replaces — the mapping `restore` and the linked unpair
@@ -317,10 +624,11 @@ This release includes every change in 0.1.0, listed in its own section below.
   one epoch per publish, so a key taken from a helper later does not open the
   traffic that preceded the oldest key it still holds.
 
-  - **Opt-in.** `DeRecProtocolBuilder::with_key_rotation(bool)`
-    (`withKeyRotation` / `WithKeyRotation`), or `key_rotation` in a config.
-    Off by default. Off keeps a channel on its current key; it never returns
-    to the pairing key. Following a rotated peer needs no setting.
+  - **Opt-in.** `DeRecProtocolBuilder::with_key_rotation`
+    (`withKeyRotation` / `WithKeyRotation`), or `key_rotation` in a config;
+    it takes a `KeyRotation` (see above). Off by default. Off keeps a
+    channel on its current key; it never returns to the pairing key.
+    Following a rotated peer needs no setting.
   - **The chain.** K(e+1) = HMAC-SHA256(K(e), `"derec channel key v1"` ||
     be32(e+1)), K(0) being the pairing key. `DeRecMessage.sequence` is now the
     epoch of the key the payload is encrypted under (0 at pairing); it was
@@ -373,9 +681,9 @@ This release includes every change in 0.1.0, listed in its own section below.
   - **Fingerprints** describe the pairing key. They are meaningful while a
     channel is `Pending`; after a rotation a fingerprint differs from the one
     shown at pairing.
-  - **Peers on 0.0.x cannot follow a rotated channel.** There is no
-    negotiation: once an owner rotates, a 0.0.x helper cannot open the
-    messages and times out. Upgrade it and pair again.
+  - **Peers before 1.0 are never rotated with.** Each peer advertises its
+    stance at pairing, and a channel advances only when both ends rotate
+    and every replica group member can follow; see `KeyRotation` above.
   - **Scope of the guarantee.** Every key derives from the one before it, so a
     party holding K(e) can compute every later key; forward secrecy covers
     only epochs older than the oldest key a party still holds. It is claimed

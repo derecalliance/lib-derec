@@ -9,7 +9,7 @@ use super::{
 use crate::{
     interop::wasm::{
         primitives::helpers::{from_js, parse_shared_key, to_js},
-        ts_bindings_utils::js_error_from_lib,
+        ts_bindings_utils::{js_error_from_lib, u64_arg},
     },
     primitives::pairing::{self, response},
     transport::TransportPolicy,
@@ -52,13 +52,14 @@ pub struct ProcessResult {
 
 #[wasm_bindgen(js_name = "pairing_response_produce")]
 pub fn produce(
-    channel_id: u64,
+    channel_id: i128,
     request: JsValue,
     secret_key: &[u8],
     communication_info: JsValue,
     parameter_range: JsValue,
     unsafe_connection: bool,
 ) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
     let pairing_sk = deserialize_pairing_secret_key_material(secret_key)?;
     let request: PairRequestMessage = from_js(request)?;
     let request_proto: derec_proto::PairRequestMessage = request.into();
@@ -165,10 +166,11 @@ pub struct ProcessPrePairResult {
 /// Contact-creator side: publish the actual public keys back to the scanner.
 #[wasm_bindgen(js_name = "pairing_response_produce_pre_pair")]
 pub fn produce_pre_pair(
-    channel_id: u64,
+    channel_id: i128,
     request: JsValue,
     secret_key: &[u8],
 ) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
     let pairing_sk = deserialize_pairing_secret_key_material(secret_key)?;
     let request: PrePairRequestMessage = from_js(request)?;
     let request_proto: derec_proto::PrePairRequestMessage = request.into();
@@ -188,7 +190,8 @@ pub fn produce_pre_pair(
 /// issued, and MUST keep the resulting channel unusable until both sides
 /// confirm `pairing_fingerprint` out of band.
 #[wasm_bindgen(js_name = "pairing_response_produce_pre_pair_no_keys")]
-pub fn produce_pre_pair_no_keys(channel_id: u64, request: JsValue) -> Result<JsValue, JsValue> {
+pub fn produce_pre_pair_no_keys(channel_id: i128, request: JsValue) -> Result<JsValue, JsValue> {
+    let channel_id = u64_arg(channel_id, "channel_id")?;
     let request: PrePairRequestMessage = from_js(request)?;
     let request_proto: derec_proto::PrePairRequestMessage = request.into();
 

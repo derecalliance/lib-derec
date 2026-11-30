@@ -568,13 +568,58 @@ export interface Transport {
   ): Promise<void>;
 }
 
+/** How the owner treats key rotation with a peer: `"off"` never rotates,
+ *  `"preferred"` rotates with peers that support it, `"required"` refuses
+ *  peers that do not. */
+export type KeyRotation = "off" | "preferred" | "required";
+
+/** A protocol version. */
+export type ProtocolVersion = { major: number; minor: number };
+
+/** The reserved `communication_info` key names, each from the library. */
+export interface ReservedKeyNames {
+  min_protocol_version: string;
+  protocol_version: string;
+  deprecated_below: string;
+  key_rotation: string;
+  replica_id: string;
+}
+
 /**
  * The DeRec protocol version this build speaks — the `protocolVersionMajor` /
  * `protocolVersionMinor` it writes into every envelope it produces. Not the
  * package version.
  */
-export function protocol_version(): { major: number; minor: number } {
+export function protocol_version(): ProtocolVersion {
   return getNative().version();
+}
+
+/** The oldest protocol version the library accepts. */
+export function minSupportedProtocolVersion(): ProtocolVersion {
+  return getNative().min_supported_protocol_version();
+}
+
+/** Versions below this one are deprecated. */
+export function deprecatedBelowProtocolVersion(): ProtocolVersion {
+  return getNative().deprecated_below_protocol_version();
+}
+
+/** Parses `"major.minor"`. Throws the core's `invalid_input` error for text
+ *  that is not a version. */
+export function parseProtocolVersion(text: string): ProtocolVersion {
+  return getNative().parse_protocol_version(text);
+}
+
+/** Orders two versions: `-1` when `a` is older than `b`, `0` when equal, `1`
+ *  when newer. */
+export function compareProtocolVersions(a: ProtocolVersion, b: ProtocolVersion): -1 | 0 | 1 {
+  return getNative().compare_protocol_versions(a.major, a.minor, b.major, b.minor);
+}
+
+/** The reserved `communication_info` key names the library writes and
+ *  reads. */
+export function reservedKeys(): ReservedKeyNames {
+  return getNative().reserved_keys();
 }
 
 /**
@@ -1653,6 +1698,10 @@ export type DeRecEvent =
       replica_id?: string;
       reason: NotRestoredReason;
     }
+  /** A peer's stored protocol version was raised: `from` and `to` are
+   *  `"major.minor"`. `replica_id` is present when the peer is a replica
+   *  group member. */
+  | { type: "PeerVersionChanged"; channel_id: string; replica_id?: string; from: string; to: string }
   /** A pairing handshake was dispatched successfully. `kind` is the
    *  local party's role — same value the subsequent `PairingCompleted`
    *  will carry. Emitted by `start(Pairing)`. */
@@ -1970,7 +2019,7 @@ export interface DeRecAutoAcceptConfig {
  *   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
  *   "auto_accept": { "pairing": true, "store_share": true },
  *   "auto_respond_on_failure": false,
- *   "key_rotation": false,
+ *   "key_rotation": "off",
  *   "sharing_after_pairing": true,
  *   "discovery_after_pairing": false,
  *   "auto_reply_to": false,
@@ -1992,7 +2041,8 @@ export interface DeRecProtocolConfig {
   parameter_range?: DeRecParameterRangeConfig;
   auto_accept?: DeRecAutoAcceptConfig;
   auto_respond_on_failure?: boolean;
-  key_rotation?: boolean;
+  /** `"off"`, `"preferred"` or `"required"`; see {@link KeyRotation}. */
+  key_rotation?: KeyRotation;
   sharing_after_pairing?: boolean;
   discovery_after_pairing?: boolean;
   auto_reply_to?: boolean;

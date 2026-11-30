@@ -991,9 +991,13 @@ expiry as a retry and ask the user to scan or share a fresh contact. Keep the
 scanner's `ExpiredChannels` timeout at least `Pairing` plus the time a response
 takes to arrive.
 
+### Protocol version helpers
+
+`ProtocolVersion.Current()`, `ProtocolVersion.MinSupported()` and `ProtocolVersion.DeprecatedBelow()` return this build's version, the oldest it accepts and the version below which it deprecates its peers; `protocol.EffectiveMinProtocolVersion()` returns the minimum this instance advertises (the higher of `MinSupported()` and `WithMinProtocolVersion`). `ProtocolVersion.Parse(text)` parses `"major.minor"` and throws `DeRecException` (`DeRecCode.InvalidInput`) otherwise; `ProtocolVersion` implements `IComparable<ProtocolVersion>`, and its `ToString()` writes `"major.minor"` (`1.0`), the text `Parse` reads back. `ReservedKeys` exposes the reserved `communication_info` key names (`MinProtocolVersion`, `ProtocolVersion`, `DeprecatedBelow`, `KeyRotation`, `ReplicaId`), each the full `derec.` key: every stored `HelperChannel` and `ReplicaMember` carries the peer's four advertised entries, while `PairingCompletedEvent.PeerCommunicationInfo` and a pairing `ActionRequiredEvent` carry only the peer's free-form entries; hide keys starting with `derec.` when showing a stored map. `PeerVersionChangedEvent { ChannelId, ReplicaId, From, To }` reports a peer whose stored version was raised, with `From` and `To` as `"major.minor"`. `DeRecCode.UnsupportedByPeer` (`19`, a linked unpair toward a peer below 1.0) and `DeRecCode.IncompatibleKeyRotation` (`50`) are the new error codes, and `StatusEnum.IncompatibleKeyRotation` (`16`) the new status. See the library README's [Compatibility with older versions](https://github.com/derecalliance/lib-derec/tree/main/library#compatibility-with-older-versions).
+
 ### Key rotation
 
-With `WithKeyRotation(true)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, so the setting is the owner's alone (`KeyRotation` in a config). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnoredEvent` with `IgnoreReason.KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `SecretKind.KeyRing` (`3`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. A 0.0.x peer cannot follow a rotated channel: it must upgrade and re-pair.
+With `WithKeyRotation(KeyRotation.Preferred)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, and a channel advances only when both ends rotate (`KeyRotation` in `DeRecProtocolConfig` is `Off`, `Preferred` or `Required`, and `"off"`, `"preferred"` or `"required"` in the config JSON; `Required` also refuses to pair with a peer that does not rotate, with `DeRecCode.IncompatibleKeyRotation`; a `KeyRotation` value outside the three is rejected with `DeRecCode.FfiBadProto`). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnoredEvent` with `IgnoreReason.KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `SecretKind.KeyRing` (`3`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. No channel a peer before 1.0 holds is rotated: each peer advertises its stance at pairing, and a channel advances only when both ends, and every other replica group member, follow rotation.
 
 ### After a pairing
 
@@ -1147,7 +1151,7 @@ The record reads and writes the canonical JSON shared by every SDK
   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
   "auto_accept": { "pairing": true, "store_share": true },
   "auto_respond_on_failure": false,
-  "key_rotation": false,
+  "key_rotation": "off",
   "sharing_after_pairing": true,
   "discovery_after_pairing": false,
   "auto_reply_to": false,
@@ -1253,12 +1257,13 @@ A peer that answers with an `ErrorResponseMessage` (for example
 An inbound `PairRequest` refused under a protocol rule (a parameter range that
 does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, a replica id
 already in the group, `REPLICA_ID_CONFLICT`, or a protocol major version this
-device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`) is answered with that
+device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`, or a key-rotation stance that
+refuses this device's, `INCOMPATIBLE_KEY_ROTATION`) is answered with that
 status in every mode and reported as a `PairingRefusedEvent` with `Status` and
 `Memo`, the reason sent to the requester and written from its side; a
 `PrePairRequest` from such a peer is refused the same way. `ErrorCode`
-(`incompatible_parameter_range`, `replica_id_conflict` or
-`incompatible_protocol_version`) and `Message` carry
+(`incompatible_parameter_range`, `replica_id_conflict`,
+`incompatible_protocol_version` or `incompatible_key_rotation`) and `Message` carry
 the local reason for logging or display, as on `RequestFailedEvent`; they are
 never sent. `ProcessAsync` does not throw for it, and no channel is created.
 The requester's `ProcessAsync` throws a `DeRecException` with code

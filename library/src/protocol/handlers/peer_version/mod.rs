@@ -31,8 +31,10 @@ use std::collections::HashMap;
 /// unpair. Only the `derec.protocol_version` entry is written, and the version
 /// never goes down.
 ///
-/// The caller runs it after the message has been handled, so a message that
-/// failed records nothing.
+/// The caller runs it after the message has been handled, for every message
+/// that passed every gate, even one whose handling then failed: it was
+/// authenticated under the version it names. A message refused at the gates,
+/// or a response that fails processing, records nothing.
 ///
 /// Returns the [`DeRecEvent::PeerVersionChanged`] for the write, or `None`
 /// when nothing was written.

@@ -38,11 +38,12 @@ pub(super) mod unpairing;
 pub(super) mod update_channel_info;
 pub(super) mod verification;
 
-use super::{ChannelKey, DeRecEvent, IgnoreReason};
+use super::{ChannelKey, DeRecChannelStore as _, DeRecEvent, IgnoreReason};
 use crate::derec_message::decode_pairing_payload;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::protocol::obligation;
+use crate::protocol::types::ChannelQuery;
 use crate::protocol_version::ProtocolVersion;
 use crate::utils::{verify_protocol_version, verify_timestamps};
 use crate::{
@@ -224,6 +225,19 @@ pub(super) async fn handle<S: StoreSet>(
                 match replicas::sharing::complete_handover(stores, local, channel_id, author).await
                 {
                     Ok(true) => {}
+                    // An acknowledgement on the group channel from a device
+                    // no longer in the group has nothing left to apply: a
+                    // member removed here may still answer the copy it was
+                    // sent before it leaves. A member this device still
+                    // holds, named on a channel it is not on or not yet
+                    // confirmed, stays refused.
+                    Ok(false) if matches!(inner_message, MessageBody::StoreShareResponse(_)) => {
+                        match is_former_member_ack(stores, local, channel_id, author).await {
+                            Ok(true) => return Ok(vec![DeRecEvent::NoOp]),
+                            Ok(false) => refused = Some(e),
+                            Err(error) => refused = Some(error),
+                        }
+                    }
                     Ok(false) => refused = Some(e),
                     Err(error) => refused = Some(error),
                 }
@@ -289,9 +303,11 @@ pub(super) async fn handle<S: StoreSet>(
         None => outcome?,
     };
 
-    // The version is recorded once the message has been handled: a message
-    // that failed leaves it for the next one. A store failure here does not
-    // undo the handling, and the next message retries.
+    // The version is recorded once the message has been handled, for every
+    // message that passed the gates, even one whose handling then failed: it
+    // was authenticated under the version it names. A message refused at the
+    // gates leaves it for the next one. A store failure here does not undo
+    // the handling, and the next message retries.
     if !passed_gates {
         return Ok(events);
     }
@@ -311,6 +327,36 @@ pub(super) async fn handle<S: StoreSet>(
         })
         .unwrap_or_default();
     Ok(raised.into_iter().chain(events).collect())
+}
+
+/// Whether `channel_id` is this device's replica group channel and holds no
+/// row for member `author`, in any state.
+async fn is_former_member_ack<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    channel_id: ChannelId,
+    author: u64,
+) -> Result<bool> {
+    let (Some(own), Ok(author)) = (local.replica_id, ReplicaId::try_from(author)) else {
+        return Ok(false);
+    };
+    let row = |replica_id| ChannelQuery::Replica {
+        channel_id,
+        replica_id,
+    };
+    let on_group_channel = stores
+        .channels
+        .load(local.secret_id, row(ReplicaId(own)))
+        .await?
+        .is_some_and(|own| own.channel_id() == channel_id);
+    if !on_group_channel {
+        return Ok(false);
+    }
+    Ok(stores
+        .channels
+        .load(local.secret_id, row(author))
+        .await?
+        .is_none())
 }
 
 #[cfg_attr(
@@ -361,7 +407,6 @@ pub(in crate::protocol) async fn handle_pairing<S: StoreSet>(
 #[cfg(test)]
 mod replica_id_discrimination_tests {
     use super::*;
-    use crate::protocol::DeRecChannelStore as _;
     use crate::protocol::tests::{StoreRig, run_async};
     use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel};
     use crate::types::ChannelId;
@@ -424,6 +469,236 @@ mod replica_id_discrimination_tests {
             assert!(
                 matches!(err, Error::InvalidInput(_)),
                 "expected an InvalidInput protocol error, got {err:?}"
+            );
+        });
+    }
+}
+
+/// A store-share exchange naming a device that is not in the group.
+#[cfg(test)]
+mod departed_member_tests {
+    use crate::derec_message::{DeRecMessageBuilder, current_timestamp};
+    use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore,
+        InMemUserSecretStore, RecordingTransport, run_async,
+    };
+    use crate::protocol::types::{
+        ChannelRecord, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole, SecretValue,
+    };
+    use crate::protocol::{
+        DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
+    };
+    use crate::types::{ChannelId, ChannelKey, ReplicaId, SharedKey};
+    use derec_proto::{
+        DeRecResult, MessageBody, Protocol, SenderKind, StoreShareRequestMessage,
+        StoreShareResponseMessage, TransportProtocol,
+    };
+    use prost::Message as _;
+    use prost_types::Timestamp;
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0xDE9A;
+    const GROUP: ChannelId = ChannelId(5001);
+    const GROUP_KEY: SharedKey = SharedKey::new([7u8; 32]);
+    const DEPARTED: u64 = 1003;
+
+    /// An envelope on the group channel carrying `body`, stamped with the
+    /// timestamp `body` carries.
+    fn envelope(timestamp: Timestamp, body: MessageBody) -> Vec<u8> {
+        envelope_on(GROUP, GROUP_KEY, timestamp, body)
+    }
+
+    /// An envelope on `channel_id` under `key` carrying `body`.
+    fn envelope_on(
+        channel_id: ChannelId,
+        key: SharedKey,
+        timestamp: Timestamp,
+        body: MessageBody,
+    ) -> Vec<u8> {
+        DeRecMessageBuilder::channel()
+            .channel_id(channel_id)
+            .timestamp(timestamp)
+            .message_body(body)
+            .encrypt(&ChannelKey::new(0, key))
+            .expect("encrypt")
+            .build()
+            .expect("build")
+            .encode_to_vec()
+    }
+
+    /// This device (1001) with one remaining member, 1002, on the group
+    /// channel; 1003 has been removed.
+    fn group() -> DeRecProtocol<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemStateStore,
+        RecordingTransport,
+    > {
+        let mut channels = InMemChannelStore::default();
+        let mut secrets = InMemSecretStore::default();
+        run_async(async {
+            for (id, role) in [
+                (1001, ReplicaRole::Source),
+                (1002, ReplicaRole::Destination),
+            ] {
+                channels
+                    .save(
+                        SECRET_ID,
+                        ChannelRecord::Replica(ReplicaMember {
+                            channel_id: GROUP,
+                            replica_id: ReplicaId(id),
+                            transports: vec![TransportProtocol {
+                                uri: "https://peer.example".to_owned(),
+                                protocol: Protocol::Https as i32,
+                            }],
+                            communication_info: HashMap::new(),
+                            role,
+                            status: ChannelStatus::Paired,
+                            created_at: 0,
+                            handover_channel: None,
+                        }),
+                    )
+                    .await
+                    .expect("seed member");
+            }
+            secrets
+                .save(SECRET_ID, GROUP, SecretValue::SharedKey(GROUP_KEY))
+                .await
+                .expect("seed group key");
+        });
+        DeRecProtocolBuilder::new(SECRET_ID)
+            .with_channel_store(channels)
+            .with_share_store(InMemShareStore::default())
+            .with_secret_store(secrets)
+            .with_user_secret_store(InMemUserSecretStore::default())
+            .with_transport(RecordingTransport::default())
+            .with_state_store(InMemStateStore)
+            .with_own_transports(["https://self.example"])
+            .with_replica_id(1001)
+            .build()
+            .expect("test protocol builds")
+    }
+
+    /// A member removed here may still answer the copy it was sent before it
+    /// leaves; its acknowledgement has nothing left to apply.
+    #[test]
+    fn an_acknowledgement_from_a_departed_member_is_a_no_op() {
+        let mut protocol = group();
+        let timestamp = current_timestamp();
+        let acknowledgement = envelope(
+            timestamp,
+            MessageBody::StoreShareResponse(StoreShareResponseMessage {
+                result: Some(DeRecResult {
+                    status: 0,
+                    memo: String::new(),
+                }),
+                secret_id: SECRET_ID,
+                version: 3,
+                timestamp: Some(timestamp),
+                replica_id: Some(DEPARTED),
+            }),
+        );
+        run_async(async {
+            let events = protocol
+                .process(&acknowledgement)
+                .await
+                .expect("not an error");
+            assert!(
+                matches!(events.as_slice(), [DeRecEvent::NoOp]),
+                "{events:?}"
+            );
+        });
+        assert!(protocol.transport.sent_envelopes().is_empty());
+    }
+
+    /// An acknowledgement naming a device that is not in the group, on a
+    /// helper channel rather than the group channel, is still refused.
+    #[test]
+    fn an_acknowledgement_naming_a_non_member_on_a_helper_channel_is_refused() {
+        const HELPER: ChannelId = ChannelId(9001);
+        const HELPER_KEY: SharedKey = SharedKey::new([9u8; 32]);
+        let mut protocol = group();
+        run_async(async {
+            protocol
+                .channel_store
+                .save(
+                    SECRET_ID,
+                    ChannelRecord::Helper(HelperChannel {
+                        channel_id: HELPER,
+                        transports: vec![TransportProtocol {
+                            uri: "https://helper.example".to_owned(),
+                            protocol: Protocol::Https as i32,
+                        }],
+                        communication_info: HashMap::new(),
+                        peer_role: SenderKind::Helper,
+                        status: ChannelStatus::Paired,
+                        created_at: 0,
+                        weight: 1,
+                    }),
+                )
+                .await
+                .expect("seed helper channel");
+            protocol
+                .secret_store
+                .save(SECRET_ID, HELPER, SecretValue::SharedKey(HELPER_KEY))
+                .await
+                .expect("seed helper key");
+        });
+        let timestamp = current_timestamp();
+        let acknowledgement = envelope_on(
+            HELPER,
+            HELPER_KEY,
+            timestamp,
+            MessageBody::StoreShareResponse(StoreShareResponseMessage {
+                result: Some(DeRecResult {
+                    status: 0,
+                    memo: String::new(),
+                }),
+                secret_id: SECRET_ID,
+                version: 3,
+                timestamp: Some(timestamp),
+                replica_id: Some(DEPARTED),
+            }),
+        );
+        run_async(async {
+            let refused = protocol
+                .process(&acknowledgement)
+                .await
+                .expect_err("refused, not ignored");
+            assert!(
+                refused.to_string().contains("not in the group"),
+                "{refused}"
+            );
+        });
+    }
+
+    /// A copy from a device that is not in the group is still refused.
+    #[test]
+    fn a_copy_from_a_device_not_in_the_group_is_refused() {
+        let mut protocol = group();
+        let timestamp = current_timestamp();
+        let copy = envelope(
+            timestamp,
+            MessageBody::StoreShareRequest(StoreShareRequestMessage {
+                secret_id: SECRET_ID,
+                version: 3,
+                timestamp: Some(timestamp),
+                replica_id: Some(DEPARTED),
+                ..Default::default()
+            }),
+        );
+        run_async(async {
+            let events = protocol.process(&copy).await.expect("reported as an event");
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [DeRecEvent::RequestFailed { message, .. }]
+                        if message.contains("not in the group")
+                ),
+                "{events:?}"
             );
         });
     }

@@ -3,6 +3,7 @@
 
 use crate::Error;
 use crate::error_codes::classify;
+use crate::interop::integer_arg::{i32_from_f64, u32_from_f64, u64_from_i128};
 use crate::primitives::{recovery::RecoveryError, sharing::SharingError};
 use crate::protocol::RestoreError;
 use js_sys::Reflect;
@@ -43,6 +44,29 @@ pub(crate) fn js_error(code: &'static str, message: impl Into<String>) -> JsValu
     };
     serde_wasm_bindgen::to_value(&payload)
         .unwrap_or_else(|_| JsValue::from_str("failed to serialize error"))
+}
+
+/// A JS `number` argument as a `u32`, refused with `invalid_input` unless it
+/// is an integer in `0..=4294967295`. The argument crosses as `f64` because
+/// wasm-bindgen converts a `u32` parameter modulo 2^32, so `-1` would arrive
+/// as `4294967295`.
+pub(crate) fn u32_arg(value: f64, name: &str) -> Result<u32, JsValue> {
+    u32_from_f64(value, name).map_err(|message| js_error("invalid_input", message))
+}
+
+/// A JS `number` enum argument as an `i32`, refused with `invalid_input`
+/// unless it is an integer in `-2147483648..=2147483647`; the value itself is
+/// then judged as the enum it names.
+pub(crate) fn i32_arg(value: f64, name: &str) -> Result<i32, JsValue> {
+    i32_from_f64(value, name).map_err(|message| js_error("invalid_input", message))
+}
+
+/// A JS `bigint` argument as a `u64`, refused with `invalid_input` unless it
+/// is in `0..=18446744073709551615`. The argument crosses as `i128` because
+/// wasm-bindgen converts a `u64` parameter modulo 2^64, so `-1n` would arrive
+/// as `18446744073709551615`.
+pub(crate) fn u64_arg(value: i128, name: &str) -> Result<u64, JsValue> {
+    u64_from_i128(value, name).map_err(|message| js_error("invalid_input", message))
 }
 
 pub(crate) fn js_error_from_lib(err: Error) -> JsValue {

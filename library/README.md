@@ -30,6 +30,7 @@ Alliance**.
 - [Helper-side admission control](#helper-side-admission-control)
 - [Protocol flows](#protocol-flows)
 - [Replica flows](#replica-flows)
+- [Compatibility with older versions](#compatibility-with-older-versions)
 - [Correlation and routing on the wire](#correlation-and-routing-on-the-wire)
 - [Storage and transport traits](#storage-and-transport-traits)
 - [Choosing backends at run time](#choosing-backends-at-run-time)
@@ -384,6 +385,13 @@ A lost device that is still running gets no answer from a helper afterwards:
 the helper holds no key for the old channel, so it cannot reply, and the
 device's rounds time out.
 
+A helper below 1.0 reports `channel_id` `0` (unknown) in Discovery and
+cannot take a linked unpair (`Error::UnsupportedByPeer`). Leave it out of
+`keep_recovery_channels`: `restore` writes it on its old channel and tears
+the recovery channel down. To cut the lost devices off from it, unpair the
+old channel with an ordinary unpair, which every version understands, and
+pair with it again.
+
 ---
 
 ## Builder configuration
@@ -408,7 +416,7 @@ Optional setters have defaults:
 | `with_parameter_range(range)` | unset | Advertised protocol parameter bounds, checked for overlap at pairing time. A helper also enforces its own `minShareSize`/`maxShareSize` on every inbound share (see [Helper-side admission control](#helper-side-admission-control)). |
 | `with_max_subshares(max)` | unset (no cap) | Cap on a sharing round's total subshares (the sum of the Helpers' weights). Checked at sharing only, never at recovery; must be `>= threshold`. See [Weighted helpers](#weighted-helpers). |
 | `with_auto_respond_on_failure(bool)` | `false` | Who answers an inbound request whose handling failed. If `true`, the library sends the response itself; if `false`, it reports `RequestFailed` with a token the app passes to `reject`. See [Failed requests](#failed-requests). |
-| `with_key_rotation(bool)` | `false` | Whether this device advances channel keys one epoch (`K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" ‖ be32(e+1))`): each helper channel in every sharing round that reaches the threshold, and the replica group channel on every publish to replicas. Off keeps the current key, never the pairing one. Peers follow on their own. |
+| `with_key_rotation(KeyRotation)` | `KeyRotation::Off` | Whether this device advances channel keys one epoch (`K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" ‖ be32(e+1))`): each helper channel in every sharing round that reaches the threshold, and the replica group channel on every publish to replicas, on every channel whose peer also rotates. `Preferred` rotates with every peer that follows; `Required` also refuses to pair with one that does not. Off keeps the current key, never the pairing one. Following a peer needs no setting. See [Key rotation](#key-rotation). |
 | `with_sharing_after_pairing(bool)` | `true` | Whether a completed helper pairing (for `NoKeys`, a confirmed fingerprint) starts a share round on its own. Off, the application publishes with `start(ProtectSecret)`. See [After a pairing](#after-a-pairing). |
 | `with_discovery_after_pairing(bool)` | `false` | Whether the owner sends a Discovery request to each newly paired helper, so the application can confirm the pairing before sharing. See [After a pairing](#after-a-pairing). |
 | `with_unpair_ack(ack)` | `UnpairAck::Required` | Whether the unpair initiator waits for the peer's `Ok` before dropping local state. |
@@ -475,7 +483,7 @@ SDK, is:
   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
   "auto_accept": { "pairing": true, "store_share": true },
   "auto_respond_on_failure": false,
-  "key_rotation": false,
+  "key_rotation": "off",
   "sharing_after_pairing": true,
   "discovery_after_pairing": false,
   "auto_reply_to": false,
@@ -726,7 +734,7 @@ ignored this way.
 
 ### Key rotation
 
-With `with_key_rotation(true)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, so the setting is the owner's alone (`key_rotation` in a config). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `IgnoreReason::KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. A 0.0.x peer cannot follow a rotated channel: it must upgrade and re-pair. An application using primitives directly follows a rotated channel itself; see [`sequence` — the channel key's epoch](#sequence--the-channel-keys-epoch).
+With `with_key_rotation(KeyRotation::Preferred)` or `Required`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own (`key_rotation` in a config: `"off"`, `"preferred"` or `"required"`). Both ends must rotate: `Off` advertises `disabled`, the others `enabled`, and a helper channel advances only when the helper advertised `enabled`, speaks 1.0 or later, and every other replica group member does too; the group channel only when every other member does. `Required` also refuses at pairing a peer that does not follow (`INCOMPATIBLE_KEY_ROTATION`, `PairingError::IncompatibleKeyRotation`), and whatever the setting a replica below 1.0 is refused once a channel key has moved. See [Compatibility with older versions](#compatibility-with-older-versions). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `IgnoreReason::KeyUnavailable`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. No channel a 0.x device holds is rotated. An application using primitives directly follows a rotated channel itself; see [`sequence` — the channel key's epoch](#sequence--the-channel-keys-epoch).
 
 ### Replays and reflections
 
@@ -1700,6 +1708,124 @@ publishing too; see [On a replica member](#on-a-replica-member).
 
 ---
 
+## Compatibility with older versions
+
+A 1.0 device works with peers on 0.0.10, 0.0.11 and 0.1.0, as owner, helper
+or replica-group member: `MIN_SUPPORTED` is `0.0` and `CURRENT` is `1.0`
+(`protocol_version`), and a peer above `CURRENT` is refused with
+`INCOMPATIBLE_PROTOCOL_VERSION`. On every channel the library uses the
+newest protocol both ends support: each 1.0 behaviour is used toward a peer
+only when that peer supports it. The full model is in the official docs,
+[Compatibility with older versions](https://derec-alliance.gitbook.io/docs/protocol-specification/compatibility).
+
+### Reserved keys
+
+Each device writes four reserved `communication_info` entries into every
+`PairRequestMessage` and `PairResponseMessage` it sends, and into every
+`UpdateChannelInfo` that carries `communication_info`:
+
+| Key | Value | A peer that sends none reads as |
+|---|---|---|
+| `derec.min_protocol_version` | `"major.minor"`, `effective_min_protocol_version()` | `0.0` |
+| `derec.protocol_version` | `"major.minor"`, `CURRENT` | `0.0` |
+| `derec.deprecated_below` | `"major.minor"`, `DEPRECATED_BELOW` | nothing deprecated |
+| `derec.key_rotation` | `"enabled"` or `"disabled"`, from `with_key_rotation` | `"unsupported"` |
+
+The receiver stores them in the peer's `HelperChannel` or `ReplicaMember`
+`communication_info`; a record stored before 1.0 carries none and reads as
+the defaults. The constants are in
+[`protocol::utils::reserved_keys`](https://docs.rs/derec-library/latest/derec_library/protocol/utils/reserved_keys/index.html).
+`peer_communication_info` on `PairingCompleted` and on a pairing
+`ActionRequired` carries only the peer's free-form entries; the reserved
+ones live on the stored record, so hide keys starting with `derec.` when
+showing a stored map. The published roster carries the four entries on every
+row, so a restored or hydrated record reads what the publisher stored, and
+so do the maps that come from a roster: `ReplicaSecretReceived`,
+`ReplicaSecretInstalled`, `SecretRecovered`, `RecoveryConflict` and
+`RecoveryHelper.communication_info`. Hide `derec.*` keys there too.
+
+The stored `derec.protocol_version` only rises: a message that passed every
+check (decrypted, authenticated, right channel and member) and whose envelope
+names a newer version raises it once handled, even when its handling failed
+and a request was answered as `RequestFailed` (a message refused at the
+checks, or a response that fails `process`, raises nothing). It is raised
+on the helper's record or on the member's row when a replica message names its
+author, and `DeRecEvent::PeerVersionChanged { channel_id, replica_id, from,
+to }` reports it. Nothing lowers it; a peer that downgrades is still
+treated as the newer version.
+
+### What changes toward a peer below 1.0
+
+| Behaviour | Toward a peer below 1.0 |
+|---|---|
+| Key rotation | No channel such a device holds advances; see [Key rotation](#key-rotation). A replica below 1.0 is refused at pairing (`INCOMPATIBLE_KEY_ROTATION`, `16`) once any channel key has moved past epoch 0, judged when its request arrives and again when it is accepted. |
+| Linked unpair | Refused locally with `Error::UnsupportedByPeer { feature: "linked_unpair", .. }` (code `19`); nothing is sent. |
+| Unpair `channelId` | `0` from an older peer means the channel the message arrived on. |
+| Discovery `VersionEntry.channelId` | `0` from an older helper means unknown. |
+| Removing a 0.0.x replica member | A confirmed (`Paired`) member is sent, after its notice, one copy that holds nothing, so it tears down. A member still `Pending` never held the vault and is sent the notice alone. |
+
+### Re-advertising
+
+Channels paired before an upgrade, and channels `restore` rebuilt from a
+roster published before 1.0, read the peer as `0.0` with rotation
+`unsupported`. The peer's next message raises the version; an
+`UpdateChannelInfo` with `communication_info: Some(..)` from the peer
+updates its minimum, deprecation point and rotation stance. The library
+never sends one on its own: start it after this device upgrades, after a
+restore, or on `PeerVersionChanged`. See
+[Updating channel info post-pairing](#updating-channel-info-post-pairing).
+
+Replica group members cannot re-advertise this way: `UpdateChannelInfo`
+does not apply on the group channel. A member's rotation stance comes from
+its pairing, or from a roster that member published: a publish updates only
+the publisher's own stance, to what it advertises now, and relays every other
+row as the publisher has it stored. So a replica group formed before 1.0 stays at its current key epoch
+on all its channels, the group channel and every helper channel, after its
+members upgrade, even with `Preferred` on every device: a member's version
+rises with its messages, but its stance stays `unsupported`. It stays there
+until every member has published at least once on 1.0, or has been removed
+and paired again. While only the source publishes, the group never rotates.
+
+A device that hydrates a roster takes each row's capabilities from the
+publisher's copy, except the version, which only rises. A stance, a
+helper's or a member's, that reached one device of the group can therefore
+be replaced by the older one in the next roster another member publishes.
+That older stance can only hold rotation back on the channel until the
+helper re-advertises or the member publishes again.
+
+### Compatibility warnings
+
+The library computes no compatibility status and writes no user-facing
+text. It gives the application the data: each peer's four entries in the
+records the application's channel store holds, and this device's
+`ProtocolVersion::current()`, `effective_min_protocol_version()` and
+`ProtocolVersion::deprecated_below()`, with `str::parse::<ProtocolVersion>()`
+and `Ord` for the stored `"major.minor"` strings. Look again at start-up,
+after an upgrade, and on `PeerVersionChanged`.
+
+| Condition | Meaning | Example message |
+|---|---|---|
+| peer `derec.protocol_version` < this device's effective minimum | this device no longer talks to it | "replica_1 and replica_2 will stop working because they are too old" |
+| peer `derec.protocol_version` < this device's `DEPRECATED_BELOW` | it stops working at this device's next floor raise | "helper_1 must be upgraded soon" |
+| this device's `CURRENT` < peer `derec.min_protocol_version` | it no longer talks to this device | "Upgrade to keep using helper_1" |
+| this device's `CURRENT` < peer `derec.deprecated_below` | this device stops working with it at the peer's next floor raise | "If you do not upgrade, you will soon not be able to communicate with helper_1" |
+
+A replica pairing refused with `INCOMPATIBLE_KEY_ROTATION` because the
+joining device is below 1.0 means that device's installed version is too
+old: say so, and pair again after it upgrades. The official docs,
+[Warn about peer versions](https://derec-alliance.gitbook.io/docs/getting-started/recommendations-for-applications#warn-about-peer-versions),
+walk through the checks.
+
+### Policy
+
+Each release stays compatible with the releases its `MIN_SUPPORTED`
+covers; 0.x stays supported until about 1.5.x. A version on its way out is
+first placed below `DEPRECATED_BELOW`, which peers learn from
+`derec.deprecated_below`, one release before `MIN_SUPPORTED` passes it.
+Every move is recorded in the CHANGELOG.
+
+---
+
 ## Correlation and routing on the wire
 
 Three metadata fields cut across every channel-mode exchange:
@@ -2238,7 +2364,12 @@ pairing time. To propagate later changes, mutate local state with
 Per-field semantics:
 
 - `communication_info: Option<HashMap<String, String>>` — `None` leaves the
-  peer's stored map untouched. `Some(_)` replaces it; an empty map clears it.
+  peer's stored map untouched. `Some(_)` replaces its free-form entries; an
+  empty map clears them. `Some(_)` also carries this device's reserved
+  entries, which the peer stores in place of the ones it held (its version
+  excepted); see [Re-advertising](#re-advertising). On the receiver,
+  `PendingAction::updated_communication_info()` returns exactly what
+  accepting stores.
 - `own_transports: Vec<TransportProtocol>` — empty leaves the peer's stored
   endpoints untouched; otherwise it replaces them, in preference order.
 
@@ -3011,11 +3142,15 @@ claim at most about 1030 times that size.
 ### The `derec.*` namespace in `CommunicationInfo` is library-owned
 
 `CommunicationInfo` is otherwise an opaque app-defined map, but every
-key under the `derec.` prefix is reserved for the protocol. Today the
-library owns `derec.replica_id`; future protocol additions will use the
-same namespace. Application code must not write any `derec.*` entry —
-the orchestrator silently overwrites or strips library-owned keys at
-the protocol boundary, and app-set values are lost without warning.
+key under the `derec.` prefix is reserved for the protocol. The library
+owns `derec.replica_id`, `derec.min_protocol_version`,
+`derec.protocol_version`, `derec.deprecated_below` and
+`derec.key_rotation`; future protocol additions will use the same
+namespace. Application code must not write any `derec.*` entry — the
+library strips them from every map it is given and writes its own, so
+app-set values are lost without warning. The peer's entries appear in the
+stored `communication_info`, where they describe the peer, and not on
+pairing events; see [Reserved keys](#reserved-keys).
 
 ---
 

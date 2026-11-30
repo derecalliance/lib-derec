@@ -161,32 +161,17 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             let (peer_info, peer_replica_id) =
                 extract_communication_info(&request.communication_info, peer_kind)?;
             let peer_capabilities = PeerCapabilities::from(&peer_info);
-            if let Some(error) = version_refusal(&peer_capabilities) {
-                return refuse(
-                    stores,
-                    local,
-                    channel_id,
-                    request,
-                    StatusEnum::IncompatibleProtocolVersion,
-                    obligation::INCOMPATIBLE_VERSION_MEMO,
-                    &error,
-                    inbound_trace_id,
-                )
-                .await;
-            }
-            let group_rotated =
-                joins_rotated_group(stores, local, peer_kind, &peer_capabilities).await?;
-            if let Some(error) =
-                rotation_refusal(local.key_rotation, &peer_capabilities, group_rotated)
+            if let Some(refusal) =
+                capability_refusal(stores, local, peer_kind, &peer_capabilities).await?
             {
                 return refuse(
                     stores,
                     local,
                     channel_id,
                     request,
-                    StatusEnum::IncompatibleKeyRotation,
-                    obligation::INCOMPATIBLE_KEY_ROTATION_MEMO,
-                    &Error::from(error),
+                    refusal.status,
+                    refusal.memo,
+                    &refusal.error,
                     inbound_trace_id,
                 )
                 .await;
@@ -742,12 +727,52 @@ async fn replica_id_is_taken<S: StoreSet>(
         .is_empty())
 }
 
+/// A pairing refused under a capability rule: the status and memo the peer is
+/// sent, and the local reason reported to the application.
+pub(super) struct CapabilityRefusal {
+    pub(super) status: StatusEnum,
+    pub(super) memo: &'static str,
+    pub(super) error: Error,
+}
+
+/// Why this device cannot pair with a peer of `peer_kind` that advertised
+/// `peer`, or `None` while it can.
+///
+/// The protocol minimum is judged first (`INCOMPATIBLE_PROTOCOL_VERSION`),
+/// then key rotation, including a peer below 1.0 joining a group whose keys
+/// have moved (`INCOMPATIBLE_KEY_ROTATION`). The same judgement runs when a
+/// `PairRequest` arrives, again when the application accepts it, since a
+/// publication in between can move the group's keys, and when the
+/// `PairResponse` arrives on the initiator.
+pub(super) async fn capability_refusal<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    peer_kind: SenderKind,
+    peer: &PeerCapabilities,
+) -> Result<Option<CapabilityRefusal>> {
+    if let Some(error) = version_refusal(peer) {
+        return Ok(Some(CapabilityRefusal {
+            status: StatusEnum::IncompatibleProtocolVersion,
+            memo: obligation::INCOMPATIBLE_VERSION_MEMO,
+            error,
+        }));
+    }
+    let group_rotated = joins_rotated_group(stores, local, peer_kind, peer).await?;
+    Ok(
+        rotation_refusal(local.key_rotation, peer, group_rotated).map(|error| CapabilityRefusal {
+            status: StatusEnum::IncompatibleKeyRotation,
+            memo: obligation::INCOMPATIBLE_KEY_ROTATION_MEMO,
+            error: Error::from(error),
+        }),
+    )
+}
+
 /// Whether a peer that predates key rotation is joining a group whose keys
 /// have already moved: a replica below 1.0 pairing while this device holds a
 /// key ring past epoch 0 on any channel of the secret. Such a peer drops the
 /// epoch it is sent, so it could never take part. A 1.0 peer follows the epoch
 /// whatever its own setting.
-pub(in crate::protocol) async fn joins_rotated_group<S: StoreSet>(
+async fn joins_rotated_group<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
     peer_kind: SenderKind,

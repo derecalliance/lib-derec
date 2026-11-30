@@ -303,6 +303,7 @@ const EVENTS = {
   UnpairStarted: { fields: { type: 'required', channel_id: 'required', trace_id: 'required' } },
   UpdateChannelInfoStarted: { fields: { type: 'required', channel_id: 'required', trace_id: 'required' } },
   UpdateChannelInfoFailed: { fields: { type: 'required', channel_id: 'required', error: 'required' } },
+  PeerVersionChanged: { fields: { type: 'required', channel_id: 'required', replica_id: 'optional', from: 'required', to: 'required' } },
 } as const;
 
 // Compile-time half: the tables above describe exactly what `DeRecEvent`

@@ -19,6 +19,7 @@ use tokio::runtime::{Builder, Runtime};
 
 use crate::Error;
 use crate::extensions::communication_info::CommunicationInfoExt as _;
+use crate::interop::builder_dependency::BuilderDependency;
 use crate::interop::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_INVALID_ENUM, DEREC_CODE_FFI_NULL_PTR, DeRecError,
     ffi_error, from_lib_error, success,
@@ -280,9 +281,11 @@ fn unpair_ack_out_of_range(value: Option<&Value>) -> Option<DeRecError> {
 ///   Any other value is rejected with `DEREC_CODE_FFI_INVALID_ENUM`.
 /// - `auto_respond_on_failure` / `auto_reply_to`: omitted means `false`.
 /// - `key_rotation`: `"off"`, `"preferred"` or `"required"`. Unless `"off"`,
-///   each helper channel advances one key epoch in every sharing round that
-///   reaches the threshold, and the replica group channel on every publish
-///   to replicas; omitted means `"off"`.
+///   each helper channel whose helper follows rotation advances one key epoch
+///   in every sharing round that reaches the threshold, and the replica group
+///   channel on every publish to replicas, in both cases only while every
+///   replica group member follows rotation too; `"required"` also refuses a
+///   pairing with a peer that cannot follow. Omitted means `"off"`.
 /// - `sharing_after_pairing`: whether a completed pairing with a helper
 ///   starts a sharing round on its own; omitted means `true`.
 /// - `discovery_after_pairing`: whether a completed pairing with a helper
@@ -318,8 +321,10 @@ fn unpair_ack_out_of_range(value: Option<&Value>) -> Option<DeRecError> {
 ///   bytes.
 /// - `communication_info_ptr` must be valid for reads of
 ///   `communication_info_len` bytes when the length is non-zero.
-/// - All 6 callback pointers must be valid for reads of their pointee
-///   struct, and must outlive the returned handle.
+/// - Each of the 6 callback pointers is null, or valid for reads of its
+///   pointee struct and outliving the returned handle. A null one is
+///   refused with `DEREC_CODE_INVALID_INPUT`, naming the missing store or
+///   transport.
 /// - The caller must invoke [`derec_protocol_free`] exactly once to
 ///   release the returned handle.
 #[unsafe(no_mangle)]
@@ -461,8 +466,8 @@ unsafe fn decode_communication_info(
 ///
 /// # Safety
 ///
-/// - All 6 callback pointers must be valid for reads of their pointee
-///   struct.
+/// - Each of the 6 callback pointers is null or valid for reads of its
+///   pointee struct; a null one is refused as a missing dependency.
 /// - `channel_store_cb`/`secret_store_cb`/`share_store_cb`/`user_secret_store_cb`/
 ///   `state_store_cb`/`transport_cb` must outlive the returned handle.
 #[allow(clippy::too_many_arguments)]
@@ -476,18 +481,20 @@ unsafe fn construct_protocol(
     state_store_cb: *const StateStoreCallbacks,
     transport_cb: *const TransportCallbacks,
 ) -> DeRecProtocolNewResult {
-    if channel_store_cb.is_null()
-        || secret_store_cb.is_null()
-        || share_store_cb.is_null()
-        || user_secret_store_cb.is_null()
-        || state_store_cb.is_null()
-        || transport_cb.is_null()
-    {
-        return ffi_error(
-            DEREC_CODE_FFI_NULL_PTR,
-            "store/transport callback pointer is null",
-        )
-        .into();
+    for (missing, dependency) in [
+        (channel_store_cb.is_null(), BuilderDependency::ChannelStore),
+        (share_store_cb.is_null(), BuilderDependency::ShareStore),
+        (secret_store_cb.is_null(), BuilderDependency::SecretStore),
+        (
+            user_secret_store_cb.is_null(),
+            BuilderDependency::UserSecretStore,
+        ),
+        (state_store_cb.is_null(), BuilderDependency::StateStore),
+        (transport_cb.is_null(), BuilderDependency::Transport),
+    ] {
+        if missing {
+            return from_lib_error(dependency.missing()).into();
+        }
     }
 
     let channel_store = DotnetChannelStore {
@@ -547,13 +554,16 @@ unsafe fn construct_protocol(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interop::ffi::error::{DEREC_CODE_TRANSPORT_INVALID, derec_free_error};
+    use crate::interop::ffi::error::{
+        DEREC_CODE_INVALID_INPUT, DEREC_CODE_TRANSPORT_INVALID, derec_free_error,
+    };
     use crate::protocol::tests::{
         InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore,
         InMemUserSecretStore, NoopTransport,
     };
     use crate::protocol::{KeyRotation, UnpairAck};
     use std::ffi::CStr;
+    use std::ptr;
 
     /// The error's code and message, with the error released.
     fn take(mut err: DeRecError) -> (i32, String) {
@@ -826,6 +836,90 @@ mod tests {
             protocol.own_transports[0].uri,
             "https://example.com/derec".to_owned()
         );
+    }
+
+    /// `"key_rotation": "required"` is accepted and lands on the protocol.
+    #[test]
+    fn a_required_key_rotation_config_builds() {
+        let protocol = build_from(
+            r#"{
+                "secret_id": "1",
+                "own_transports": [{ "uri": "https://example.com/derec", "protocol": "https" }],
+                "key_rotation": "required"
+            }"#,
+        )
+        .expect("required is a valid key_rotation");
+        assert_eq!(protocol.key_rotation, KeyRotation::Required);
+    }
+
+    /// A `key_rotation` other than the three names is refused.
+    #[test]
+    fn an_unknown_key_rotation_is_refused() {
+        let (code, _) = refused(r#"{"secret_id": "1", "key_rotation": "always"}"#);
+        assert_eq!(code, DEREC_CODE_FFI_BAD_PROTO);
+    }
+
+    /// A null handle is reported, not dereferenced.
+    #[test]
+    fn the_effective_min_protocol_version_refuses_a_null_handle() {
+        let result =
+            unsafe { config::derec_protocol_effective_min_protocol_version(ptr::null_mut()) };
+        assert_eq!(take(result.error).0, DEREC_CODE_FFI_NULL_PTR);
+    }
+
+    /// A null store or transport callback table is the core's missing
+    /// dependency error, naming the first one missing; nothing behind the
+    /// non-null tables is read before it.
+    #[test]
+    fn a_null_callback_table_is_a_missing_dependency() {
+        let config = br#"{"secret_id": "1"}"#;
+        let new = |channel: *const ChannelStoreCallbacks| unsafe {
+            derec_protocol_new(
+                config.as_ptr(),
+                config.len(),
+                ptr::null(),
+                0,
+                channel,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        let expected = |dependency: BuilderDependency| take(from_lib_error(dependency.missing()));
+
+        let result = new(ptr::null());
+        assert!(result.handle.is_null());
+        assert_eq!(
+            take(result.error),
+            expected(BuilderDependency::ChannelStore)
+        );
+
+        let result = new(ptr::NonNull::dangling().as_ptr());
+        assert!(result.handle.is_null());
+        let (code, message) = take(result.error);
+        assert_eq!(code, DEREC_CODE_INVALID_INPUT);
+        assert_eq!(
+            (code, message),
+            expected(BuilderDependency::ShareStore),
+            "the share store is checked before the secret store"
+        );
+    }
+
+    /// A null handle is reported before the fingerprint is read.
+    #[test]
+    fn verify_fingerprint_refuses_a_null_handle() {
+        let fingerprint = "0000\0junk";
+        let err = unsafe {
+            pairing::derec_protocol_verify_fingerprint(
+                ptr::null_mut(),
+                1,
+                fingerprint.as_ptr(),
+                fingerprint.len(),
+            )
+        };
+        assert_eq!(take(err).0, DEREC_CODE_FFI_NULL_PTR);
     }
 
     /// A config with no own transports is refused when the protocol is

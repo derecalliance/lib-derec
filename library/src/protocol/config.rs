@@ -131,7 +131,7 @@ impl<
     }
 
     /// The lowest protocol version this device advertises as its minimum: the
-    /// higher of [`MIN_SUPPORTED`] and the application's floor set with
+    /// higher of [`MIN_SUPPORTED`](crate::protocol_version::MIN_SUPPORTED) and the application's floor set with
     /// [`DeRecProtocolBuilder::with_min_protocol_version`](crate::protocol::DeRecProtocolBuilder::with_min_protocol_version).
     pub fn effective_min_protocol_version(&self) -> ProtocolVersion {
         self.min_protocol_version.at_least_min_supported()

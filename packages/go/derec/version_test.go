@@ -4,6 +4,7 @@
 package derec_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/derecalliance/lib-derec/packages/go/derec"
@@ -33,5 +34,55 @@ func TestCurrentProtocolVersionMatchesEnvelopeStamp(t *testing.T) {
 	got := derec.CurrentProtocolVersion()
 	if int64(got.Major) != int64(msg.GetProtocolVersionMajor()) || int64(got.Minor) != int64(msg.GetProtocolVersionMinor()) {
 		t.Fatalf("version %+v differs from envelope stamp %d.%d", got, msg.GetProtocolVersionMajor(), msg.GetProtocolVersionMinor())
+	}
+}
+
+func TestProtocolVersionHelpersComeFromTheCore(t *testing.T) {
+	if got, want := derec.MinSupportedProtocolVersion(), (derec.ProtocolVersion{}); got != want {
+		t.Fatalf("min supported: want %+v got %+v", want, got)
+	}
+	if got, want := derec.DeprecatedBelowProtocolVersion(), (derec.ProtocolVersion{}); got != want {
+		t.Fatalf("deprecated below: want %+v got %+v", want, got)
+	}
+	v, err := derec.ParseProtocolVersion("0.10")
+	if err != nil || v != (derec.ProtocolVersion{Major: 0, Minor: 10}) {
+		t.Fatalf("parse: %+v %v", v, err)
+	}
+	nine, _ := derec.ParseProtocolVersion("0.9")
+	if derec.CompareProtocolVersions(nine, v) >= 0 || derec.CompareProtocolVersions(v, nine) <= 0 || derec.CompareProtocolVersions(v, v) != 0 {
+		t.Fatal("0.9 must order below 0.10")
+	}
+}
+
+func TestParseProtocolVersionRefusesMalformedText(t *testing.T) {
+	for _, text := range []string{"", "1", "a.b", "1.", "1.0.0", "1.0\x00junk"} {
+		_, err := derec.ParseProtocolVersion(text)
+		var de *derec.Error
+		if !errors.As(err, &de) || de.Code != derec.CodeInvalidInput {
+			t.Fatalf("%q: want the core error, got %v", text, err)
+		}
+	}
+}
+
+func TestParseProtocolVersionRefusesInvalidUTF8(t *testing.T) {
+	_, err := derec.ParseProtocolVersion("\xff.0")
+	var de *derec.Error
+	if !errors.As(err, &de) || de.Code != derec.CodeFFIBadUTF8 {
+		t.Fatalf("want CodeFFIBadUTF8, got %v", err)
+	}
+}
+
+func TestReservedKeysComeFromTheCore(t *testing.T) {
+	k := derec.ReservedKeys()
+	for name, got := range map[string]string{
+		"MinProtocolVersion": k.MinProtocolVersion, "ProtocolVersion": k.ProtocolVersion,
+		"DeprecatedBelow": k.DeprecatedBelow, "KeyRotation": k.KeyRotation, "ReplicaID": k.ReplicaID,
+	} {
+		if got == "" {
+			t.Fatalf("%s is empty", name)
+		}
+	}
+	if k.ProtocolVersion != "derec.protocol_version" {
+		t.Fatalf("got %q", k.ProtocolVersion)
 	}
 }

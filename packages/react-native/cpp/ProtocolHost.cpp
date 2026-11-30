@@ -4,6 +4,7 @@
 #include "ProtocolHost.h"
 
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -78,13 +79,6 @@ class RetainedJsValue {
   jsi::Value* value_;
   std::shared_ptr<InstanceState> state_;
 };
-
-void requireArgs(jsi::Runtime& rt, const char* name, size_t count, size_t required) {
-  if (count < required) {
-    throw jsi::JSError(rt, std::string(name) + " expects " +
-                                std::to_string(required) + " arguments");
-  }
-}
 
 /// Copy a `convert` for the common case: the body's raw bytes are already
 /// the exact wire payload the JavaScript side wants, verbatim.
@@ -360,10 +354,14 @@ jsi::Value ProtocolHost::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
         [this](jsi::Runtime& rt2, const jsi::Value&, const jsi::Value* args,
                size_t count) -> jsi::Value {
           requireArgs(rt2, "createContact", count, 5);
-          auto hasChannelId = static_cast<uint32_t>(args[0].asNumber());
+          auto hasChannelId = static_cast<uint32_t>(asScalarInteger(
+              rt2, "createContact", "has_channel_id", args[0],
+              std::numeric_limits<uint32_t>::max()));
           uint64_t channelId = asU64(rt2, args[1]);
-          auto contactMode = static_cast<int32_t>(args[2].asNumber());
-          auto hasNonce = static_cast<uint32_t>(args[3].asNumber());
+          auto contactMode = asI32Arg(rt2, "createContact", "contact_mode", args[2]);
+          auto hasNonce = static_cast<uint32_t>(asScalarInteger(
+              rt2, "createContact", "has_nonce", args[3],
+              std::numeric_limits<uint32_t>::max()));
           uint64_t nonce = asU64(rt2, args[4]);
           DeRecProtocolHandle* handle = handle_;
 
@@ -386,7 +384,8 @@ jsi::Value ProtocolHost::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
         [this](jsi::Runtime& rt2, const jsi::Value&, const jsi::Value* args,
                size_t count) -> jsi::Value {
           requireArgs(rt2, "start", count, 2);
-          auto flowKind = static_cast<uint32_t>(args[0].asNumber());
+          auto flowKind = static_cast<uint32_t>(asScalarInteger(
+              rt2, "start", "flow_kind", args[0], std::numeric_limits<uint32_t>::max()));
           ByteView view = asBytes(rt2, args[1]);
           std::vector<uint8_t> params(view.ptr, view.ptr + view.len);
           DeRecProtocolHandle* handle = handle_;
@@ -480,8 +479,8 @@ jsi::Value ProtocolHost::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
           requireArgs(rt2, "reject", count, 3);
           ByteView view = asBytes(rt2, args[0]);
           std::vector<uint8_t> action(view.ptr, view.ptr + view.len);
-          auto status = static_cast<int32_t>(args[1].asNumber());
-          std::string memo = args[2].asString(rt2).utf8(rt2);
+          auto status = asI32Arg(rt2, "reject", "status", args[1]);
+          std::string memo = asStringArg(rt2, "reject", "memo", args[2]);
           DeRecProtocolHandle* handle = handle_;
 
           auto body = [handle, action = std::move(action), status,
@@ -534,12 +533,14 @@ jsi::Value ProtocolHost::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
                size_t count) -> jsi::Value {
           requireArgs(rt2, "verifyFingerprint", count, 2);
           uint64_t channelId = asU64(rt2, args[0]);
-          std::string fingerprint = args[1].asString(rt2).utf8(rt2);
+          std::string fingerprint =
+              asStringArg(rt2, "verifyFingerprint", "fingerprint", args[1]);
           DeRecProtocolHandle* handle = handle_;
 
           auto body = [handle, channelId, fingerprint]() -> std::vector<uint8_t> {
             DeRecError error = derec_protocol_verify_fingerprint(
-                handle, channelId, fingerprint.c_str());
+                handle, channelId, reinterpret_cast<const uint8_t*>(fingerprint.data()),
+                fingerprint.size());
             if (error.code != DEREC_CODE_OK) {
               throw FfiFailure(error);
             }
@@ -547,6 +548,30 @@ jsi::Value ProtocolHost::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
           };
           auto convert = [](jsi::Runtime&, std::vector<uint8_t>&) {
             return jsi::Value::undefined();
+          };
+          return runAsync(rt2, std::move(body), std::move(convert));
+        });
+  }
+
+  if (prop == "effectiveMinProtocolVersion") {
+    return jsi::Function::createFromHostFunction(
+        rt, name, 0,
+        [this](jsi::Runtime& rt2, const jsi::Value&, const jsi::Value*,
+               size_t) -> jsi::Value {
+          DeRecProtocolHandle* handle = handle_;
+
+          auto body = [handle]() -> std::vector<uint8_t> {
+            DeRecProtocolVersionResult result =
+                derec_protocol_effective_min_protocol_version(handle);
+            if (result.error.code != DEREC_CODE_OK) {
+              throw FfiFailure(result.error);
+            }
+            std::string json = "{\"major\":" + std::to_string(result.version.major) +
+                               ",\"minor\":" + std::to_string(result.version.minor) + "}";
+            return std::vector<uint8_t>(json.begin(), json.end());
+          };
+          auto convert = [](jsi::Runtime& rt3, std::vector<uint8_t>& bytes) {
+            return jsi::Value::createFromJsonUtf8(rt3, bytes.data(), bytes.size());
           };
           return runAsync(rt2, std::move(body), std::move(convert));
         });
@@ -623,7 +648,8 @@ std::vector<jsi::PropNameID> ProtocolHost::getPropertyNames(jsi::Runtime& rt) {
       "secretId",       "setCommunicationInfo",  "setOwnTransports",
       "createContact",  "start",                 "process",
       "tick",           "accept",                "reject",
-      "getFingerprint", "verifyFingerprint",     "removeExpiredChannels",
+      "getFingerprint", "verifyFingerprint",     "effectiveMinProtocolVersion",
+      "removeExpiredChannels",
       "restore",        "free",
   };
   std::vector<jsi::PropNameID> result;

@@ -1532,15 +1532,16 @@ void requireField(jsi::Runtime& rt, Fn fn, const char* qualifiedName) {
   }
 }
 
-/// Reads and retains the JS object stored at `stores[name]`, throwing a
-/// `jsi::JSError` naming the missing or malformed store.
-std::shared_ptr<jsi::Object> requireStore(jsi::Runtime& rt, jsi::Object& stores, const char* name) {
-  if (!stores.hasProperty(rt, name)) {
-    throw jsi::JSError(rt, std::string("StoreBindings: missing store \"") + name + "\"");
-  }
+/// Reads and retains the JS object stored at `stores[name]`: null when it is
+/// absent, `null` or `undefined`, so the library reports the missing store;
+/// a value that is not an object is refused via `throwArgumentError`.
+std::shared_ptr<jsi::Object> optionalStore(jsi::Runtime& rt, jsi::Object& stores, const char* name) {
   jsi::Value value = stores.getProperty(rt, name);
+  if (value.isUndefined() || value.isNull()) {
+    return nullptr;
+  }
   if (!value.isObject()) {
-    throw jsi::JSError(rt, std::string("StoreBindings: store \"") + name + "\" is not an object");
+    throwArgumentError(rt, std::string("StoreBindings: store \"") + name + "\" is not an object");
   }
   return std::make_shared<jsi::Object>(value.asObject(rt));
 }
@@ -1615,12 +1616,12 @@ std::shared_ptr<StoreBindings> StoreBindings::create(jsi::Runtime& rt, jsi::Obje
                                                       std::shared_ptr<InstanceState> state) {
   std::shared_ptr<StoreBindings> bindings(new StoreBindings(rt, bridge, std::move(state)));
 
-  bindings->channelStore_ = requireStore(rt, stores, "channelStore");
-  bindings->secretStore_ = requireStore(rt, stores, "secretStore");
-  bindings->shareStore_ = requireStore(rt, stores, "shareStore");
-  bindings->userSecretStore_ = requireStore(rt, stores, "userSecretStore");
-  bindings->stateStore_ = requireStore(rt, stores, "stateStore");
-  bindings->transport_ = requireStore(rt, stores, "transport");
+  bindings->channelStore_ = optionalStore(rt, stores, "channelStore");
+  bindings->secretStore_ = optionalStore(rt, stores, "secretStore");
+  bindings->shareStore_ = optionalStore(rt, stores, "shareStore");
+  bindings->userSecretStore_ = optionalStore(rt, stores, "userSecretStore");
+  bindings->stateStore_ = optionalStore(rt, stores, "stateStore");
+  bindings->transport_ = optionalStore(rt, stores, "transport");
 
   auto* self = bindings.get();
 

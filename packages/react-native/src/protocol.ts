@@ -23,6 +23,8 @@ import type {
   ShareStore,
   StateStore,
   StatusEnum,
+  KeyRotation,
+  ProtocolVersion,
   ReplicaDiscoveryParams,
   Target,
   Timeouts,
@@ -476,13 +478,15 @@ export class DeRecProtocolBuilder {
   }
 
   /**
-   * Whether the owner advances channel keys: each helper channel one epoch
-   * in every sharing round that reaches the threshold, and the replica
-   * group channel one epoch on every publish to replicas. `false` keeps the
-   * current key. Default: false.
+   * Key rotation mode: with `"preferred"` or `"required"` the owner advances
+   * each helper channel one epoch in every sharing round that reaches the
+   * threshold, and the replica group channel one epoch on every publish to
+   * replicas; `"off"` keeps the current key. `"required"` also refuses a
+   * pairing with a peer that cannot follow (`PairingRefused`,
+   * `incompatible_key_rotation`). Default: `"off"`.
    */
-  withKeyRotation(enabled: boolean): this {
-    this.config.key_rotation = enabled;
+  withKeyRotation(mode: KeyRotation): this {
+    this.config.key_rotation = mode;
     return this;
   }
 
@@ -875,6 +879,12 @@ export class DeRecProtocol {
    */
   async verifyFingerprint(channelId: bigint | number, fingerprint: string): Promise<void> {
     await this.host.verifyFingerprint(toBigInt(channelId), fingerprint);
+  }
+
+  /** The lowest protocol version this protocol accepts: the configured
+   *  floor, or the library's when none is set. */
+  async effectiveMinProtocolVersion(): Promise<ProtocolVersion> {
+    return (await this.host.effectiveMinProtocolVersion()) as ProtocolVersion;
   }
 
   async removeExpiredChannels(olderThanSecs: number): Promise<string[]> {

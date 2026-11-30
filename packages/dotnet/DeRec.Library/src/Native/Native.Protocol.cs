@@ -301,15 +301,15 @@ internal static class Protocol
     /// single call.
     /// </summary>
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
-    internal static extern DeRecProtocolNewResult derec_protocol_new(
+    internal static extern unsafe DeRecProtocolNewResult derec_protocol_new(
         byte[] configJson, UIntPtr configJsonLen,
         byte[]? communicationInfo, UIntPtr communicationInfoLen,
-        ref ChannelStoreCallbacks channelStoreCb,
-        ref SecretStoreCallbacks secretStoreCb,
-        ref ShareStoreCallbacks shareStoreCb,
-        ref UserSecretStoreCallbacks userSecretStoreCb,
-        ref StateStoreCallbacks stateStoreCb,
-        ref TransportCallbacks transportCb);
+        ChannelStoreCallbacks* channelStoreCb,
+        SecretStoreCallbacks* secretStoreCb,
+        ShareStoreCallbacks* shareStoreCb,
+        UserSecretStoreCallbacks* userSecretStoreCb,
+        StateStoreCallbacks* stateStoreCb,
+        TransportCallbacks* transportCb);
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void derec_protocol_free(IntPtr handle);
@@ -320,7 +320,7 @@ internal static class Protocol
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern DeRecError derec_protocol_verify_fingerprint(
-        IntPtr handle, ulong channelId, byte[] fingerprintUtf8);
+        IntPtr handle, ulong channelId, byte[] fingerprintUtf8, UIntPtr fingerprintUtf8Len);
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct DeRecRemovedChannelsResult

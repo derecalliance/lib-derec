@@ -132,6 +132,13 @@ impl PeerCapabilities {
         self.version.major >= 1
     }
 
+    /// Whether the peer, as a replica-group member, leaves as soon as it is
+    /// told it is removed. Before 0.1 a member only flags itself and leaves
+    /// when a roster that omits it arrives.
+    pub(crate) fn leaves_when_told(&self) -> bool {
+        self.version >= ProtocolVersion { major: 0, minor: 1 }
+    }
+
     /// Whether the peer rotates keys with this device: it says so, and
     /// speaks a version that defines rotation.
     pub(crate) fn follows_rotation(&self) -> bool {
@@ -173,8 +180,10 @@ pub(crate) fn version_refusal(peer: &PeerCapabilities) -> Option<Error> {
 /// The four reserved entries, as stored on a channel record.
 ///
 /// Exactly the four reserved keys, never any free-form entry. An absent
-/// `deprecated_below` is written as `0.0`, so every stored record states all
-/// four; `0.0` reads back as `Some(0.0)`, which deprecates nothing.
+/// `deprecated_below` is written as `0.0`, which reads back as `Some(0.0)`
+/// and deprecates nothing. A record written at pairing, restore or hydrate
+/// states all four; one stored before 1.0 and later raised or updated may
+/// state fewer, and every reader takes the defaults for the missing ones.
 impl IntoIterator for PeerCapabilities {
     type Item = (String, String);
     type IntoIter = array::IntoIter<(String, String), 4>;
@@ -298,9 +307,14 @@ pub(crate) fn announced_info(incoming: &HashMap<String, String>) -> HashMap<Stri
 }
 
 /// The normalised form of the value `info` states for `key`, or `None` when
-/// it states none or an unreadable one.
+/// it states none or an unreadable one. Surrounding whitespace is ignored, as
+/// at pairing.
 fn readable<T: FromStr + ToString>(info: &HashMap<String, String>, key: &str) -> Option<String> {
-    info.get(key)?.parse::<T>().ok().map(|v| v.to_string())
+    info.get(key)?
+        .trim()
+        .parse::<T>()
+        .ok()
+        .map(|v| v.to_string())
 }
 
 fn version_or_default(info: &HashMap<String, String>, key: &str) -> ProtocolVersion {

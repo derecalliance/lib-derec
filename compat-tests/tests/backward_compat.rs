@@ -421,8 +421,10 @@ fn ignored_as_too_old(events: &[DeRecEvent]) -> bool {
     )
 }
 
+/// `$own` is the protocol version the release stamps on its envelopes, and
+/// `$above` the lowest floor above it.
 macro_rules! compat_with {
-    ($module:ident, $old_crate:ident, $old_proto_crate:ident) => {
+    ($module:ident, $old_crate:ident, $old_proto_crate:ident, $own:expr, $above:expr) => {
         mod $module {
             use super::*;
             use derec_library as current;
@@ -493,7 +495,8 @@ macro_rules! compat_with {
             }
 
             /// A request from the release reaches the protocol while the
-            /// floor admits it; raised to 0.1 it is ignored unread.
+            /// floor admits it; raised above the release's version it is ignored
+            /// unread.
             #[test]
             fn the_release_is_accepted_until_the_floor_is_raised() {
                 let share = old::primitives::sharing::request::split(
@@ -532,14 +535,39 @@ macro_rules! compat_with {
                         )),
                     "{accepted:?}"
                 );
-                assert!(ignored_as_too_old(&process_as_helper(
-                    &request,
-                    ProtocolVersion { major: 0, minor: 1 }
-                )));
+                let at_own = process_as_helper(&request, $own);
+                assert!(
+                    !at_own.is_empty()
+                        && !at_own.iter().any(|e| matches!(
+                            e,
+                            DeRecEvent::MessageIgnored { .. } | DeRecEvent::RequestFailed { .. }
+                        )),
+                    "a floor at the release's own version admits it: {at_own:?}"
+                );
+                assert!(ignored_as_too_old(&process_as_helper(&request, $above)));
             }
         }
     };
 }
 
-compat_with!(v0_0_10, derec_library_0_0_10, derec_proto_0_0_10);
-compat_with!(v0_0_11, derec_library_0_0_11, derec_proto_0_0_11);
+compat_with!(
+    v0_0_10,
+    derec_library_0_0_10,
+    derec_proto_0_0_10,
+    ProtocolVersion { major: 0, minor: 0 },
+    ProtocolVersion { major: 0, minor: 1 }
+);
+compat_with!(
+    v0_0_11,
+    derec_library_0_0_11,
+    derec_proto_0_0_11,
+    ProtocolVersion { major: 0, minor: 0 },
+    ProtocolVersion { major: 0, minor: 1 }
+);
+compat_with!(
+    v0_1_0,
+    derec_library_0_1_0,
+    derec_proto_0_1_0,
+    ProtocolVersion { major: 0, minor: 1 },
+    ProtocolVersion { major: 0, minor: 2 }
+);

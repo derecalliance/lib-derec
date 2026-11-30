@@ -124,6 +124,7 @@ const DECLARED: EventFieldTable = {
   NoOp: {},
   MessageIgnored: { channel_id: R, reason: R, trace_id: R },
   PeerNotRestored: { channel_id: R, replica_id: O, reason: R },
+  PeerVersionChanged: { channel_id: R, replica_id: O, from: R, to: R },
   PairingStarted: { channel_id: R, kind: R, trace_id: R },
   DiscoveryStarted: { channel_id: R, trace_id: R },
   DiscoveryFailed: { channel_id: R, error: R },

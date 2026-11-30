@@ -11,7 +11,7 @@ use derec_proto::StatusEnum;
 
 use super::DeRecProtocolHandle;
 use crate::Error;
-use crate::interop::ffi::common::{DeRecBuffer, empty_buffer, vec_into_buffer};
+use crate::interop::ffi::common::{DeRecBuffer, empty_buffer, utf8_arg, vec_into_buffer};
 use crate::interop::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_BAD_UTF8, DEREC_CODE_FFI_INVALID_ENUM,
     DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error, success,
@@ -270,7 +270,8 @@ pub unsafe extern "C" fn derec_protocol_accept(
 /// Reject a pending action from an `ActionRequired` event. See
 /// [`crate::protocol::DeRecProtocol::reject`]. `status` matches
 /// `derec_proto::StatusEnum` and `memo_ptr`/`memo_len` is an optional
-/// UTF-8 string body (`memo_len == 0` for absent).
+/// UTF-8 string body (`memo_len == 0` for absent); a memo that is not UTF-8
+/// is `DEREC_CODE_FFI_BAD_UTF8`.
 ///
 /// # Safety
 ///
@@ -302,16 +303,9 @@ pub unsafe extern "C" fn derec_protocol_reject(
             );
         }
     };
-    let memo = if memo_len == 0 {
-        String::new()
-    } else if memo_ptr.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "memo_ptr is null but len > 0");
-    } else {
-        let bytes = unsafe { slice::from_raw_parts(memo_ptr, memo_len) };
-        match str::from_utf8(bytes) {
-            Ok(s) => s.to_owned(),
-            Err(_) => return ffi_error(DEREC_CODE_FFI_BAD_PROTO, "memo is not valid UTF-8"),
-        }
+    let memo = match unsafe { utf8_arg(memo_ptr, memo_len, "memo_ptr") } {
+        Ok(memo) => memo,
+        Err(error) => return error,
     };
 
     let status_enum = match StatusEnum::try_from(status) {
@@ -326,7 +320,7 @@ pub unsafe extern "C" fn derec_protocol_reject(
 
     let h = unsafe { &*handle };
     let mut inner = h.lock_inner();
-    match h.runtime.block_on(inner.reject(action, status_enum, &memo)) {
+    match h.runtime.block_on(inner.reject(action, status_enum, memo)) {
         Ok(()) => success(),
         Err(e) => from_lib_error(e),
     }

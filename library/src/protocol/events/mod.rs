@@ -13,6 +13,8 @@ use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 
+use crate::extensions::communication_info::CommunicationInfoExt as _;
+use crate::protocol::peer_capabilities::announced_info;
 use crate::protocol::types::ChannelShare;
 use crate::protocol::types::Secret;
 use crate::{
@@ -447,6 +449,9 @@ pub enum Action {
     Pairing {
         request: PairRequestMessage,
         kind: SenderKind,
+        /// The peer's free-form `CommunicationInfo` entries. The reserved
+        /// `derec.*` entries are not included; once the pairing is
+        /// accepted they are on the stored channel record.
         peer_communication_info: HashMap<String, String>,
     },
     /// The peer scanned a `HashedKeys`-mode `ContactMessage` and is asking
@@ -767,6 +772,25 @@ impl PendingAction {
     /// What the application is asked to decide.
     pub fn action(&self) -> &Action {
         &self.action
+    }
+
+    /// The communication info an accepted `UpdateChannelInfo` stores for the
+    /// peer: its free-form entries and the `derec.min_protocol_version`,
+    /// `derec.deprecated_below` and `derec.key_rotation` it states readably,
+    /// normalised. The peer's version, its replica id, any other reserved key
+    /// and any unreadable value are left out, as none is stored. This is not
+    /// the raw request.
+    ///
+    /// `None` for any other action, and for an update that carries no
+    /// communication info (an empty map, by contrast, yields an empty one).
+    pub fn updated_communication_info(&self) -> Option<HashMap<String, String>> {
+        match &self.action {
+            Action::Request(ChannelRequest::UpdateChannelInfo(request)) => request
+                .communication_info
+                .as_ref()
+                .map(|info| announced_info(&info.to_map())),
+            _ => None,
+        }
     }
 
     /// The channel, trace id and action, by value.
@@ -1334,8 +1358,11 @@ pub enum DeRecEvent {
         /// their own store) can rekey their own records.
         pairing_channel_id: ChannelId,
         kind: SenderKind,
-        /// Key-value pairs extracted from the peer's `CommunicationInfo`
-        /// (e.g. `"name"`, `"email"`, `"phone"`). Empty if the peer sent none.
+        /// Free-form key-value pairs extracted from the peer's
+        /// `CommunicationInfo` (e.g. `"name"`, `"email"`, `"phone"`). Empty
+        /// if the peer sent none. The reserved `derec.*` entries are not
+        /// included; the peer's capabilities are on the stored channel
+        /// record.
         peer_communication_info: HashMap<String, String>,
     },
 
@@ -2293,11 +2320,22 @@ pub enum DeRecEvent {
     /// A peer's envelope carried a protocol version above the one stored for
     /// it, and the stored version was raised to `to`. Emitted after the
     /// message that showed it was handled, ahead of that message's own
-    /// events; a message that failed raises nothing.
+    /// events.
+    ///
+    /// Any message that passed every check (decrypted, authenticated, right
+    /// channel and member) raises the version, even when its handling then
+    /// failed and a request was answered as [`Self::RequestFailed`]. A
+    /// message refused at the checks, or a response that fails
+    /// [`super::DeRecProtocol::process`], raises nothing.
     ///
     /// The stored version is what the peer advertised at pairing, or `0.0`
     /// when it advertised none. It only rises: a lower version than the one
     /// stored changes nothing and raises no event.
+    ///
+    /// On a helper, the owner's record is shared by every device of the
+    /// owner's replica group, since they all use the same helper channel, so
+    /// it holds the highest version any of them has sent, not the version of
+    /// one device.
     PeerVersionChanged {
         /// The channel the message arrived on: the helper's channel, the
         /// replica group's channel for a group member, or the handover

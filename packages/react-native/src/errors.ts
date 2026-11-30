@@ -41,9 +41,11 @@ export type DeRecErrorCategory = (typeof DEREC_ERROR_CATEGORIES)[number];
  * Every code `derec_error_code_name` can return, and no others.
  *
  * Held to the shared enum fixture by a test, like {@link DEREC_ERROR_CATEGORIES}.
- * Unlike the WASM bindings, this SDK raises no marshalling-level codes of its
- * own before a value reaches the library, so this list is exactly the Rust
- * `Code` table in `library/src/interop/error_codes.rs`.
+ * Unlike the WASM bindings, this SDK has no marshalling-level codes of its
+ * own: an argument of the wrong type, or outside its C type's range, is
+ * refused by the native layer as category `"ffi"` with code
+ * `"invalid_input"`, both from the Rust tables, so this list is exactly the
+ * Rust `Code` table in `library/src/interop/error_codes.rs`.
  */
 export const DEREC_ERROR_CODES = [
   "ok",

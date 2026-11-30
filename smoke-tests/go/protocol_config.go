@@ -33,7 +33,7 @@ func runProtocolConfig() {
 	cfg := protocol.Config{SecretID: protocolSecretID}
 	must(json.Unmarshal(fixture["full"], &cfg.DeRecProtocolConfig), "unmarshal fixture `full`")
 	assertTrue(*cfg.Threshold == 3 && *cfg.ReplicaID == 9007199254740993 && len(cfg.OwnTransports) == 2 &&
-		cfg.KeyRotation != nil && *cfg.KeyRotation,
+		cfg.KeyRotation != nil && *cfg.KeyRotation == protocol.KeyRotationPreferred,
 		"fixture `full` did not unmarshal into every field: %+v", cfg.DeRecProtocolConfig)
 	owner, err := newPeerFromConfig("owner", cfg)
 	must(err, "protocol.New(fixture `full`)")
@@ -42,6 +42,24 @@ func runProtocolConfig() {
 	defer helper.proto.Close()
 	channel := pairPeers(owner, helper, 7)
 	fmt.Printf("  node built from fixture `full` pairs (channel %d)  ✓\n", channel)
+
+	// A protocol built without a share store is the library's own error.
+	_, err = protocol.New(protocol.Stores{
+		Channel: newMemChannelStore(), Secret: newMemSecretStore(),
+		UserSecret: newMemUserSecretStore(), State: newMemStateStore(),
+	}, newMemTransport(), cfg)
+	var missing *derec.Error
+	assertTrue(errors.As(err, &missing) && missing.Category == derec.CategoryInvalidInput &&
+		missing.Code == derec.CodeInvalidInput,
+		"protocol.New without a share store must fail with CategoryInvalidInput/CodeInvalidInput, got %v", err)
+	fmt.Println("  protocol.New without a share store fails with CategoryInvalidInput/CodeInvalidInput  ✓")
+
+	channelID := uint64(1)
+	_, err = owner.proto.CreateContact(&channelID, protocol.ContactMode(-1), nil)
+	var badMode *derec.Error
+	assertTrue(errors.As(err, &badMode) && badMode.Code == derec.CodeFFIInvalidEnum,
+		"CreateContact with contact mode -1 must fail with CodeFFIInvalidEnum, got %v", err)
+	fmt.Println("  a negative contact mode reaches the library as CodeFFIInvalidEnum  ✓")
 
 	// A misspelled key fails the unmarshal, naming the key, at any level.
 	for _, bad := range []struct{ json, key string }{

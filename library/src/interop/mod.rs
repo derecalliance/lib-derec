@@ -21,6 +21,9 @@
 //! [`crate::transport`] — is binding-agnostic and must stay that way. A
 //! binding concern that leaks upward is a bug, not a shortcut.
 
+#[cfg(any(target_arch = "wasm32", feature = "ffi"))]
+mod builder_dependency;
+
 #[cfg(any(feature = "serde", target_arch = "wasm32"))]
 pub mod dto;
 
@@ -30,6 +33,9 @@ pub mod dto;
 // surface shaped for C.
 #[cfg(all(not(target_arch = "wasm32"), feature = "ffi"))]
 mod ffi;
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod integer_arg;
 
 #[cfg(any(target_arch = "wasm32", feature = "serde"))]
 pub(crate) mod protocol_names;

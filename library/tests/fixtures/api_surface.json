@@ -78,6 +78,12 @@
       "dotnet": "SecretId",
       "go": "SecretID",
       "ts": "secretId"
+    },
+    {
+      "rust": "effective_min_protocol_version",
+      "dotnet": "EffectiveMinProtocolVersion",
+      "go": "EffectiveMinProtocolVersion",
+      "ts": "effectiveMinProtocolVersion"
     }
   ],
   "builder_options": [
@@ -889,6 +895,51 @@
       "ts": "protocol_version",
       "ffi": "derec_protocol_version",
       "wasm": "protocol_version"
+    },
+    {
+      "what": "minimum supported protocol version",
+      "why": "an application deciding whether to raise its floor needs the lowest version the library still accepts; it comes from the core so no binding reports a range it does not enforce",
+      "dotnet": "ProtocolVersion.MinSupported",
+      "go": "MinSupportedProtocolVersion",
+      "ts": "minSupportedProtocolVersion",
+      "ffi": "derec_protocol_min_supported_version",
+      "wasm": "minSupportedProtocolVersion"
+    },
+    {
+      "what": "deprecation threshold",
+      "why": "an application warning its users about old peers needs the version below which the library marks a peer deprecated; it comes from the core so every binding warns at the same line",
+      "dotnet": "ProtocolVersion.DeprecatedBelow",
+      "go": "DeprecatedBelowProtocolVersion",
+      "ts": "deprecatedBelowProtocolVersion",
+      "ffi": "derec_protocol_deprecated_below",
+      "wasm": "deprecatedBelowProtocolVersion"
+    },
+    {
+      "what": "protocol version parser",
+      "why": "peers advertise a version as `major.minor` text; parsing it in the core means no binding accepts a spelling the core refuses",
+      "dotnet": "ProtocolVersion.Parse",
+      "go": "ParseProtocolVersion",
+      "ts": "parseProtocolVersion",
+      "ffi": "derec_protocol_version_parse",
+      "wasm": "parseProtocolVersion"
+    },
+    {
+      "what": "protocol version comparison",
+      "why": "ordering `0.10` after `0.9` is a numeric rule; the core owns it so no binding compares the text",
+      "dotnet": "ProtocolVersion.CompareTo",
+      "go": "CompareProtocolVersions",
+      "ts": "compareProtocolVersions",
+      "ffi": "derec_protocol_version_compare",
+      "wasm": "compareProtocolVersions"
+    },
+    {
+      "what": "reserved communication-info keys",
+      "why": "the library reserves entry names in a peer's communication info; the core names them so no binding hard-codes a spelling",
+      "dotnet": "ReservedKeys",
+      "go": "ReservedKeys",
+      "ts": "reservedKeys",
+      "ffi": "derec_reserved_keys",
+      "wasm": "reservedKeys"
     }
   ],
   "primitives": [

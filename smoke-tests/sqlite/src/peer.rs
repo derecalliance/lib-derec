@@ -136,6 +136,16 @@ impl Peer {
     /// each helper channel one key epoch per sharing round that reaches the
     /// threshold, as long as every peer it shares with rotates too.
     pub fn rotating(connection: SharedConnection, label: &'static str, uri: &str) -> Self {
+        Self::with_key_rotation(connection, label, uri, KeyRotation::Preferred)
+    }
+
+    /// Construct a peer with the given key-rotation stance.
+    pub fn with_key_rotation(
+        connection: SharedConnection,
+        label: &'static str,
+        uri: &str,
+        key_rotation: KeyRotation,
+    ) -> Self {
         Self::with_full_options(
             connection,
             label,
@@ -143,7 +153,7 @@ impl Peer {
             PeerOptions::default(),
             AutoAcceptPolicy::default(),
             None,
-            KeyRotation::Preferred,
+            key_rotation,
         )
     }
 

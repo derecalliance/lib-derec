@@ -47,6 +47,7 @@ use super::protocol::stores::{
     TransportCallbacks, UserSecretStoreCallbacks,
 };
 use super::protocol_version::DeRecProtocolVersion;
+use super::protocol_version::DeRecProtocolVersionResult;
 use super::recovery::{
     ExtractGetShareRequestResult, ExtractGetShareResponseResult,
     ProduceGetShareRequestMessageResult, ProduceGetShareResponseMessageResult,
@@ -285,6 +286,7 @@ fn generated() -> serde_json::Value {
         },
         TransportCallbacks { user_data, send },
         DeRecProtocolVersion { major, minor },
+        DeRecProtocolVersionResult { error, version },
         ProduceGetShareRequestMessageResult {
             error,
             request_wire_bytes

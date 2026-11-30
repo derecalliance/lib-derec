@@ -20,3 +20,33 @@ pub fn encode_events(events: Vec<DeRecEvent>) -> Vec<u8> {
         .collect();
     serde_json::to_vec(&mapped).expect("DeRecEvent JSON encoding is infallible")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol_version::ProtocolVersion;
+    use crate::types::ChannelId;
+
+    /// A peer's version change reaches the host as a `PeerVersionChanged`
+    /// object with the versions as `"major.minor"` strings.
+    #[test]
+    fn peer_version_changed_is_encoded_with_string_versions() {
+        let bytes = encode_events(vec![DeRecEvent::PeerVersionChanged {
+            channel_id: ChannelId(1057),
+            replica_id: Some(1058),
+            from: ProtocolVersion { major: 0, minor: 1 },
+            to: ProtocolVersion { major: 1, minor: 0 },
+        }]);
+        let json: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON array");
+        assert_eq!(
+            json,
+            serde_json::json!([{
+                "type": "PeerVersionChanged",
+                "channel_id": "1057",
+                "replica_id": "1058",
+                "from": "0.1",
+                "to": "1.0",
+            }])
+        );
+    }
+}

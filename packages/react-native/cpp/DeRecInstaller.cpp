@@ -31,13 +31,6 @@ std::vector<std::weak_ptr<InstanceState>>& registry() {
   return instances;
 }
 
-void requireArgs(jsi::Runtime& rt, const char* name, size_t count, size_t required) {
-  if (count < required) {
-    throw jsi::JSError(rt, std::string(name) + " expects " +
-                                std::to_string(required) + " arguments");
-  }
-}
-
 /// `secret_id` travels through `configJson` as a quoted decimal string (the
 /// same field `DeRecProtocolBuilder.build()` always writes first).
 /// `derec_protocol_new`'s result carries only the opaque handle, not the id,
@@ -76,9 +69,12 @@ jsi::Value protocolNew(jsi::Runtime& rt,
                        const jsi::Value* args,
                        size_t count) {
   requireArgs(rt, "protocol_new", count, 3);
-  std::string configJson = args[0].asString(rt).utf8(rt);
+  std::string configJson = asStringArg(rt, "protocol_new", "config_json", args[0]);
   ByteView info = asBytes(rt, args[1]);
-  jsi::Object storesObj = args[2].asObject(rt);
+  if (!args[2].isObject()) {
+    throwArgumentError(rt, "protocol_new expects stores to be an object");
+  }
+  jsi::Object storesObj = args[2].getObject(rt);
 
   auto state = std::make_shared<InstanceState>();
   auto bridge = std::make_shared<JsCallbackBridge>(*invoker, state);

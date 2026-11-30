@@ -17,9 +17,10 @@ use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::sender_kind::SenderKindExt as _;
 use crate::primitives::unpairing::request::produce as produce_unpair_request;
 use crate::protocol::context::{Local, PairingConfig};
-use crate::protocol::peer_capabilities::{PeerCapabilities, rotation_refusal, version_refusal};
+use crate::protocol::peer_capabilities::PeerCapabilities;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
+use crate::protocol::utils::reserved_keys::strip_reserved;
 use crate::protocol::{
     ChannelKey, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecTransport,
     PairingKeyMaterial, PendingAction, PendingActionKind, SecretKind, SecretValue, now_secs,
@@ -50,6 +51,11 @@ const REFUSED_VERSION_MEMO: &str =
 const REFUSED_ROTATION_MEMO: &str =
     "the sender requires key rotation, which this device cannot follow";
 
+/// Accept an inbound `PairRequest`: answer it and keep the peer's record.
+///
+/// The peer's capabilities are judged again first, as on arrival; a peer this
+/// device can no longer pair with is refused with the same status, reported
+/// as [`DeRecEvent::PairingRefused`], and no record of it is kept.
 #[cfg_attr(
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = trace_id, channel_id = channel_id.0))
@@ -77,6 +83,30 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
 
     let secret_id = local.secret_id;
     let replica_id_to_inject = super::require_replica_id_for_kind(kind, local.replica_id)?;
+
+    let peer_sender_kind = super::request_sender_kind(request)?;
+    let (peer_communication_info, peer_replica_id) =
+        super::extract_communication_info(&request.communication_info, peer_sender_kind)?;
+
+    // The peer was judged when its request arrived, but a publication since
+    // then may have moved the group's keys, so it is judged again before it
+    // is admitted.
+    let peer_capabilities = PeerCapabilities::from(&peer_communication_info);
+    if let Some(refusal) =
+        super::capability_refusal(stores, local, peer_sender_kind, &peer_capabilities).await?
+    {
+        return super::refuse(
+            stores,
+            local,
+            channel_id,
+            request,
+            refusal.status,
+            refusal.memo,
+            &refusal.error,
+            trace_id,
+        )
+        .await;
+    }
 
     let Some(SecretValue::PairingSecret(pairing_secret)) = stores
         .secrets
@@ -129,10 +159,6 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     };
 
     let status = completed_pairing_status(kind, contact_mode);
-
-    let peer_sender_kind = super::request_sender_kind(request)?;
-    let (peer_communication_info, peer_replica_id) =
-        super::extract_communication_info(&request.communication_info, peer_sender_kind)?;
 
     persist_peer_record(
         stores,
@@ -313,7 +339,7 @@ pub(super) fn on_request(
         trace_id,
         request.clone(),
         kind,
-        peer_communication_info,
+        strip_reserved(&peer_communication_info),
     );
 
     Ok(vec![DeRecEvent::ActionRequired { channel_id, action }])
@@ -384,15 +410,8 @@ pub(super) async fn on_response<S: StoreSet>(
     // minimum and key rotation can only be judged here, in the order the
     // request leg judges them.
     let peer_capabilities = PeerCapabilities::from(&peer_communication_info);
-    let refusal = match version_refusal(&peer_capabilities) {
-        Some(error) => Some(error),
-        None => {
-            let group_rotated =
-                super::joins_rotated_group(stores, local, peer_kind, &peer_capabilities).await?;
-            rotation_refusal(local.key_rotation, &peer_capabilities, group_rotated).map(Error::from)
-        }
-    };
-    if let Some(error) = refusal {
+    let refusal = super::capability_refusal(stores, local, peer_kind, &peer_capabilities).await?;
+    if let Some(super::CapabilityRefusal { error, .. }) = refusal {
         abandon_pairing(stores, local, channel_id).await?;
         let closed = close_refused_pairing(
             stores,
@@ -680,7 +699,7 @@ pub(super) fn pair_completion_events(
         channel_id,
         pairing_channel_id,
         kind,
-        peer_communication_info,
+        peer_communication_info: strip_reserved(&peer_communication_info),
     }];
     if let Some(peer_replica_id) = peer_replica_id {
         events.push(DeRecEvent::ReplicaPaired {

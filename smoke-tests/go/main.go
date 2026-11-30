@@ -41,6 +41,7 @@ func main() {
 	runLinkedUnpairBeforeReshareIsRefused()
 	runRestoreRecoveryUnpairRefused()
 	runKeyRotation()
+	runBackwardCompatibility()
 	runConfirmThenShare()
 	runPairingBelowThresholdPublishesNothing()
 	runUnpairRepublishes()

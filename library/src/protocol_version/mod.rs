@@ -40,7 +40,7 @@ use crate::Error;
 /// response of the requested type and is not acted on; such a peer's response
 /// is not answered and fails
 /// [`process`](crate::protocol::DeRecProtocol::process) with
-/// [`Error::IncompatibleProtocolVersion`](crate::Error::IncompatibleProtocolVersion).
+/// [`Error::IncompatibleProtocolVersion`].
 ///
 /// # Example
 ///

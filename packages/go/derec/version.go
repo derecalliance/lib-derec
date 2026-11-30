@@ -19,3 +19,34 @@ func CurrentProtocolVersion() ProtocolVersion {
 	major, minor := native.ProtocolVersion()
 	return ProtocolVersion{Major: major, Minor: minor}
 }
+
+// MinSupportedProtocolVersion returns the oldest protocol version the core
+// library can still talk to.
+func MinSupportedProtocolVersion() ProtocolVersion {
+	major, minor := native.MinSupportedProtocolVersion()
+	return ProtocolVersion{Major: major, Minor: minor}
+}
+
+// DeprecatedBelowProtocolVersion returns the version below which peers are
+// deprecated: an older peer still works but is expected to upgrade.
+func DeprecatedBelowProtocolVersion() ProtocolVersion {
+	major, minor := native.DeprecatedBelowProtocolVersion()
+	return ProtocolVersion{Major: major, Minor: minor}
+}
+
+// ParseProtocolVersion parses "major.minor", the form the wire and the
+// stored ReservedKeys().ProtocolVersion entry use. A text that is not a
+// version is refused with the library's error.
+func ParseProtocolVersion(text string) (ProtocolVersion, error) {
+	major, minor, err := native.ParseProtocolVersion(text)
+	if err != nil {
+		return ProtocolVersion{}, err
+	}
+	return ProtocolVersion{Major: major, Minor: minor}, nil
+}
+
+// CompareProtocolVersions orders two versions as the library does: negative
+// when a is older than b, zero when equal, positive when newer.
+func CompareProtocolVersions(a, b ProtocolVersion) int {
+	return int(native.CompareProtocolVersions(a.Major, a.Minor, b.Major, b.Minor))
+}

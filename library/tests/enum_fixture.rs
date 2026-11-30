@@ -656,7 +656,6 @@ fn derec_error_code_union_covers_fixture_and_wasm_extras() {
     // here fails this test the moment the corresponding `.d.ts` union is
     // updated to carry it — see the two `assert_eq!`s below.
     let wasm_only: BTreeSet<String> = [
-        "builder_missing",
         "decode_error",
         "envelope_decode_error",
         "internal",
@@ -666,6 +665,7 @@ fn derec_error_code_union_covers_fixture_and_wasm_extras() {
         "invalid_discovery_target",
         "invalid_flow_kind",
         "invalid_flow_params",
+        "invalid_key_rotation",
         "invalid_max_subshares",
         "invalid_nonce",
         "invalid_own_transport",

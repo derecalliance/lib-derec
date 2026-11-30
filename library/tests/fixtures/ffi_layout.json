@@ -285,6 +285,21 @@
           "offset": 0
         },
         {
+          "name": "version",
+          "offset": 56
+        }
+      ],
+      "name": "DeRecProtocolVersionResult",
+      "size": 64
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
+          "name": "error",
+          "offset": 0
+        },
+        {
           "name": "channels",
           "offset": 56
         }

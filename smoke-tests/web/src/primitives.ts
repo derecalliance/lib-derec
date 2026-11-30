@@ -393,6 +393,9 @@ export function runPrimitivesSmoke(): void {
     throw new Error("derive(K0, 0, 512): expected a 32-byte key");
   }
   console.log("  [derive] backward and >512 refused (invalid_input), 512 accepted  ✓");
+  expectInvalidInput("derive(K0, -1, -1)", () => channel_key.derive(k0, -1, -1));
+  expectInvalidInput("derive(K0, 0, 1.5)", () => channel_key.derive(k0, 0, 1.5));
+  console.log("  [derive] a negative or fractional epoch refused (invalid_input)  ✓");
 
   console.log("✓ Rotated channel passed.\n");
 

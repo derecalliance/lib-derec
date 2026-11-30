@@ -71,6 +71,21 @@ fn a_0x_peer_never_follows_rotation() {
 }
 
 #[test]
+fn a_member_leaves_when_told_from_0_1() {
+    let leaves = |version: Option<&str>| {
+        let pairs: Vec<(&str, &str)> = version
+            .map(|v| (DEREC_PROTOCOL_VERSION_KEY, v))
+            .into_iter()
+            .collect();
+        PeerCapabilities::from(&info(&pairs)).leaves_when_told()
+    };
+    assert!(!leaves(None));
+    assert!(!leaves(Some("0.0")));
+    assert!(leaves(Some("0.1")));
+    assert!(leaves(Some("1.0")));
+}
+
+#[test]
 fn storing_a_map_fills_defaults() {
     let entries = stored(&info(&[("name", "x")]));
     assert_eq!(
@@ -407,4 +422,24 @@ fn a_peer_minimum_above_ours_is_a_version_refusal() {
     };
     assert!(version_refusal(&equal).is_none());
     assert!(version_refusal(&PeerCapabilities::default()).is_none());
+}
+
+#[test]
+fn an_update_reads_padded_values_as_pairing_does() {
+    let incoming = HashMap::from([
+        (
+            DEREC_MIN_PROTOCOL_VERSION_KEY.to_owned(),
+            " 1.0 ".to_owned(),
+        ),
+        (DEREC_DEPRECATED_BELOW_KEY.to_owned(), "0.1\n".to_owned()),
+        (DEREC_KEY_ROTATION_KEY.to_owned(), " enabled".to_owned()),
+    ]);
+    assert_eq!(
+        announced_info(&incoming),
+        HashMap::from([
+            (DEREC_MIN_PROTOCOL_VERSION_KEY.to_owned(), "1.0".to_owned()),
+            (DEREC_DEPRECATED_BELOW_KEY.to_owned(), "0.1".to_owned()),
+            (DEREC_KEY_ROTATION_KEY.to_owned(), "enabled".to_owned()),
+        ])
+    );
 }

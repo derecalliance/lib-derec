@@ -1384,6 +1384,27 @@ public sealed record PeerNotRestoredEvent : DeRecEvent
 }
 
 /// <summary>
+/// The stored protocol version of a peer was raised: a message from it showed
+/// a newer version than the one on record. Versions are only ever raised.
+/// </summary>
+/// <remarks>
+/// For a helper, <see cref="ChannelId"/> is its channel and
+/// <see cref="ReplicaId"/> is null. For a replica group member,
+/// <see cref="ChannelId"/> is the group's channel and <see cref="ReplicaId"/>
+/// names the member.
+/// </remarks>
+public sealed record PeerVersionChangedEvent : DeRecEvent
+{
+    public override string EventType => "PeerVersionChanged";
+    public required ulong ChannelId { get; init; }
+    public ulong? ReplicaId { get; init; }
+    /// <summary>The version on record before, <c>"major.minor"</c>.</summary>
+    public required string From { get; init; }
+    /// <summary>The version on record now, <c>"major.minor"</c>.</summary>
+    public required string To { get; init; }
+}
+
+/// <summary>
 /// The label vocabulary for <see cref="PeerNotRestoredEvent.Reason"/>.
 /// Matches the Rust <c>NotRestoredReason</c> discriminants one-for-one.
 /// </summary>
@@ -1931,6 +1952,15 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
                     ? ReadId(rid)
                     : null,
                 Reason = root.GetProperty("reason").GetString() ?? string.Empty,
+            },
+            "PeerVersionChanged" => new PeerVersionChangedEvent
+            {
+                ChannelId = ReadId(root.GetProperty("channel_id")),
+                ReplicaId = root.TryGetProperty("replica_id", out var vrid)
+                    ? ReadId(vrid)
+                    : null,
+                From = root.GetProperty("from").GetString() ?? string.Empty,
+                To = root.GetProperty("to").GetString() ?? string.Empty,
             },
             "PairingStarted" => new PairingStartedEvent
             {

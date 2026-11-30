@@ -1191,8 +1191,8 @@ mod tests {
     use crate::protocol::handlers::sharing::build_secret;
     use crate::protocol::tests::{InMemChannelStore, LocalFixture, StoreRig, run_async};
     use crate::protocol::types::{
-        ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaFilter, ReplicaMember,
-        ReplicaRole, ReplicaSecretPayload, Secret,
+        ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, HelperInfo, ReplicaFilter,
+        ReplicaInfo, ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret,
     };
     use crate::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
     use crate::protocol::{DeRecChannelStore, DeRecEvent};
@@ -1490,7 +1490,6 @@ mod tests {
     #[test]
     fn hydrate_keeps_the_higher_stored_protocol_version() {
         run_async(async {
-            use crate::protocol::types::{HelperInfo, ReplicaInfo, Replicas};
             const MEMBER: u64 = 0xCAFE;
             let lf = LocalFixture::new(SECRET_ID);
             let versioned = |version: &str| {

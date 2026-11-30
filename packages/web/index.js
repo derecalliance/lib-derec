@@ -12,6 +12,11 @@ import {
   envelope_read_sequence,
   channel_key_derive,
   protocol_version as protocolVersionImpl,
+  minSupportedProtocolVersion as minSupportedProtocolVersionImpl,
+  deprecatedBelowProtocolVersion as deprecatedBelowProtocolVersionImpl,
+  parseProtocolVersion as parseProtocolVersionImpl,
+  compareProtocolVersions as compareProtocolVersionsImpl,
+  reservedKeys as reservedKeysImpl,
   generate_replica_id as generateReplicaIdImpl,
   shareStoreRefusal as shareStoreRefusalImpl,
 } from "./derec_library.js";
@@ -47,6 +52,26 @@ export function advertisedEndpoints(message) {
 
 export function protocol_version() {
   return protocolVersionImpl();
+}
+
+export function minSupportedProtocolVersion() {
+  return minSupportedProtocolVersionImpl();
+}
+
+export function deprecatedBelowProtocolVersion() {
+  return deprecatedBelowProtocolVersionImpl();
+}
+
+export function parseProtocolVersion(text) {
+  return parseProtocolVersionImpl(text);
+}
+
+export function compareProtocolVersions(a, b) {
+  return compareProtocolVersionsImpl(a, b);
+}
+
+export function reservedKeys() {
+  return reservedKeysImpl();
 }
 
 export function generate_replica_id() {

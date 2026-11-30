@@ -878,6 +878,9 @@ func pairPeersWithMode(owner, helper *peer, pairingChannelID uint64, mode protoc
 		assertTrue(ev.PairingChannelID == pairingChannelID, "PairingCompleted.PairingChannelID = %d, want %d (the transient contact channel_id)", ev.PairingChannelID, pairingChannelID)
 		cid := ev.ChannelID
 		assertTrue(cid == newChannelID, "both peers must rotate to the same long-term channel_id: got %d and %d", cid, newChannelID)
+		for key := range ev.PeerCommunicationInfo {
+			assertTrue(!strings.HasPrefix(key, "derec."), "PairingCompleted.PeerCommunicationInfo must omit the reserved derec.* entries, got %q", key)
+		}
 	}
 
 	return newChannelID
@@ -2323,7 +2326,7 @@ func runFingerprintMismatch() {
 		CommunicationInfo: map[string]string{},
 		Role:              protocol.ReplicaRoleDestination,
 		Status:            protocol.ChannelStatusPending,
-		CreatedAt:         1700000000,
+		CreatedAt:         nowSeconds(),
 	}}), "seed replica member")
 	must(node.secretStore.Save(protocolSecretID, channelID, protocol.SecretValue{Kind: protocol.SecretKindSharedKey, Bytes: testSharedKey()}),
 		"seed shared key")
@@ -2352,11 +2355,13 @@ func runNoKeysFingerprintMismatch() {
 
 	channelID := pairPeersWithMode(owner, helper, 920, protocol.ContactModeNoKeys)
 
-	assertFingerprintMismatch(owner.proto.VerifyFingerprint(channelID, "0000-0000-0000-0000"), channelID, "owner VerifyFingerprint(wrong)")
-	fmt.Println("  owner verifyFingerprint(wrong) fails with FingerprintMismatch  ✓")
+	fingerprint, err := owner.proto.GetFingerprint(channelID)
+	must(err, "owner GetFingerprint")
+	assertFingerprintMismatch(owner.proto.VerifyFingerprint(channelID, fingerprint+"\x00junk"), channelID, "owner VerifyFingerprint(correct + NUL suffix)")
+	fmt.Println("  owner verifyFingerprint(correct + NUL suffix) fails with FingerprintMismatch  ✓")
 
 	assertTrue(!hasChannelRecord(owner, channelID, 0), "owner must drop the rejected helper channel")
-	_, err := owner.proto.GetFingerprint(channelID)
+	_, err = owner.proto.GetFingerprint(channelID)
 	assertTrue(err != nil, "owner GetFingerprint must fail once the channel key is gone")
 	fmt.Println("  owner channel record and key removed  ✓")
 
@@ -2610,6 +2615,9 @@ func runConfigSurface() {
 	// wrong branch, which no other test would catch.
 	assertTrue(derec.CodeReplicaIDConflict == 16,
 		"CodeReplicaIDConflict must be 16, got %d", derec.CodeReplicaIDConflict)
+	assertTrue(derec.CodeUnsupportedByPeer == 19 && derec.CodeIncompatibleKeyRotation == 50,
+		"CodeUnsupportedByPeer must be 19 and CodeIncompatibleKeyRotation 50, got %d and %d",
+		derec.CodeUnsupportedByPeer, derec.CodeIncompatibleKeyRotation)
 	assertTrue(derec.CodeNoUsableEndpoint == 121,
 		"CodeNoUsableEndpoint must be 121, got %d", derec.CodeNoUsableEndpoint)
 	assertTrue(derec.CodeTooManySubshares == 66,
@@ -5144,12 +5152,36 @@ func runUpdateChannelInfo() {
 	})
 	must(err, "owner.Start(UpdateChannelInfo)")
 	updated := 0
+	var prompt *protocol.Event
 	for _, ev := range pump(owner, helper) {
 		if ev.Type == protocol.EventTypeChannelInfoUpdated && ev.ChannelID == channelID {
 			updated++
 		}
+		if ev.Type == protocol.EventTypeActionRequired && ev.ActionKind == protocol.ActionKindUpdateChannelInfo && ev.ChannelID == channelID {
+			prompt = &ev
+		}
 	}
 	assertTrue(updated >= 2, "expected ChannelInfoUpdated on both sides, got %d", updated)
+	assertTrue(prompt != nil, "the helper must surface ActionRequired(UpdateChannelInfo)")
+	reserved := derec.ReservedKeys()
+	announcedOwn := 0
+	for key, value := range prompt.UpdatedCommunicationInfo {
+		switch key {
+		case reserved.MinProtocolVersion, reserved.DeprecatedBelow, reserved.KeyRotation:
+		case reserved.ProtocolVersion, reserved.ReplicaID:
+			fail("UpdatedCommunicationInfo must not carry %s, got %v", key, prompt.UpdatedCommunicationInfo)
+		default:
+			assertTrue(newInfo[key] == value, "UpdatedCommunicationInfo %s = %q is not announced, got %v", key, value, prompt.UpdatedCommunicationInfo)
+			announcedOwn++
+		}
+	}
+	for _, key := range []string{reserved.MinProtocolVersion, reserved.DeprecatedBelow, reserved.KeyRotation} {
+		_, present := prompt.UpdatedCommunicationInfo[key]
+		assertTrue(present, "UpdatedCommunicationInfo must carry %s, got %v", key, prompt.UpdatedCommunicationInfo)
+	}
+	assertTrue(announcedOwn == len(newInfo),
+		"UpdatedCommunicationInfo must carry the free-form entries %v, got %v", newInfo, prompt.UpdatedCommunicationInfo)
+	fmt.Println("  ActionRequired(UpdateChannelInfo) carries the announced info plus readable reserved entries only  ✓")
 	fmt.Println("  Start(UpdateChannelInfo) → ChannelInfoUpdated on both sides  ✓")
 
 	record, ok, err := helper.channelStore.Load(protocolSecretID, channelID, 0)
@@ -6349,6 +6381,264 @@ func confirmedCount(events []protocol.Event, version uint32) int {
 	return n
 }
 
+// nowSeconds is the current time in seconds, for a Pending row that must
+// still be inside the expired-channel window.
+func nowSeconds() uint64 { return uint64(time.Now().Unix()) }
+
+func ptr[T any](v T) *T { return &v }
+
+// newRotationPeer builds a threshold-2 peer with the given key-rotation
+// stance.
+func newRotationPeer(label, uri string, rotation protocol.KeyRotation) *peer {
+	p, err := newPeerWithConfig(label, uri, protocol.Config{
+		DeRecProtocolConfig: protocol.DeRecProtocolConfig{
+			Threshold:   proto.Uint32(2),
+			KeyRotation: &rotation,
+		},
+	})
+	must(err, fmt.Sprintf("protocol.New(%s)", label))
+	return p
+}
+
+// channelsOf lists every helper channel p stores.
+func channelsOf(p *peer) []protocol.HelperChannel {
+	channels, err := p.channelStore.ListHelpers(protocolSecretID, protocol.HelperFilter{})
+	must(err, fmt.Sprintf("[%s] ListHelpers", p.label))
+	return channels
+}
+
+// pairedChannelsOf lists the helper channels p stores that are Paired.
+func pairedChannelsOf(p *peer) []protocol.HelperChannel {
+	var paired []protocol.HelperChannel
+	for _, c := range channelsOf(p) {
+		if c.Status == protocol.ChannelStatusPaired {
+			paired = append(paired, c)
+		}
+	}
+	return paired
+}
+
+// startContactPairing makes creator mint a contact and scanner start pairing
+// from it as an owner, returning the scanner's PairRequest.
+func startContactPairing(creator, scanner *peer, pairingChannelID uint64) []byte {
+	contact, err := creator.proto.CreateContact(&pairingChannelID, protocol.ContactModeInlineKeys, nil)
+	must(err, "creator.CreateContact")
+	_, err = scanner.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{
+		Kind:    protocol.SenderKindOwner,
+		Contact: contact.ContactBytes,
+	})
+	must(err, "scanner.Start(Pairing)")
+	sent := scanner.drain()
+	assertTrue(len(sent) == 1, "the scanner must send exactly one PairRequest, got %d", len(sent))
+	return sent[0].message
+}
+
+// runBackwardCompatibility covers the version accessors, parse and compare,
+// the reserved communication-info keys, what a pairing stores about the peer,
+// key-rotation negotiation between peers, the refusal of a linked unpair
+// toward a peer that advertises no version, and a stored peer version raised
+// by the next message.
+func runBackwardCompatibility() {
+	fmt.Println("=== Protocol backward compatibility test ===")
+
+	assertTrue(derec.CurrentProtocolVersion() == derec.ProtocolVersion{Major: 1, Minor: 0},
+		"CurrentProtocolVersion must be 1.0, got %+v", derec.CurrentProtocolVersion())
+	assertTrue(derec.MinSupportedProtocolVersion() == derec.ProtocolVersion{} && derec.DeprecatedBelowProtocolVersion() == derec.ProtocolVersion{},
+		"MinSupported and DeprecatedBelow must be 0.0, got %+v and %+v",
+		derec.MinSupportedProtocolVersion(), derec.DeprecatedBelowProtocolVersion())
+	fmt.Println("  Current 1.0, MinSupported 0.0, DeprecatedBelow 0.0  ✓")
+
+	parseOK := func(text string) derec.ProtocolVersion {
+		v, err := derec.ParseProtocolVersion(text)
+		must(err, "ParseProtocolVersion("+text+")")
+		return v
+	}
+	v010, v09, v10 := parseOK("0.10"), parseOK("0.9"), parseOK("1.0")
+	assertTrue(v010 == derec.ProtocolVersion{Major: 0, Minor: 10}, "ParseProtocolVersion(0.10) = %+v", v010)
+	assertTrue(derec.CompareProtocolVersions(v09, v010) < 0 && derec.CompareProtocolVersions(v010, v09) > 0 &&
+		derec.CompareProtocolVersions(v10, derec.CurrentProtocolVersion()) == 0 && derec.CompareProtocolVersions(v010, v10) < 0,
+		"CompareProtocolVersions must order versions numerically by major then minor")
+	for _, malformed := range []string{"", "1", "1.", "a.b", "1.0.0", "-1.0", "1.0\x00junk"} {
+		_, err := derec.ParseProtocolVersion(malformed)
+		var de *derec.Error
+		assertTrue(errors.As(err, &de) && de.Code == derec.CodeInvalidInput,
+			"ParseProtocolVersion(%q) must fail with CodeInvalidInput, got %v", malformed, err)
+	}
+	fmt.Println("  parse and compare run through the core; a malformed text is CodeInvalidInput  ✓")
+
+	floorPeer, err := newPeerWithConfig("floor", "https://floor.example.com", protocol.Config{
+		DeRecProtocolConfig: protocol.DeRecProtocolConfig{
+			Threshold:          proto.Uint32(2),
+			MinProtocolVersion: &derec.ProtocolVersion{Major: 0, Minor: 1},
+		},
+	})
+	must(err, "protocol.New(floor)")
+	defer floorPeer.proto.Close()
+	plainPeer := newPeer("plain", "https://plain.example.com", 2)
+	defer plainPeer.proto.Close()
+	floor, err := floorPeer.proto.EffectiveMinProtocolVersion()
+	must(err, "floor.EffectiveMinProtocolVersion")
+	plain, err := plainPeer.proto.EffectiveMinProtocolVersion()
+	must(err, "plain.EffectiveMinProtocolVersion")
+	assertTrue(floor == derec.ProtocolVersion{Major: 0, Minor: 1} && plain == derec.ProtocolVersion{},
+		"EffectiveMinProtocolVersion must be the configured floor (0.1) or MinSupported (0.0), got %+v and %+v", floor, plain)
+	fmt.Println("  EffectiveMinProtocolVersion reports the advertised floor  ✓")
+
+	reserved := derec.ReservedKeys()
+	assertTrue(reserved.MinProtocolVersion == "derec.min_protocol_version" && reserved.ProtocolVersion == "derec.protocol_version" &&
+		reserved.DeprecatedBelow == "derec.deprecated_below" && reserved.KeyRotation == "derec.key_rotation" &&
+		reserved.ReplicaID == "derec.replica_id", "ReservedKeys must carry the library's reserved names, got %+v", reserved)
+	fmt.Println("  ReservedKeys carry the library's names  ✓")
+
+	// A pairing stores the four reserved entries of the peer on both ends.
+	{
+		owner := newPeer("owner", "https://owner-compat.example.com", 2)
+		helper := newRotationPeer("helper", "https://helper-compat.example.com", protocol.KeyRotationPreferred)
+		defer owner.proto.Close()
+		defer helper.proto.Close()
+		channel := pairPeers(owner, helper, 91)
+		for _, side := range []struct {
+			label        string
+			node         *peer
+			peerRotation string
+		}{{"owner", owner, "enabled"}, {"helper", helper, "disabled"}} {
+			record, ok, err := side.node.channelStore.Load(protocolSecretID, channel, 0)
+			must(err, side.label+" channelStore.Load")
+			assertTrue(ok && record.Helper != nil, "%s must store channel %d", side.label, channel)
+			info := record.Helper.CommunicationInfo
+			for _, key := range []string{reserved.MinProtocolVersion, reserved.ProtocolVersion, reserved.DeprecatedBelow, reserved.KeyRotation} {
+				_, present := info[key]
+				assertTrue(present, "%s: the stored channel info must hold %s, got %v", side.label, key, info)
+			}
+			assertTrue(info[reserved.ProtocolVersion] == "1.0" && info[reserved.KeyRotation] == side.peerRotation,
+				"%s: the peer must read as 1.0 with key_rotation %s, got %v", side.label, side.peerRotation, info)
+		}
+	}
+	fmt.Println("  a pairing stores the peer's four reserved entries on both ends  ✓")
+
+	// A channel advances only when both ends rotate; a stored peer version is
+	// raised by the next message from that peer.
+	{
+		owner := newRotationPeer("owner", "https://owner-compat.example.com", protocol.KeyRotationPreferred)
+		helperA := newPeer("helper-a", "https://helper-compat.example.com", 2)
+		helperB := newRotationPeer("helper-b", "https://helper-b-compat.example.com", protocol.KeyRotationPreferred)
+		defer owner.proto.Close()
+		defer helperA.proto.Close()
+		defer helperB.proto.Close()
+		channelA := pairPeers(owner, helperA, 92)
+		channelB := pairPeers(owner, helperB, 93)
+		_, err := owner.proto.Start(protocol.FlowKindProtectSecret, protocol.ProtectSecretParams{
+			Secrets: []protocol.UserSecret{{ID: []byte{31}, Name: "compat", Data: []byte{1}}},
+		})
+		must(err, "owner.Start(ProtectSecret)")
+		// The owner last learned HelperB at 0.1; its next message shows 1.0.
+		record, ok, err := owner.channelStore.Load(protocolSecretID, channelB, 0)
+		must(err, "owner channelStore.Load")
+		assertTrue(ok && record.Helper != nil, "the owner must store channel %d", channelB)
+		held := *record.Helper
+		held.CommunicationInfo = map[string]string{}
+		for key, value := range record.Helper.CommunicationInfo {
+			held.CommunicationInfo[key] = value
+		}
+		held.CommunicationInfo[reserved.ProtocolVersion] = "0.1"
+		must(owner.channelStore.Save(protocolSecretID, protocol.ChannelRecord{Helper: &held}), "rewrite HelperB's stored version")
+		roundEvents := pumpMany([]*peer{owner, helperA, helperB})
+		assertTrue(confirmedCount(roundEvents, 1) == 2, "both helpers must confirm v1, got %+v", roundEvents)
+		var raised []protocol.Event
+		for _, ev := range roundEvents {
+			if ev.Type == protocol.EventTypePeerVersionChanged {
+				raised = append(raised, ev)
+			}
+		}
+		assertTrue(len(raised) == 1 && raised[0].ChannelID == channelB && raised[0].ReplicaID == nil &&
+			raised[0].From == "0.1" && raised[0].To == "1.0",
+			"one message must raise HelperB from 0.1 to 1.0, got %+v", raised)
+		assertTrue(storedKeyEpoch(owner, channelB) == 1 && storedKeyEpoch(helperB, channelB) == 1,
+			"Preferred against Preferred must advance the channel one epoch")
+		assertTrue(storedKeyEpoch(owner, channelA) == 0 && storedKeyEpoch(helperA, channelA) == 0,
+			"Preferred against Off must keep the channel at epoch 0 on both ends")
+	}
+	fmt.Println("  Preferred advances a channel only against a peer that rotates; a stored 0.1 is raised to 1.0 by one message  ✓")
+
+	// A node that requires rotation refuses a peer that does not offer it:
+	// at the creator, which answers with the refusal, and at the scanner,
+	// which refuses the response.
+	{
+		creator := newRotationPeer("creator", "https://helper-compat.example.com", protocol.KeyRotationRequired)
+		scanner := newPeer("scanner", "https://owner-compat.example.com", 2)
+		defer creator.proto.Close()
+		defer scanner.proto.Close()
+		creatorEvents := deliver(creator, startContactPairing(creator, scanner, 94))
+		var refusals []protocol.Event
+		for _, ev := range creatorEvents {
+			if ev.Type == protocol.EventTypePairingRefused {
+				refusals = append(refusals, ev)
+			}
+		}
+		assertTrue(len(refusals) == 1 && refusals[0].Status == derecpb.StatusEnum_INCOMPATIBLE_KEY_ROTATION &&
+			refusals[0].ErrorCode == "incompatible_key_rotation",
+			"the Required creator must refuse with INCOMPATIBLE_KEY_ROTATION, got %+v", creatorEvents)
+		response := creator.drain()
+		assertTrue(len(response) == 1, "the creator must send one refusing PairResponse, got %d", len(response))
+		_, err := scanner.proto.Process(response[0].message)
+		var de *derec.Error
+		assertTrue(errors.As(err, &de) && de.Code == derec.CodeNonOKStatus &&
+			de.PeerStatus == int32(derecpb.StatusEnum_INCOMPATIBLE_KEY_ROTATION),
+			"the scanner must see the refusal as NonOKStatus with peer status 16, got %v", err)
+		assertTrue(len(channelsOf(creator)) == 0, "the refusing creator must hold no channel, got %+v", channelsOf(creator))
+		assertTrue(len(pairedChannelsOf(scanner)) == 0, "the refused scanner must hold no paired channel, got %+v", channelsOf(scanner))
+	}
+	{
+		creator := newPeer("creator", "https://helper-compat.example.com", 2)
+		scanner := newRotationPeer("scanner", "https://owner-compat.example.com", protocol.KeyRotationRequired)
+		defer creator.proto.Close()
+		defer scanner.proto.Close()
+		deliver(creator, startContactPairing(creator, scanner, 95))
+		response := creator.drain()
+		assertTrue(len(response) == 1, "the creator must answer with one PairResponse, got %d", len(response))
+		_, err := scanner.proto.Process(response[0].message)
+		var de *derec.Error
+		assertTrue(errors.As(err, &de) && de.Code == derec.CodeIncompatibleKeyRotation && de.Category == derec.CategoryPairing,
+			"a Required scanner must refuse an Off creator's response with CodeIncompatibleKeyRotation, got %v", err)
+		assertTrue(len(channelsOf(scanner)) == 0, "a Required scanner must keep no channel with an Off creator")
+		// The refusing scanner closes the creator's channel with an ordinary unpair.
+		unpair := scanner.drain()
+		assertTrue(len(unpair) == 1, "the refusing scanner must send one unpair, got %d", len(unpair))
+		deliver(creator, unpair[0].message)
+		assertTrue(len(channelsOf(creator)) == 0, "the Off creator must hold no channel once the refusing scanner's unpair arrives")
+	}
+	fmt.Println("  Required against Off, both directions: PairingRefused at the creator, CodeIncompatibleKeyRotation at the scanner, no channel left  ✓")
+
+	// A linked unpair toward a peer whose stored info shows no version is
+	// refused locally.
+	{
+		const legacyChannel = uint64(0x1E6AC1)
+		linked := uint64(0x1E6AC2)
+		node := newPeer("owner", "https://owner-compat.example.com", 2)
+		defer node.proto.Close()
+		must(node.channelStore.Save(protocolSecretID, protocol.ChannelRecord{Helper: &protocol.HelperChannel{
+			ChannelID:         legacyChannel,
+			Transports:        []protocol.TransportEndpoint{{URI: "https://legacy.example.com", Protocol: int32(derecpb.Protocol_HTTPS)}},
+			CommunicationInfo: map[string]string{},
+			PeerRole:          protocol.SenderKindHelper,
+			Status:            protocol.ChannelStatusPaired,
+			CreatedAt:         nowSeconds(),
+			Weight:            1,
+		}}), "seed the legacy channel")
+		must(node.secretStore.Save(protocolSecretID, legacyChannel, protocol.SecretValue{Kind: protocol.SecretKindSharedKey, Bytes: testSharedKey()}),
+			"seed the legacy channel key")
+		_, err := node.proto.Start(protocol.FlowKindUnpair, protocol.UnpairParams{ChannelID: legacyChannel, LinkedChannelID: &linked})
+		var de *derec.Error
+		assertTrue(errors.As(err, &de) && de.Code == derec.CodeUnsupportedByPeer && de.Category == derec.CategoryInvalidInput,
+			"a linked unpair toward a peer below 1.0 must fail with InvalidInput/CodeUnsupportedByPeer, got %v", err)
+		assertChannelID(de, legacyChannel, "the refused linked unpair")
+		assertTrue(len(node.drain()) == 0, "the refused linked unpair must send nothing")
+	}
+	fmt.Println("  linked unpair toward a peer below 1.0 → CodeUnsupportedByPeer, nothing sent  ✓")
+
+	fmt.Println("Protocol backward compatibility test passed.")
+}
+
 // runKeyRotation turns key rotation on for the owner. Each sharing round moves
 // both helper channels one key epoch, and both ends store the new epoch in
 // their key ring. An envelope whose sequence is past the forward-jump limit is
@@ -6362,15 +6652,15 @@ func runKeyRotation() {
 		p, err := newPeerWithConfig(label, ownerURI, protocol.Config{
 			DeRecProtocolConfig: protocol.DeRecProtocolConfig{
 				Threshold:   proto.Uint32(2),
-				KeyRotation: proto.Bool(true),
+				KeyRotation: ptr(protocol.KeyRotationPreferred),
 			},
 		})
 		must(err, fmt.Sprintf("protocol.New(%s)", label))
 		return p
 	}
 	owner := rotating("owner")
-	helperA := newPeer("helper-a", "https://helper-a-rotation.example.com", 2)
-	helperB := newPeer("helper-b", "https://helper-b-rotation.example.com", 2)
+	helperA := newRotationPeer("helper-a", "https://helper-a-rotation.example.com", protocol.KeyRotationPreferred)
+	helperB := newRotationPeer("helper-b", "https://helper-b-rotation.example.com", protocol.KeyRotationPreferred)
 	defer helperA.proto.Close()
 	defer helperB.proto.Close()
 

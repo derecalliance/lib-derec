@@ -198,6 +198,13 @@
  */
 #define DEREC_CODE_INCOMPATIBLE_PROTOCOL_VERSION 18
 
+/**
+ * The peer speaks a protocol version older than 1.0 and cannot carry the
+ * requested operation (a linked unpair), so it was refused before anything
+ * was sent. The error names the channel. `DEREC_CATEGORY_INVALID_INPUT`.
+ */
+#define DEREC_CODE_UNSUPPORTED_BY_PEER 19
+
 #define DEREC_CODE_ENCRYPTION 20
 
 #define DEREC_CODE_KEYGEN 21
@@ -264,6 +271,14 @@
  * sent to the peer, and a fresh contact starts a new pairing.
  */
 #define DEREC_CODE_PAIRING_EXPIRED 49
+
+/**
+ * This device requires key rotation and the peer cannot follow it, or the
+ * peer is a replica that predates key rotation (below 1.0) and this device
+ * holds a channel key past epoch 0. The pairing is refused or abandoned.
+ * `DEREC_CATEGORY_PAIRING`.
+ */
+#define DEREC_CODE_INCOMPATIBLE_KEY_ROTATION 50
 
 #define DEREC_CODE_EMPTY_CHANNELS 60
 
@@ -482,18 +497,21 @@ typedef struct DeRecProtocolHandle DeRecProtocolHandle;
  * # Compatibility
  *
  * A peer is accepted when its major version is between [`MIN_SUPPORTED`]
- * and [`CURRENT`], both included; see [`ProtocolVersion::accepts`]. The
- * minor version is never a reason to refuse: within one major it only adds.
- * The range is protocol identity, not an application setting.
+ * and [`CURRENT`], both included; see [`ProtocolVersion::accepts`]. Peers on
+ * any 0.x release are therefore accepted. The minor version is never a
+ * reason to refuse: within one major it only adds. The range is protocol
+ * identity, not an application setting.
  *
- * An authenticated request from a peer outside it is answered with
- * `INCOMPATIBLE_PROTOCOL_VERSION` in a response of the requested type and
- * is not acted on; such a peer's response is not answered and fails
+ * An application that wants to stop talking to older peers sets a floor with
+ * [`with_min_protocol_version`](crate::protocol::DeRecProtocolBuilder::with_min_protocol_version);
+ * messages below it are ignored unread. That floor is the opt-in cut-off.
+ *
+ * An authenticated request from a peer outside the range (a major above
+ * [`CURRENT`]) is answered with `INCOMPATIBLE_PROTOCOL_VERSION` in a
+ * response of the requested type and is not acted on; such a peer's response
+ * is not answered and fails
  * [`process`](crate::protocol::DeRecProtocol::process) with
- * [`Error::IncompatibleProtocolVersion`](crate::Error::IncompatibleProtocolVersion).
- * Raising [`MIN_SUPPORTED`] therefore also decides which older peers can
- * still read the refusal: a peer that cannot decode the response learns
- * nothing from it.
+ * [`Error::IncompatibleProtocolVersion`].
  *
  * # Example
  *
@@ -1195,6 +1213,23 @@ typedef struct TransportCallbacks {
                   size_t len);
 } TransportCallbacks;
 
+typedef struct DeRecProtocolVersion {
+  uint32_t major;
+  uint32_t minor;
+} DeRecProtocolVersion;
+
+/**
+ * Result type for [`derec_protocol_version_parse`] and
+ * `derec_protocol_effective_min_protocol_version`.
+ */
+typedef struct DeRecProtocolVersionResult {
+  struct DeRecError error;
+  /**
+   * The version. Zeroed on error.
+   */
+  struct DeRecProtocolVersion version;
+} DeRecProtocolVersionResult;
+
 /**
  * Result type for [`derec_protocol_remove_expired_channels`].
  */
@@ -1291,11 +1326,6 @@ typedef struct DeRecProtocolCreateContactResult {
    */
   struct DeRecBuffer contact_wire_bytes;
 } DeRecProtocolCreateContactResult;
-
-typedef struct DeRecProtocolVersion {
-  uint32_t major;
-  uint32_t minor;
-} DeRecProtocolVersion;
 
 typedef struct ProduceGetShareRequestMessageResult {
   struct DeRecError error;
@@ -1457,6 +1487,8 @@ typedef struct VerifyShareResponseResult {
   struct DeRecError error;
   bool is_valid;
 } VerifyShareResponseResult;
+
+
 
 
 
@@ -1985,7 +2017,7 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  *   "own_transports": [{ "uri": "https://example.com/derec", "protocol": "https" }],
  *   "threshold": 3,
  *   "auto_respond_on_failure": false,
- *   "key_rotation": false,
+ *   "key_rotation": "off",
  *   "sharing_after_pairing": true,
  *   "discovery_after_pairing": false,
  *   "unpair_ack": 0,
@@ -2041,9 +2073,12 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  *   NotRequired; omitted means Required.
  *   Any other value is rejected with `DEREC_CODE_FFI_INVALID_ENUM`.
  * - `auto_respond_on_failure` / `auto_reply_to`: omitted means `false`.
- * - `key_rotation`: whether each helper channel advances one key epoch in
- *   every sharing round that reaches the threshold, and the replica group
- *   channel on every publish to replicas; omitted means `false`.
+ * - `key_rotation`: `"off"`, `"preferred"` or `"required"`. Unless `"off"`,
+ *   each helper channel whose helper follows rotation advances one key epoch
+ *   in every sharing round that reaches the threshold, and the replica group
+ *   channel on every publish to replicas, in both cases only while every
+ *   replica group member follows rotation too; `"required"` also refuses a
+ *   pairing with a peer that cannot follow. Omitted means `"off"`.
  * - `sharing_after_pairing`: whether a completed pairing with a helper
  *   starts a sharing round on its own; omitted means `true`.
  * - `discovery_after_pairing`: whether a completed pairing with a helper
@@ -2079,8 +2114,10 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  *   bytes.
  * - `communication_info_ptr` must be valid for reads of
  *   `communication_info_len` bytes when the length is non-zero.
- * - All 6 callback pointers must be valid for reads of their pointee
- *   struct, and must outlive the returned handle.
+ * - Each of the 6 callback pointers is null, or valid for reads of its
+ *   pointee struct and outliving the returned handle. A null one is
+ *   refused with `DEREC_CODE_INVALID_INPUT`, naming the missing store or
+ *   transport.
  * - The caller must invoke [`derec_protocol_free`] exactly once to
  *   release the returned handle.
  */
@@ -2161,6 +2198,19 @@ struct DeRecError derec_protocol_set_communication_info(struct DeRecProtocolHand
 struct DeRecError derec_protocol_set_own_transports(struct DeRecProtocolHandle *handle,
                                                     const uint8_t *json_ptr,
                                                     size_t json_len);
+
+/**
+ * The lowest protocol version this device advertises as its minimum. See
+ * [`crate::protocol::DeRecProtocol::effective_min_protocol_version`].
+ *
+ * # Safety
+ *
+ * `handle` must be a valid pointer returned by
+ * [`super::derec_protocol_new`]. Concurrent calls on the same handle
+ * from different threads are safe: the handle's internal mutex
+ * serializes them.
+ */
+struct DeRecProtocolVersionResult derec_protocol_effective_min_protocol_version(struct DeRecProtocolHandle *handle);
 
 /**
  * Remove `Pending` channels older than `older_than_secs`. See
@@ -2244,7 +2294,8 @@ struct DeRecProtocolEventsResult derec_protocol_accept(struct DeRecProtocolHandl
  * Reject a pending action from an `ActionRequired` event. See
  * [`crate::protocol::DeRecProtocol::reject`]. `status` matches
  * `derec_proto::StatusEnum` and `memo_ptr`/`memo_len` is an optional
- * UTF-8 string body (`memo_len == 0` for absent).
+ * UTF-8 string body (`memo_len == 0` for absent); a memo that is not UTF-8
+ * is `DEREC_CODE_FFI_BAD_UTF8`.
  *
  * # Safety
  *
@@ -2355,16 +2406,24 @@ struct DeRecProtocolFingerprintResult derec_protocol_get_fingerprint(struct DeRe
  * read apart from the envelope, so a caller cannot mistake a failure for a
  * match.
  *
+ * The fingerprint is the `fingerprint_len` UTF-8 bytes at
+ * `fingerprint_ptr`. The whole buffer is compared, so an embedded NUL byte
+ * is part of the fingerprint and never shortens it to a match. A null
+ * `fingerprint_ptr` with a non-zero `fingerprint_len` is
+ * `DEREC_CODE_FFI_NULL_PTR`; bytes that are not UTF-8 are
+ * `DEREC_CODE_FFI_BAD_UTF8`.
+ *
  * # Safety
  *
- * `handle` must be a valid pointer. `fingerprint_ptr` must be a valid
- * pointer to a NUL-terminated C string. Concurrent calls on the same handle
- * from different threads are safe: the handle's internal mutex serializes
- * them.
+ * `handle` must be a valid pointer. `fingerprint_ptr`/`fingerprint_len`
+ * must describe a readable byte range; `fingerprint_ptr` may be null when
+ * `fingerprint_len` is zero. Concurrent calls on the same handle from
+ * different threads are safe: the handle's internal mutex serializes them.
  */
 struct DeRecError derec_protocol_verify_fingerprint(struct DeRecProtocolHandle *handle,
                                                     uint64_t channel_id,
-                                                    const char *fingerprint_ptr);
+                                                    const uint8_t *fingerprint_ptr,
+                                                    size_t fingerprint_len);
 
 /**
  * Generate an out-of-band contact message used to bootstrap pairing.
@@ -2430,6 +2489,43 @@ const char *derec_transport_protocol_name(int32_t protocol);
 int32_t derec_transport_protocol_discriminant(const uint8_t *name_ptr, size_t name_len);
 
 struct DeRecProtocolVersion derec_protocol_version(void);
+
+/**
+ * The oldest protocol version this SDK accepts from a peer. See
+ * [`ProtocolVersion::min_supported`].
+ */
+struct DeRecProtocolVersion derec_protocol_min_supported_version(void);
+
+/**
+ * The version below which a peer is still accepted but is slated for
+ * removal. See [`ProtocolVersion::deprecated_below`].
+ */
+struct DeRecProtocolVersion derec_protocol_deprecated_below(void);
+
+/**
+ * Parses `"<major>.<minor>"` from the `text_len` UTF-8 bytes at `text_ptr`.
+ * The whole buffer is the text, so an embedded NUL byte is part of it and
+ * makes it not a version. The error is `DEREC_CODE_FFI_NULL_PTR` for a null
+ * `text_ptr` with a non-zero `text_len`, `DEREC_CODE_FFI_BAD_UTF8` for text
+ * that is not UTF-8 and `DEREC_CODE_INVALID_INPUT` for text that is not a
+ * version; the version is zeroed on error.
+ *
+ * # Safety
+ *
+ * `text_ptr`/`text_len` must describe a readable byte range; `text_ptr` may
+ * be null when `text_len` is zero.
+ */
+struct DeRecProtocolVersionResult derec_protocol_version_parse(const uint8_t *text_ptr,
+                                                               size_t text_len);
+
+/**
+ * Orders two versions: `-1` when `a` is older than `b`, `0` when equal, `1`
+ * when newer.
+ */
+int32_t derec_protocol_version_compare(uint32_t a_major,
+                                       uint32_t a_minor,
+                                       uint32_t b_major,
+                                       uint32_t b_minor);
 
 /**
  * # Safety
@@ -2505,6 +2601,16 @@ struct RecoverFromShareResponsesResult recover_from_share_responses(const uint8_
  * init. Never `0`.
  */
 uint64_t derec_generate_replica_id(void);
+
+/**
+ * The reserved `communication_info` key names as a UTF-8 JSON object mapping
+ * each key's role (`min_protocol_version`, `protocol_version`,
+ * `deprecated_below`, `key_rotation`, `replica_id`) to its key string.
+ *
+ * Returns an owned, NUL-terminated string; the caller releases it with
+ * [`derec_free_string`](crate::interop::ffi::common::derec_free_string).
+ */
+char *derec_reserved_keys(void);
 
 /**
  * Splits `secret_data` into one committed share per weighted channel; see

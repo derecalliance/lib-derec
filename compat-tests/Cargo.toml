@@ -21,6 +21,8 @@ tokio = { version = "1.53.1", features = ["rt"], default-features = false }
 # with.
 derec-library-0-0-10 = { package = "derec-library", version = "=0.0.10" }
 derec-library-0-0-11 = { package = "derec-library", version = "=0.0.11" }
+derec-library-0-1-0 = { package = "derec-library", version = "=0.1.0" }
 derec-proto-0-0-10 = { package = "derec-proto", version = "=0.0.10" }
 derec-proto-0-0-11 = { package = "derec-proto", version = "=0.0.11" }
+derec-proto-0-1-0 = { package = "derec-proto", version = "=0.1.0" }
 serde_json = "1.0.151"

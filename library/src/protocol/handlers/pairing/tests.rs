@@ -2111,7 +2111,7 @@ mod refusal_tests {
     use crate::protocol::{
         AutoAcceptPolicy, DeRecEvent, DeRecFlow, DeRecProtocol, DeRecTransport, KeyRotation,
     };
-    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, KeyRing};
+    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, KeyRing, SecretKind};
     use crate::protocol_version::ProtocolVersion;
     use crate::types::{ChannelId, ReplicaId, SharedKey};
     use derec_proto::communication_info_key_value::Value;
@@ -2610,6 +2610,62 @@ mod refusal_tests {
                     );
                 }
             }
+        });
+    }
+
+    /// A publication between the request's arrival and the application's
+    /// accept moves the group's keys: the accept refuses the 0.x replica as
+    /// the arrival would have.
+    #[test]
+    fn a_0x_replica_is_refused_at_accept_once_a_channel_has_advanced_since_arrival() {
+        run_async(async {
+            let mut creator = device_with(
+                "https://helper.example",
+                KeyRotation::Preferred,
+                false,
+                Some(1),
+            );
+            hold_channel_at_epoch(&mut creator, 0).await;
+            let contact = contact(&mut creator).await;
+            let arrived = creator
+                .process(&request_from_a_0x_replica(&contact))
+                .await
+                .expect("the request is surfaced");
+            let action = match arrived.as_slice() {
+                [DeRecEvent::ActionRequired { action, .. }] => action.clone(),
+                other => panic!("expected one ActionRequired, got {other:?}"),
+            };
+            hold_channel_at_epoch(&mut creator, 1).await;
+            let sent_before = creator.transport.sent_envelopes().len();
+
+            let events = creator.accept(action).await.expect("refusal is reported");
+
+            assert_eq!(
+                refusal_status(&events, "incompatible_key_rotation"),
+                StatusEnum::IncompatibleKeyRotation as i32
+            );
+            assert_eq!(
+                creator.transport.sent_envelopes().len(),
+                sent_before + 1,
+                "the refusal is sent"
+            );
+            assert!(
+                !roster(&creator)
+                    .await
+                    .expect("roster")
+                    .iter()
+                    .any(|m| m.replica_id.0 == 2),
+                "no member is kept"
+            );
+            assert!(
+                creator
+                    .secret_store
+                    .load(SECRET_ID, CONTACT_CHANNEL, SecretKind::PairingSecret)
+                    .await
+                    .expect("load")
+                    .is_none(),
+                "the pairing secret is dropped"
+            );
         });
     }
 
@@ -3269,6 +3325,175 @@ mod rotated_group_response_tests {
     fn a_1_0_replica_answering_a_rotated_group_pairs() {
         run_async(async {
             assert!(refuses(true, 1).await.is_none());
+        });
+    }
+}
+
+#[cfg(test)]
+mod reserved_entries_in_events_tests {
+    use super::super::build_communication_info;
+    use super::super::pair::{accept, on_request};
+    use crate::extensions::channel_store::ChannelStoreExt as _;
+    use crate::primitives::pairing::request;
+    use crate::protocol::context::PairingConfig;
+    use crate::protocol::tests::LocalFixture;
+    use crate::protocol::tests::{StoreRig, run_async};
+    use crate::protocol::types::{HelperFilter, Timeouts};
+    use crate::protocol::utils::reserved_keys::{self, is_reserved_key};
+    use crate::protocol::{Action, DeRecEvent, DeRecSecretStore, PairingKeyMaterial, SecretValue};
+    use crate::types::ChannelId;
+    use derec_proto::{ContactMode, PairRequestMessage, Protocol, SenderKind, TransportProtocol};
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0x5C0DE;
+    const CHANNEL: ChannelId = ChannelId(0x5C0D_0001);
+
+    const CAPABILITY_KEYS: [&str; 4] = [
+        reserved_keys::DEREC_MIN_PROTOCOL_VERSION_KEY,
+        reserved_keys::DEREC_PROTOCOL_VERSION_KEY,
+        reserved_keys::DEREC_DEPRECATED_BELOW_KEY,
+        reserved_keys::DEREC_KEY_ROTATION_KEY,
+    ];
+
+    /// A `PairRequest` from a helper that advertises a name and the four
+    /// capability entries, together with the contact's secret material.
+    fn request_from_a_helper() -> (
+        PairRequestMessage,
+        derec_cryptography::pairing::PairingSecretKeyMaterial,
+        derec_proto::ContactMessage,
+    ) {
+        let request::CreateContactResult {
+            contact_message,
+            secret_key,
+        } = request::create_contact(
+            CHANNEL,
+            ContactMode::InlineKeys,
+            vec![TransportProtocol {
+                uri: "https://initiator.example/derec".to_owned(),
+                protocol: Protocol::Https as i32,
+            }],
+            None,
+        )
+        .expect("create_contact");
+        let secret = secret_key.expect("InlineKeys returns key material");
+
+        let local = LocalFixture::new(1);
+        let advertised = build_communication_info(
+            &HashMap::from([("name".to_owned(), "Bob".to_owned())]),
+            None,
+            local.local().advertisement(),
+        );
+        let request::ProduceResult { envelope, .. } = request::produce(
+            SenderKind::Helper,
+            vec![TransportProtocol {
+                uri: "https://peer.example.com/derec".to_owned(),
+                protocol: Protocol::Https as i32,
+            }],
+            &contact_message,
+            Some(advertised),
+            None,
+        )
+        .expect("produce");
+        let request::ExtractResult { request } =
+            request::extract(&envelope, secret.ecies_secret_key(), None).expect("extract");
+        (request, secret, contact_message)
+    }
+
+    fn assert_free_form_only(info: &HashMap<String, String>) {
+        assert_eq!(info.get("name").map(String::as_str), Some("Bob"));
+        assert!(
+            !info.keys().any(|k| is_reserved_key(k)),
+            "reserved entries must not reach the application: {info:?}"
+        );
+    }
+
+    #[test]
+    fn the_pairing_action_omits_the_reserved_entries() {
+        let (request, _, _) = request_from_a_helper();
+        let local = LocalFixture::new(SECRET_ID);
+
+        let events = on_request(&local.local(), CHANNEL, &request, 0).expect("on_request");
+
+        let [DeRecEvent::ActionRequired { action, .. }] = events.as_slice() else {
+            panic!("expected one ActionRequired, got {events:?}");
+        };
+        let Action::Pairing {
+            peer_communication_info,
+            ..
+        } = action.action()
+        else {
+            panic!("expected a pairing action");
+        };
+        assert_free_form_only(peer_communication_info);
+    }
+
+    #[test]
+    fn pairing_completed_omits_the_reserved_entries_and_the_record_keeps_them() {
+        run_async(async {
+            let (request, secret, contact) = request_from_a_helper();
+            let mut rig = StoreRig::new();
+            rig.secrets
+                .save(
+                    SECRET_ID,
+                    CHANNEL,
+                    SecretValue::PairingSecret(PairingKeyMaterial::from_secret(&secret)),
+                )
+                .await
+                .expect("save pairing secret");
+            rig.secrets
+                .save(SECRET_ID, CHANNEL, SecretValue::PairingContact(contact))
+                .await
+                .expect("save contact");
+            let lf = LocalFixture {
+                own_transports: vec![TransportProtocol {
+                    uri: "https://me.example.com/derec".to_owned(),
+                    protocol: Protocol::Https as i32,
+                }],
+                ..LocalFixture::new(SECRET_ID)
+            };
+            let pairing = PairingConfig {
+                parameter_range: None,
+                lifetime: Timeouts::default().pairing,
+            };
+
+            let events = accept(
+                &mut rig.stores(),
+                &lf.local(),
+                &pairing,
+                CHANNEL,
+                &request,
+                SenderKind::Owner,
+                0,
+            )
+            .await
+            .expect("accept");
+
+            let completed = events
+                .iter()
+                .find_map(|event| match event {
+                    DeRecEvent::PairingCompleted {
+                        peer_communication_info,
+                        ..
+                    } => Some(peer_communication_info),
+                    _ => None,
+                })
+                .expect("PairingCompleted");
+            assert_free_form_only(completed);
+
+            let stored = rig
+                .channels
+                .helpers_matching(SECRET_ID, HelperFilter::default())
+                .await
+                .expect("helpers");
+            let [record] = stored.as_slice() else {
+                panic!("expected one stored helper, got {}", stored.len());
+            };
+            for key in CAPABILITY_KEYS {
+                assert!(
+                    record.communication_info.contains_key(key),
+                    "the stored record keeps {key}"
+                );
+            }
         });
     }
 }

@@ -620,7 +620,7 @@ impl Node {
         threshold: usize,
         events: mpsc::UnboundedSender<TaggedEvent>,
         unserved_https_offer: Option<&str>,
-        key_rotation: bool,
+        key_rotation: KeyRotation,
     ) -> Self {
         let uri = format!("grpc://{addr}");
         let protocol = build_protocol(label, &uri, threshold, unserved_https_offer, key_rotation);
@@ -669,7 +669,7 @@ fn build_protocol(
     uri: &str,
     threshold: usize,
     unserved_https_offer: Option<&str>,
-    key_rotation: bool,
+    key_rotation: KeyRotation,
 ) -> GrpcProtocol {
     let served = TransportProtocol::new(uri.to_owned(), derec_proto::Protocol::Grpc);
     // `with_unsafe_connection(true)` is mandatory here, loopback or not.
@@ -697,11 +697,7 @@ fn build_protocol(
     builder
         .with_threshold(threshold)
         .with_unsafe_connection(true)
-        .with_key_rotation(if key_rotation {
-            KeyRotation::Preferred
-        } else {
-            KeyRotation::Off
-        })
+        .with_key_rotation(key_rotation)
         .build()
         .unwrap_or_else(|e| panic!("[{label}] builder.build() failed: {e}"))
 }
@@ -874,11 +870,27 @@ async fn main() {
         THRESHOLD,
         tx.clone(),
         Some(OWNER_HTTPS_OFFER),
-        true,
+        KeyRotation::Preferred,
     )
     .await;
-    let helper_a = Node::start("helper-a", HELPER_A_ADDR, THRESHOLD, tx.clone(), None, true).await;
-    let helper_b = Node::start("helper-b", HELPER_B_ADDR, THRESHOLD, tx, None, true).await;
+    let helper_a = Node::start(
+        "helper-a",
+        HELPER_A_ADDR,
+        THRESHOLD,
+        tx.clone(),
+        None,
+        KeyRotation::Preferred,
+    )
+    .await;
+    let helper_b = Node::start(
+        "helper-b",
+        HELPER_B_ADDR,
+        THRESHOLD,
+        tx,
+        None,
+        KeyRotation::Preferred,
+    )
+    .await;
 
     let channel_a = pair(&owner, &helper_a, ChannelId(1), &mut bus).await;
     let channel_b = pair(&owner, &helper_b, ChannelId(2), &mut bus).await;
@@ -1239,7 +1251,7 @@ async fn restore_on_a_fresh_device(owner: &Node, recovered: &Secret, version: u3
         &owner.uri,
         THRESHOLD,
         Some(OWNER_HTTPS_OFFER),
-        true,
+        KeyRotation::Preferred,
     );
     device
         .restore(recovered, version, version, &[])

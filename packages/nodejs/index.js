@@ -155,6 +155,26 @@ function protocol_version() {
   return wasm.protocol_version();
 }
 
+function minSupportedProtocolVersion() {
+  return wasm.minSupportedProtocolVersion();
+}
+
+function deprecatedBelowProtocolVersion() {
+  return wasm.deprecatedBelowProtocolVersion();
+}
+
+function parseProtocolVersion(text) {
+  return wasm.parseProtocolVersion(text);
+}
+
+function compareProtocolVersions(a, b) {
+  return wasm.compareProtocolVersions(a, b);
+}
+
+function reservedKeys() {
+  return wasm.reservedKeys();
+}
+
 function generate_replica_id() {
   return wasm.generate_replica_id();
 }
@@ -168,6 +188,11 @@ module.exports = {
   channelFilterMatches,
   advertisedEndpoints,
   protocol_version,
+  minSupportedProtocolVersion,
+  deprecatedBelowProtocolVersion,
+  parseProtocolVersion,
+  compareProtocolVersions,
+  reservedKeys,
   generate_replica_id,
   shareStoreRefusal,
   envelope,

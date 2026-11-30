@@ -145,8 +145,11 @@ const (
 	// Reported before fingerprint verification: there is no point asking a user
 	// to confirm a pairing that cannot be completed.
 	StatusEnum_REPLICA_ID_CONFLICT StatusEnum = 14
-	// The sender's protocol major version, from `DeRecMessage`
-	// `protocolVersionMajor`, is one the recipient does not accept.
+	// The two peers share no protocol version: the sender's protocol major
+	// version, from `DeRecMessage` `protocolVersionMajor`, is one the recipient
+	// does not accept, or, at pairing, the minimum version the peer advertises
+	// in `derec.min_protocol_version` is above the version the recipient
+	// speaks.
 	//
 	// Sent in place of the requested response, of that response's type, once
 	// the request is authenticated; no part of the request is acted on. A

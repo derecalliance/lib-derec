@@ -369,9 +369,13 @@ asked for (unpair ack `"not_required"`), when `timeouts.unpair_ack_secs`
 elapsed without an answer, or when the peer refused the teardown of a
 recovery channel by `restore`, right after `UnpairRejected`.
 
+### Protocol version helpers
+
+`minSupportedProtocolVersion()` and `deprecatedBelowProtocolVersion()` return `{ major, minor }`; `parseProtocolVersion(text)` parses `"major.minor"` and throws `invalid_input` otherwise; `compareProtocolVersions(a, b)` returns `-1`, `0` or `1` and throws on a malformed version. `protocol.effectiveMinProtocolVersion()` resolves to the floor this device advertises. `reservedKeys()` returns the reserved `communication_info` key names (`min_protocol_version`, `protocol_version`, `deprecated_below`, `key_rotation`, `replica_id`). A `PeerVersionChanged` event reports a peer whose stored version was raised, with `from` and `to` as `"major.minor"`; `unsupported_by_peer` (a linked unpair toward a peer below 1.0, or one whose version this device has not yet learned) and `incompatible_key_rotation` are the new error codes.
+
 ### Key rotation
 
-With `withKeyRotation(true)`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, so the setting is the owner's alone (`key_rotation` in a config). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `reason: 'KeyUnavailable'`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. A 0.0.x peer cannot follow a rotated channel: it must upgrade and re-pair.
+With `withKeyRotation('preferred')`, the owner advances each helper channel's key one epoch in every sharing round that reaches the threshold (a round below it advances none), and the replica group channel's key on every publish to replicas. Each step is K(e+1) = HMAC-SHA256(K(e), "derec channel key v1" || be32(e+1)). Rotation is off by default, and off keeps the channel on its current key. The envelope's `sequence` carries the epoch, and peers follow on their own, and a channel advances only when both ends rotate (`key_rotation` in a config is `'off'`, `'preferred'` or `'required'`; `'required'` also refuses to pair with a peer that does not rotate, with code `incompatible_key_rotation`; an unknown name passed to `withKeyRotation` is rejected with code `ffi_bad_proto`, not the `invalid_key_rotation` of the Node and web SDKs). A message under an epoch whose key the device cannot obtain is ignored as `MessageIgnored` with `reason: 'KeyUnavailable'`. A device keeps its newest key and the key of every secret version it still stores, so any kept version restores. The key ring is stored as a secret of kind `3` (`KeyRing`): persist its bytes as given, with any length, beside the kind-`0` shared key. Forward secrecy covers a compromised helper device, or a key alone, plus recorded traffic, and only for epochs older than the oldest key held; the owner and replica devices hold the plaintext secret and the keys of every version they store. No channel a peer before 1.0 holds is rotated: each peer advertises its stance at pairing, and a channel advances only when both ends, and every other replica group member, follow rotation.
 
 #### Primitives on a rotated channel
 
@@ -535,12 +539,13 @@ with `status` and `memo`; it is never answered.
 An inbound `PairRequest` refused under a protocol rule (a parameter range that
 does not overlap this device's, `INCOMPATIBLE_PARAMETER_RANGE`, a replica id
 already in the group, `REPLICA_ID_CONFLICT`, or a protocol major version this
-device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`) is answered with that
+device does not accept, `INCOMPATIBLE_PROTOCOL_VERSION`, or a key-rotation stance that
+refuses this device's, `INCOMPATIBLE_KEY_ROTATION`) is answered with that
 status in every mode and reported as a `PairingRefused` event with `status` and
 `memo`, the reason sent to the requester and written from its side; a
 `PrePairRequest` from such a peer is refused the same way. `error_code`
-(`incompatible_parameter_range`, `replica_id_conflict` or
-`incompatible_protocol_version`) and `message` carry
+(`incompatible_parameter_range`, `replica_id_conflict`,
+`incompatible_protocol_version` or `incompatible_key_rotation`) and `message` carry
 the local reason for logging or display, as on `RequestFailed`; they are never
 sent. `process()` does not reject for it, and no channel is created. The
 requester's `process()` rejects with code `non_ok_status`, whose `status` and
@@ -840,6 +845,18 @@ with the Rust enum.
 this SDK never goes through WASM. A test pins it to the same shared enum
 fixture as `DeRecErrorCategory`.
 
+**An argument the native layer refuses is a `DeRecError` too.** A wrong
+argument count, an integer outside its C type's range (an epoch, a version,
+a channel id), or a value of the wrong type where a string, boolean or byte
+buffer is expected throws `{ category: "ffi", code: "invalid_input",
+message }`. An enum argument (a contact mode, a status, a kind) inside the
+`int32` range is passed to the library, which refuses an unknown value with
+`ffi_invalid_enum`, as in .NET and Go. nodejs does not report these
+uniformly: some of its arguments are refused with category `"wasm"` and
+another code (`decode_error`, `invalid_status`), others with
+`invalid_input`; `compareProtocolVersions` with an out-of-range component
+is `invalid_input` in both.
+
 **Ids are decimal strings in stores, `bigint | number` on `DeRecProtocol`.**
 Store interfaces (`ChannelStore`, `ShareStore`, event fields such as
 `channel_id` / `replica_id`, etc.) use decimal strings for every `u64` id,
@@ -919,7 +936,7 @@ The canonical JSON, shared by every SDK, is:
   "parameter_range": { "min_share_size": 1, "max_share_size": 4096 },
   "auto_accept": { "pairing": true, "store_share": true },
   "auto_respond_on_failure": false,
-  "key_rotation": false,
+  "key_rotation": "off",
   "sharing_after_pairing": true,
   "discovery_after_pairing": false,
   "auto_reply_to": false,
