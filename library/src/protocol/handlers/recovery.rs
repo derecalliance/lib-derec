@@ -2,9 +2,9 @@
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
 use super::super::{
-    ChannelKey, ChannelRequest, CollectedShare, CorruptionReason, DeRecChannelStore, DeRecEvent,
-    DeRecShareStore, DeRecStateStore, DeRecTransport, KeyRing, MissingPolicy, PendingAction,
-    RecoverFailureReason, RecoveryCandidate, RecoveryHelper, now_secs,
+    ChannelKey, ChannelRequest, CollectedShare, CorruptionReason, DeRecEvent, KeyRing,
+    MissingPolicy, PendingAction, RecoverFailureReason, RecoveryCandidate, RecoveryHelper,
+    now_secs,
 };
 use super::NO_SHARE_FOR_VERSION;
 use super::replicas::recovery as replica;
@@ -15,9 +15,13 @@ use crate::extensions::derec_result::DeRecResultExt as _;
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::protocol::context::{Exchange, Local, Round};
-use crate::protocol::obligation;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::stores::{StoreSet, Stores};
+use crate::protocol::types::secret::decode_secret;
 use crate::protocol::types::{ChannelStatus, HelperChannel, HelperFilter, Secret};
+use crate::protocol::{
+    DeRecChannelStore, DeRecShareStore, DeRecStateStore, DeRecTransport, obligation,
+};
 use crate::{
     Error, Result,
     derec_message::current_timestamp,
@@ -61,7 +65,7 @@ use std::collections::{HashMap, HashSet};
 /// collected set: it surfaces as [`DeRecEvent::RecoveryShareRefused`].
 ///
 /// An OK response is checked on its own before it is collected (see
-/// [`response::inspect`]); one that fails surfaces as
+/// [`inspect`]); one that fails surfaces as
 /// [`DeRecEvent::RecoveryShareCorrupted`] and, like a refusal, is not
 /// collected. Before that check ever parses the share, its committed
 /// bytes are measured against this device's own configured
@@ -130,7 +134,7 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
 ///
 /// Only channels whose `peer_role` is [`derec_proto::SenderKind::Helper`]
 /// and whose status is
-/// [`ChannelStatus::Paired`](crate::protocol::types::ChannelStatus::Paired)
+/// [`ChannelStatus::Paired`]
 /// are asked. Replica
 /// channels (`ReplicaSource` / `ReplicaDestination`) are excluded: a
 /// replica syncs whole secrets and holds no VSS share, so it has
@@ -222,7 +226,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
 ///
 /// The share is looked up across every channel linked to the one the
 /// request arrived on (see
-/// [`DeRecChannelStore::link_channel`](crate::protocol::DeRecChannelStore::link_channel)),
+/// [`DeRecChannelStore::link_channel`]),
 /// at the requested version, and the answer carries **one** share: the
 /// first whose `secret_id` matches the request, in the order the share
 /// store returns. With one-to-one links a helper holds at most one share
@@ -740,7 +744,7 @@ fn decode_recovered_secret(outer_bytes: &[u8]) -> Result<Secret> {
         DeRecSecret::decode(outer_bytes).map_err(|e| RecoveryError::MalformedRecoveredSecret {
             source: Box::new(e),
         })?;
-    let secret = Secret::decode(&derec_secret.secret_data).map_err(|e| {
+    let secret = decode_secret(&derec_secret.secret_data).map_err(|e| {
         RecoveryError::MalformedRecoveredSecret {
             source: Box::new(e),
         }
@@ -865,7 +869,7 @@ impl ShareFault {
 /// [`vss::verify`].
 ///
 /// A share that passes can still disagree with the rest of a set — carry a
-/// different commitment or ciphertext — which only [`recover_consistent`]
+/// different commitment or ciphertext — which only [`settle`]
 /// can judge.
 fn inspect(
     secret_id: u64,
@@ -2752,10 +2756,10 @@ mod recovery_ids_tests {
                     &lf.local(),
                     &Exchange {
                         channel_id: ChannelId(WANTED_CHANNEL),
-                        key: &crate::protocol::ChannelKey {
-                            epoch: 0,
-                            key: (crate::types::SharedKey::new([0xB2; 32])).clone(),
-                        },
+                        key: &crate::protocol::ChannelKey::new(
+                            0,
+                            (crate::types::SharedKey::new([0xB2; 32])).clone(),
+                        ),
                         trace_id: 0,
                         obligation: None,
                     },
@@ -2771,6 +2775,7 @@ mod recovery_ids_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::types::secret::encode_secret;
     use crate::protocol::types::{
         HelperInfo, ReplicaInfo, ReplicaRole, Replicas, Secret, UserSecret,
     };
@@ -2784,7 +2789,7 @@ mod tests {
     /// `decode_recovered_secret` is its inverse.
     pub(super) fn encode_protect_wrapping(secret: &Secret) -> Vec<u8> {
         let derec_secret = DeRecSecret {
-            secret_data: secret.encode(),
+            secret_data: encode_secret(secret),
             creation_time: None,
             helper_threshold_for_recovery: 2,
             helper_threshold_for_confirming_share_receipt: 2,

@@ -20,11 +20,11 @@ use super::context::local;
 use super::events::{DeRecEvent, PendingAction};
 use super::obligation::{Obligation, settle};
 use super::stores::borrow_stores;
-use super::traits::{
+use crate::Result;
+use crate::protocol::{
     DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
     DeRecUserSecretStore,
 };
-use crate::Result;
 use derec_proto::StatusEnum;
 use std::collections::HashSet;
 

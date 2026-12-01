@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::io::Read as _;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use derec_library::protocol::types::secret::encode_secret;
 use derec_library::protocol::types::{
     HelperInfo, ReplicaInfo, ReplicaRole, Replicas, Secret, UserSecret,
 };
@@ -61,7 +62,7 @@ fn recovered_secret_decodes_without_the_protocol() {
     };
 
     // The bytes a helper stores / recovery reconstructs into secret_data.
-    let encoded = secret.encode();
+    let encoded = encode_secret(&secret);
 
     // --- independent decoder: version byte → gzip → JSON → base64, no DeRec code ---
     let (&major, payload) = encoded.split_first().expect("non-empty encoding");

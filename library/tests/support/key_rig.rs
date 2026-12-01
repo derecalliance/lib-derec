@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use derec_library::protocol::types::secret::decode_secret;
 use derec_library::protocol::types::{
     ChannelRecord, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole, Secret, SecretValue,
     StateItem, UserSecret,
@@ -442,5 +443,5 @@ pub fn recover(holders: &[(&Party, ChannelId)], version: u32) -> Secret {
             .expect("the shares reconstruct the secret");
     let wrapped = derec_proto::DeRecSecret::decode(recovered.secret_data.as_slice())
         .expect("the reconstruction is a DeRecSecret");
-    Secret::decode(&wrapped.secret_data).expect("the secret decodes")
+    decode_secret(&wrapped.secret_data).expect("the secret decodes")
 }

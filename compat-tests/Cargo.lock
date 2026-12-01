@@ -658,6 +658,7 @@ dependencies = [
  "console_error_panic_hook",
  "derec-cryptography 1.0.0-alpha.1",
  "derec-proto 1.0.0-alpha.1",
+ "derec-types",
  "flate2",
  "getrandom",
  "hmac",
@@ -722,6 +723,18 @@ dependencies = [
  "prost-build",
  "prost-types",
  "serde",
+]
+
+[[package]]
+name = "derec-types"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "derec-proto 1.0.0-alpha.1",
+ "prost",
+ "serde",
+ "subtle",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]

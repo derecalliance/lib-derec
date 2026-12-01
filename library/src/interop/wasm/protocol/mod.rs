@@ -858,7 +858,7 @@ impl DeRecProtocolWasm {
             .remove_expired_channels(older_than_secs)
             .await
             .map_err(js_error_from_lib)?;
-        let decimal: Vec<String> = ids.iter().map(|c| c.0.to_string()).collect();
+        let decimal: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
         serde_wasm_bindgen::to_value(&decimal)
             .map_err(|e| js_error("wasm_serialize_error", e.to_string()))
     }
@@ -963,7 +963,7 @@ impl DeRecProtocolWasm {
                     let _ = Reflect::set(
                         &error,
                         &JsValue::from_str("channel_id"),
-                        &JsValue::from_str(&channel_id.0.to_string()),
+                        &JsValue::from_str(&channel_id.to_string()),
                     );
                 }
                 let settled = Array::new();

@@ -8,9 +8,10 @@
 
 use std::cmp::Ordering;
 
+use crate::Error;
 use crate::interop::ffi::common::utf8_arg;
 use crate::interop::ffi::error::{DeRecError, from_lib_error, success};
-use crate::protocol_version::ProtocolVersion;
+use crate::protocol_version::{self, ProtocolVersion};
 
 #[repr(C)]
 pub struct DeRecProtocolVersion {
@@ -56,21 +57,21 @@ impl From<DeRecProtocolVersion> for ProtocolVersion {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_protocol_version() -> DeRecProtocolVersion {
-    ProtocolVersion::current().into()
+    protocol_version::current().into()
 }
 
 /// The oldest protocol version this SDK accepts from a peer. See
-/// [`ProtocolVersion::min_supported`].
+/// [`protocol_version::min_supported`].
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_protocol_min_supported_version() -> DeRecProtocolVersion {
-    ProtocolVersion::min_supported().into()
+    protocol_version::min_supported().into()
 }
 
 /// The version below which a peer is still accepted but is slated for
-/// removal. See [`ProtocolVersion::deprecated_below`].
+/// removal. See [`protocol_version::deprecated_below`].
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_protocol_deprecated_below() -> DeRecProtocolVersion {
-    ProtocolVersion::deprecated_below().into()
+    protocol_version::deprecated_below().into()
 }
 
 /// Parses `"<major>.<minor>"` from the `text_len` UTF-8 bytes at `text_ptr`.
@@ -98,7 +99,7 @@ pub unsafe extern "C" fn derec_protocol_version_parse(
             error: success(),
             version: version.into(),
         },
-        Err(error) => from_lib_error(error).into(),
+        Err(error) => from_lib_error(Error::from(error)).into(),
     }
 }
 

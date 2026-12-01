@@ -154,7 +154,7 @@ pub fn read_trace_id(envelope_bytes: &[u8]) -> Result<u64, Error> {
 /// On a channel envelope, `sequence` is the epoch of the channel key that
 /// encrypted the payload. A caller driving the protocol through primitives
 /// reads it to pick the key that opens the message: the key it holds at that
-/// epoch, or one derived forward with [`crate::types::ChannelKey::derive`].
+/// epoch, or one derived forward with [`crate::protocol::ChannelKeyDerive::derive`].
 /// The field is not authenticated; a forged value only selects a key that
 /// fails to decrypt.
 pub fn read_sequence(envelope_bytes: &[u8]) -> Result<u32, Error> {

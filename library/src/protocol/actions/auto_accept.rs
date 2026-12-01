@@ -5,14 +5,13 @@
 //! [`AutoAcceptPolicy`](crate::protocol::AutoAcceptPolicy) opts into.
 
 use crate::Result;
-use crate::protocol::DeRecProtocol;
 use crate::protocol::context::local;
 use crate::protocol::events::DeRecEvent;
 use crate::protocol::obligation::{Obligation, settle};
 use crate::protocol::stores::borrow_stores;
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
+use crate::protocol::{
+    DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore,
 };
 
 impl<

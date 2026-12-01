@@ -1798,8 +1798,8 @@ helper re-advertises or the member publishes again.
 The library computes no compatibility status and writes no user-facing
 text. It gives the application the data: each peer's four entries in the
 records the application's channel store holds, and this device's
-`ProtocolVersion::current()`, `effective_min_protocol_version()` and
-`ProtocolVersion::deprecated_below()`, with `str::parse::<ProtocolVersion>()`
+`protocol_version::current()`, `effective_min_protocol_version()` and
+`protocol_version::deprecated_below()`, with `str::parse::<ProtocolVersion>()`
 and `Ord` for the stored `"major.minor"` strings. Look again at start-up,
 after an upgrade, and on `PeerVersionChanged`.
 
@@ -1878,11 +1878,12 @@ through **primitives** keeps the epoch of each channel key it holds and:
 - **sends** with `produce(.., &ChannelKey::new(epoch, key), ..)`; every
   channel-encrypted `produce` takes a `ChannelKey`;
 - **receives** by reading the envelope's epoch with `read_sequence`, using the
-  key it holds at that epoch or deriving it forward with `ChannelKey::derive`,
-  then calling `extract` with the key alone.
+  key it holds at that epoch or deriving it forward with `derive` from the
+  `ChannelKeyDerive` trait, then calling `extract` with the key alone.
 
 ```rust,ignore
 use derec_library::derec_message::read_sequence;
+use derec_library::protocol::ChannelKeyDerive;
 use derec_library::types::{ChannelKey, SharedKey};
 
 let k0 = ChannelKey::new(0, SharedKey::new(pairing_key_bytes));
@@ -1893,7 +1894,7 @@ let request = request::extract(&envelope_bytes, key.key())?;
 ```
 
 `derive` refuses an epoch below the key's own, since the chain only runs
-forward, and an epoch more than `ChannelKey::MAX_DERIVE_STEPS` (512) above
+forward, and an epoch more than `ChannelKeyDerive::MAX_DERIVE_STEPS` (512) above
 it, which bounds the work a forged `sequence` can cause. To follow a channel
 further, keep the newest key you derived and derive from it. Primitives do not
 retain or prune keys: an application that answers requests about older secret
@@ -1977,12 +1978,12 @@ so implementations need no internal synchronization:
 
 | Trait | Stores |
 |-------|--------|
-| [`DeRecChannelStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecChannelStore.html) | Helper channels (keyed by `channel_id`), replica-group members (keyed by `replica_id`), and the channel-link graph. |
-| [`DeRecShareStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecShareStore.html) | Encoded share entries keyed by `(secret_id, channel_id, version)` — the `secret_id` *argument*, which is the partition every load filters by. `Share::secret_id` is a different value and routinely differs from it; see below. |
-| [`DeRecSecretStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecSecretStore.html) | Per-channel cryptographic material (shared keys, pairing secrets, pairing contacts, and the channel key ring, `SecretKind::KeyRing`, whose bytes are opaque and variable-length). |
-| [`DeRecUserSecretStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecUserSecretStore.html) | The latest user-facing secret snapshot per `secret_id` — what the next publish sends, including the one a completed pairing starts. |
-| [`DeRecStateStore`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecStateStore.html) | In-flight orchestrator state: verification challenges, recovery accumulators, pending unpairs, the active sharing round and catch-up. Must be durable in any deployment that can restart mid-flow. |
-| [`DeRecTransport`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecTransport.html) | Outbound envelope delivery to peers. |
+| [`DeRecChannelStore`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecChannelStore.html) | Helper channels (keyed by `channel_id`), replica-group members (keyed by `replica_id`), and the channel-link graph. |
+| [`DeRecShareStore`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecShareStore.html) | Encoded share entries keyed by `(secret_id, channel_id, version)` — the `secret_id` *argument*, which is the partition every load filters by. `Share::secret_id` is a different value and routinely differs from it; see below. |
+| [`DeRecSecretStore`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecSecretStore.html) | Per-channel cryptographic material (shared keys, pairing secrets, pairing contacts, and the channel key ring, `SecretKind::KeyRing`, whose bytes are opaque and variable-length). |
+| [`DeRecUserSecretStore`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecUserSecretStore.html) | The latest user-facing secret snapshot per `secret_id` — what the next publish sends, including the one a completed pairing starts. |
+| [`DeRecStateStore`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecStateStore.html) | In-flight orchestrator state: verification challenges, recovery accumulators, pending unpairs, the active sharing round and catch-up. Must be durable in any deployment that can restart mid-flow. |
+| [`DeRecTransport`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecTransport.html) | Outbound envelope delivery to peers. |
 
 Each trait's rustdoc states its contract, idempotency expectations, and the
 security classification of the data it holds (`DeRecSecretStore` content is
@@ -2035,7 +2036,7 @@ so a helper holds at most two versions of a secret.
 
 The owner chooses it by asking its share store once per sharing round,
 before anything is sent, through
-[`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecShareStore.html#tymethod.keep_version)`(secret_id, version)`,
+[`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecShareStore.html#tymethod.keep_version)`(secret_id, version)`,
 where `version` is the version about to be distributed. Every round asks,
 whether the application started it with `ProtectSecret` or the library did
 (the pair-completion publish, and the publish when a `NoKeys` helper's
@@ -2085,7 +2086,10 @@ keeps its older versions, and so does this device.
 `DeRecTransport::send` receives *every* endpoint a peer advertised and leaves
 the choice among them to you, because only your application knows which of its
 transports are healthy, cheap, or currently reachable. Try them in the peer's
-order, stop at the first success, and fail only when none worked. Taking
+order, stop at the first success, and fail only when none worked: with
+`TransportError::SendFailed`, or `TransportError::Backend` to carry the cause.
+Either reaches the application as `Error::TransportSendFailed`, except that a
+library `Error` carried in `Backend` arrives as itself. Taking
 `endpoints[0]` alone gives up the failover the list exists to provide.
 
 Do not deliver to every endpoint. They all address the same peer, so a fan-out
@@ -2179,7 +2183,7 @@ failed request, answered and reported as `RequestFailed`; see
 ## Async and executors
 
 Storage and transport methods return type-erased futures
-([`SecretStoreFuture`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/type.SecretStoreFuture.html)
+([`SecretStoreFuture`](https://docs.rs/derec-library/latest/derec_library/protocol/type.SecretStoreFuture.html)
 and friends). No specific executor is prescribed:
 
 - **Native targets** — futures are `Send`, so they can be spawned on
@@ -2220,7 +2224,7 @@ for full TypeScript examples.
 
 The protocol is transport-agnostic. The `TransportProtocol` value carried in
 contact and pairing messages identifies the peer endpoint; the application's
-[`DeRecTransport`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecTransport.html)
+[`DeRecTransport`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecTransport.html)
 implementation decides how to deliver bytes (HTTPS, gRPC, WebSocket, message
 queue, custom relay, …).
 
@@ -2353,7 +2357,7 @@ Every SDK exposes the same correlation primitive: `Envelope.ReadTraceId`
 > [Transports](https://derec-alliance.gitbook.io/docs/protocol-specification/transports)
 > in the DeRec documentation.
 
-[transport-doc]: https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecTransport.html
+[transport-doc]: https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecTransport.html
 
 ### Updating channel info post-pairing
 

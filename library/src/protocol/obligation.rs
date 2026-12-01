@@ -41,6 +41,7 @@ use crate::protocol::context::Local;
 use crate::protocol::events::{
     Action, DeRecEvent, FailedRequest, PendingAction, PendingActionKind, ReplyTarget,
 };
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::ReplicaFilter;
 use crate::protocol::{ChannelKey, DeRecTransport};
@@ -399,7 +400,10 @@ pub(crate) async fn deliver<T: DeRecTransport>(
     {
         return Ok(());
     }
-    transport.send(endpoints, envelope).await
+    transport
+        .send(endpoints, envelope)
+        .await
+        .map_err(Error::from)
 }
 
 /// Whether a response to `obligation` was handed to the transport.
@@ -547,7 +551,7 @@ pub(crate) async fn settle<S: StoreSet>(
         .await
     {
         Ok(Some(ring)) => match key {
-            Some(key) => ring.key_at(key.epoch),
+            Some(key) => ring.key_at(key.epoch()),
             None => Some(ring.current()),
         },
         Ok(None) | Err(_) => None,

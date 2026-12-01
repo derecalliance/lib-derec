@@ -11,7 +11,7 @@
 //! and stamps its epoch into the envelope's `sequence`. Each `extract` takes
 //! the key alone: read the epoch with [`crate::derec_message::read_sequence`],
 //! then use the key held at that epoch or derive it forward with
-//! [`crate::types::ChannelKey::derive`].
+//! [`crate::protocol::ChannelKeyDerive::derive`].
 //!
 //! The primitives keep no state. Tracking each channel's newest epoch, and
 //! the keys older secret versions travelled under, is the caller's job; the

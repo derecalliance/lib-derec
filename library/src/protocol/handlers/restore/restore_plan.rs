@@ -94,10 +94,7 @@ impl RestorePlan {
                 peer_role: SenderKind::Helper,
                 weight: h.effective_weight(),
             },
-            ChannelKey {
-                epoch: h.key_epoch,
-                key: shared_key,
-            },
+            ChannelKey::new(h.key_epoch, shared_key),
         ));
         Ok(())
     }

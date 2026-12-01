@@ -3,17 +3,16 @@
 
 //! Recovery and replica version-check timeouts.
 
-use crate::protocol::DeRecProtocol;
 use crate::protocol::context::local;
 use crate::protocol::events::{DeRecEvent, RecoverFailureReason};
 use crate::protocol::handlers::recovery;
 use crate::protocol::handlers::replicas::discovery;
 use crate::protocol::stores::borrow_stores;
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
 use crate::protocol::types::{StateItem, StateKey, StateKind};
+use crate::protocol::{
+    DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore,
+};
 use crate::types::ChannelId;
 
 #[cfg(target_arch = "wasm32")]

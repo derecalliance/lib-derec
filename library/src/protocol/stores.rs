@@ -14,7 +14,7 @@
 //! ignores the rest; the shape of a handler signature no longer encodes
 //! which stores it happens to use today.
 
-use super::{
+use crate::protocol::{
     DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
     DeRecUserSecretStore,
 };

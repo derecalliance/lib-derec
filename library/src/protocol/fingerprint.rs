@@ -11,10 +11,6 @@
 use super::DeRecProtocol;
 use super::context::local;
 use super::stores::borrow_stores;
-use super::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
 #[cfg(target_arch = "wasm32")]
@@ -23,6 +19,10 @@ use crate::primitives::pairing::{self, PairingError};
 use crate::protocol::handlers::pairing::claim_own_member;
 use crate::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, ExpiredChannelCleanup, ReplicaFilter, Target,
+};
+use crate::protocol::{
+    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
+    DeRecUserSecretStore,
 };
 use crate::transport::TransportPolicy;
 #[cfg(not(target_arch = "wasm32"))]
@@ -323,7 +323,7 @@ impl<
     /// The scheme policy this protocol applies to every transport endpoint
     /// that reaches it. Built from
     /// [`DeRecProtocolBuilder::with_unsafe_connection`](crate::protocol::DeRecProtocolBuilder::with_unsafe_connection); see
-    /// [`TransportPolicy`](crate::transport::TransportPolicy).
+    /// [`TransportPolicy`].
     pub(crate) fn transport_policy(&self) -> TransportPolicy {
         TransportPolicy::new(self.unsafe_connection)
     }

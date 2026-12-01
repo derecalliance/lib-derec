@@ -52,10 +52,7 @@
 //! Absent `CommunicationInfo` implies no reserved entries; replica
 //! pairings are refused up-front by the missing-id check.
 
-use super::super::{
-    DeRecChannelStore, DeRecEvent, DeRecSecretStore, IgnoreReason, SecretKind, SecretValue,
-    now_secs,
-};
+use super::super::{DeRecEvent, IgnoreReason, SecretKind, SecretValue, now_secs};
 use crate::error_codes::classify;
 use crate::extensions::advertised_endpoints::AdvertisedEndpoints as _;
 use crate::extensions::channel_store::ChannelStoreExt as _;
@@ -71,8 +68,8 @@ use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{
     ChannelQuery, ChannelStatus, HelperFilter, MissingPolicy, ReplicaFilter, ReplicaRole,
 };
-use crate::protocol::{PendingActionKind, obligation};
-use crate::protocol_version::ProtocolVersion;
+use crate::protocol::{DeRecChannelStore, DeRecSecretStore, PendingActionKind, obligation};
+use crate::protocol_version::{self, ProtocolVersion};
 use crate::types::ReplicaId;
 use crate::{
     Error, Result,
@@ -110,7 +107,7 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
     inbound_trace_id: u64,
     peer_version: ProtocolVersion,
 ) -> Result<Vec<DeRecEvent>> {
-    let incompatible = (!ProtocolVersion::accepts(peer_version.major)).then_some(
+    let incompatible = (!protocol_version::accepts(peer_version.major)).then_some(
         Error::IncompatibleProtocolVersion {
             peer_major: peer_version.major,
             peer_minor: peer_version.minor,
@@ -566,7 +563,7 @@ pub(in crate::protocol) fn own_communication_info(local: &Local<'_>) -> HashMap<
 
 /// Record a pairing this device *initiates*, until its response arrives.
 ///
-/// Every kind writes the same `Pending` [`HelperChannel`] placeholder at the
+/// Every kind writes the same `Pending` [`HelperChannel`](crate::protocol::types::HelperChannel) placeholder at the
 /// contact's channel, carrying the peer's role, the endpoints and the
 /// `communication_info` to record for it. That is all the response handler
 /// needs: the local kind is the counterpart of the peer's, and a replica

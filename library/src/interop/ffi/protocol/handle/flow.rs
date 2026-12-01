@@ -79,7 +79,7 @@ pub struct DeRecProtocolEventsResult {
     pub error: DeRecError,
     /// UTF-8 JSON array of events. See [`crate::interop::ffi::protocol::events`]
     /// for the per-variant shape. Caller releases via
-    /// [`crate::interop::ffi::derec_free_buffer`].
+    /// [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
     pub events_json: DeRecBuffer,
 }
 
@@ -95,7 +95,7 @@ pub struct DeRecProtocolRestoreResult {
     pub events_json: DeRecBuffer,
     /// UTF-8 JSON array of decimal-string channel ids. Non-empty only when
     /// `error.code` is `DEREC_CODE_RESTORE_CONFLICT`. Caller releases via
-    /// [`crate::interop::ffi::derec_free_buffer`].
+    /// [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
     pub conflicting_channel_ids_json: DeRecBuffer,
 }
 
@@ -457,7 +457,7 @@ pub unsafe extern "C" fn derec_protocol_restore(
         Err(e) => {
             let conflicting = match &e {
                 Error::Restore(RestoreError::Conflict(ids)) => {
-                    let ids: Vec<String> = ids.iter().map(|c| c.0.to_string()).collect();
+                    let ids: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
                     vec_into_buffer(serde_json::to_vec(&ids).expect("a list of strings serializes"))
                 }
                 _ => empty_buffer(),

@@ -171,15 +171,18 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::protocol::{
+    ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore, SecretStoreFuture, ShareStoreFuture, StateStoreFuture,
+    TransportFuture,
+};
 use crate::{
     Error,
     interop::secret_batch,
     protocol::{
-        error::{ChannelStoreError, Refusal, SecretStoreError, ShareStoreError, StateStoreError},
-        traits::{
-            ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore,
-            DeRecStateStore, DeRecTransport, DeRecUserSecretStore, SecretStoreFuture,
-            ShareStoreFuture, StateStoreFuture, TransportFuture,
+        error::{
+            ChannelStoreError, Refusal, SecretStoreError, ShareStoreError, StateStoreError,
+            TransportError,
         },
         types::{
             ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, HelperFilter, MissingPolicy,
@@ -301,7 +304,7 @@ impl DeRecSecretStore for JsSecretStore {
     ) -> SecretStoreFuture<'_, Option<SecretValue>> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         let kind_num = kind as u32;
         Box::pin(async move {
             let args = Array::new();
@@ -330,7 +333,7 @@ impl DeRecSecretStore for JsSecretStore {
     ) -> SecretStoreFuture<'_, Vec<(ChannelId, SecretValue)>> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let ids_vec: Vec<String> = channel_ids.iter().map(|c| c.0.to_string()).collect();
+        let ids_vec: Vec<String> = channel_ids.iter().map(|c| c.to_string()).collect();
         let requested = channel_ids.to_vec();
         let kind_num = kind as u32;
         Box::pin(async move {
@@ -367,7 +370,7 @@ impl DeRecSecretStore for JsSecretStore {
     ) -> SecretStoreFuture<'_, ()> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         Box::pin(async move {
             let (kind_num, bytes) = encode_secret_value(&value)?;
             let js_bytes = Uint8Array::from(bytes.as_slice());
@@ -397,7 +400,7 @@ impl DeRecSecretStore for JsSecretStore {
             for (channel_id, value) in &entries {
                 let (kind_num, bytes) = encode_secret_value(value)?;
                 let triple = Array::new();
-                triple.push(&JsValue::from_str(&channel_id.0.to_string()));
+                triple.push(&JsValue::from_str(&channel_id.to_string()));
                 triple.push(&JsValue::from_f64(kind_num as f64));
                 triple.push(&Uint8Array::from(bytes.as_slice()));
                 triples.push(&triple);
@@ -422,7 +425,7 @@ impl DeRecSecretStore for JsSecretStore {
     ) -> SecretStoreFuture<'_, ()> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         let kind_num = kind as u32;
         Box::pin(async move {
             let args = Array::new();
@@ -448,7 +451,7 @@ impl DeRecSecretStore for JsSecretStore {
         let pairs = Array::new();
         for &(channel_id, kind) in entries {
             let pair = Array::new();
-            pair.push(&JsValue::from_str(&channel_id.0.to_string()));
+            pair.push(&JsValue::from_str(&channel_id.to_string()));
             pair.push(&JsValue::from_f64(kind as u32 as f64));
             pairs.push(&pair);
         }
@@ -495,11 +498,11 @@ pub struct JsChannelStore(pub JsValue);
 /// interface takes. `replicaId == "0"` addresses the helper channel.
 fn query_key(query: ChannelQuery) -> (String, String) {
     match query {
-        ChannelQuery::Helper { channel_id } => (channel_id.0.to_string(), "0".to_owned()),
+        ChannelQuery::Helper { channel_id } => (channel_id.to_string(), "0".to_owned()),
         ChannelQuery::Replica {
             channel_id,
             replica_id,
-        } => (channel_id.0.to_string(), replica_id.0.to_string()),
+        } => (channel_id.to_string(), replica_id.to_string()),
     }
 }
 
@@ -507,8 +510,8 @@ fn query_key(query: ChannelQuery) -> (String, String) {
 /// caller cannot save one under the wrong key.
 fn record_key(record: &ChannelRecord) -> (String, String) {
     match record {
-        ChannelRecord::Helper(h) => (h.channel_id.0.to_string(), "0".to_owned()),
-        ChannelRecord::Replica(r) => (r.channel_id.0.to_string(), r.replica_id.0.to_string()),
+        ChannelRecord::Helper(h) => (h.channel_id.to_string(), "0".to_owned()),
+        ChannelRecord::Replica(r) => (r.channel_id.to_string(), r.replica_id.to_string()),
     }
 }
 
@@ -756,8 +759,8 @@ impl DeRecChannelStore for JsChannelStore {
     ) -> ChannelStoreFuture<'_, ()> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let a_str = a.0.to_string();
-        let b_str = b.0.to_string();
+        let a_str = a.to_string();
+        let b_str = b.to_string();
         Box::pin(async move {
             let args = Array::new();
             args.push(&JsValue::from_str(&secret_str));
@@ -779,7 +782,7 @@ impl DeRecChannelStore for JsChannelStore {
     ) -> ChannelStoreFuture<'_, Vec<ChannelId>> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         Box::pin(async move {
             let args = Array::new();
             args.push(&JsValue::from_str(&secret_str));
@@ -798,9 +801,9 @@ impl DeRecChannelStore for JsChannelStore {
                     ))
                 })?;
                 let id = s
-                    .parse::<u64>()
+                    .parse::<ChannelId>()
                     .map_err(|e| ChannelStoreError::Backend(box_err(e.to_string())))?;
-                result.push(ChannelId(id));
+                result.push(id);
             }
             Ok(result)
         })
@@ -918,7 +921,7 @@ impl DeRecShareStore for JsShareStore {
     ) -> ShareStoreFuture<'_, Vec<Share>> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         let versions_vec: Vec<u32> = versions.to_vec();
         Box::pin(async move {
             let js_versions = Array::new();
@@ -975,7 +978,7 @@ impl DeRecShareStore for JsShareStore {
     ) -> ShareStoreFuture<'_, ()> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         Box::pin(async move {
             let args = Array::new();
             args.push(&JsValue::from_str(&secret_str));
@@ -1001,7 +1004,7 @@ impl DeRecShareStore for JsShareStore {
             let pairs = Array::new();
             for (channel_id, share) in &entries {
                 let pair = Array::new();
-                pair.push(&JsValue::from_str(&channel_id.0.to_string()));
+                pair.push(&JsValue::from_str(&channel_id.to_string()));
                 pair.push(&share_to_js(share));
                 pairs.push(&pair);
             }
@@ -1025,7 +1028,7 @@ impl DeRecShareStore for JsShareStore {
     ) -> ShareStoreFuture<'_, Vec<(ChannelId, Share)>> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let ids_vec: Vec<String> = channel_ids.iter().map(|c| c.0.to_string()).collect();
+        let ids_vec: Vec<String> = channel_ids.iter().map(|c| c.to_string()).collect();
         let versions_vec: Vec<u32> = versions.to_vec();
         Box::pin(async move {
             let js_ids = Array::new();
@@ -1052,14 +1055,14 @@ impl DeRecShareStore for JsShareStore {
                 let channel_id = pair
                     .get(0)
                     .as_string()
-                    .and_then(|id| id.parse::<u64>().ok())
+                    .and_then(|id| id.parse::<ChannelId>().ok())
                     .ok_or_else(|| {
                         ShareStoreError::Backend(box_err(
                             "loadMany entries must be [channelId: decimal string, share]"
                                 .to_string(),
                         ))
                     })?;
-                result.push((ChannelId(channel_id), share_from_js(&pair.get(1))?));
+                result.push((channel_id, share_from_js(&pair.get(1))?));
             }
             Ok(result)
         })
@@ -1072,7 +1075,7 @@ impl DeRecShareStore for JsShareStore {
     ) -> ShareStoreFuture<'_, Vec<Share>> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let ids_vec: Vec<String> = channel_ids.iter().map(|c| c.0.to_string()).collect();
+        let ids_vec: Vec<String> = channel_ids.iter().map(|c| c.to_string()).collect();
         Box::pin(async move {
             let js_ids = Array::new();
             for id in &ids_vec {
@@ -1102,7 +1105,7 @@ impl DeRecShareStore for JsShareStore {
     ) -> ShareStoreFuture<'_, ()> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         Box::pin(async move {
             let args = Array::new();
             args.push(&JsValue::from_str(&secret_str));
@@ -1124,7 +1127,7 @@ impl DeRecShareStore for JsShareStore {
     ) -> ShareStoreFuture<'_, ()> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         let versions_vec: Vec<u32> = versions.to_vec();
         Box::pin(async move {
             let js_versions = Array::new();
@@ -1158,7 +1161,7 @@ impl DeRecShareStore for JsShareStore {
                 js_versions.push(&JsValue::from_f64(f64::from(*v)));
             }
             let pair = Array::new();
-            pair.push(&JsValue::from_str(&channel_id.0.to_string()));
+            pair.push(&JsValue::from_str(&channel_id.to_string()));
             pair.push(&js_versions);
             pairs.push(&pair);
         }
@@ -1207,7 +1210,7 @@ impl DeRecShareStore for JsShareStore {
     ) -> ShareStoreFuture<'_, ()> {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
-        let channel_str = channel_id.0.to_string();
+        let channel_str = channel_id.to_string();
         Box::pin(async move {
             let args = Array::new();
             args.push(&JsValue::from_str(&secret_str));
@@ -1393,9 +1396,7 @@ impl DeRecTransport for JsTransport {
         for endpoint in endpoints {
             let Some(protocol) = super::protocol_discriminant_to_name(endpoint.protocol) else {
                 return Box::pin(async move {
-                    Err(Error::InvalidInput(
-                        "unknown transport protocol discriminant",
-                    ))
+                    Err(invalid_input("unknown transport protocol discriminant"))
                 });
             };
             js_endpoints.push(EndpointJs {
@@ -1409,25 +1410,31 @@ impl DeRecTransport for JsTransport {
             // The whole set, in the peer's order. Which to dial, and whether
             // to fall back, is the JS implementation's choice.
             let endpoints_js = serde_wasm_bindgen::to_value(&js_endpoints)
-                .map_err(|_| Error::InvalidInput("failed to serialize endpoints"))?;
+                .map_err(|_| invalid_input("failed to serialize endpoints"))?;
             let js_message = Uint8Array::from(message.as_slice());
             let args = Array::new();
             args.push(&endpoints_js);
             args.push(&js_message);
             let promise_val = call_method(&obj, "send", &args)
-                .map_err(|_| Error::InvalidInput("transport.send call failed"))?;
+                .map_err(|_| invalid_input("transport.send call failed"))?;
             resolve_promise(promise_val)
                 .await
-                .map_err(|_| Error::TransportSendFailed)?;
+                .map_err(|_| TransportError::SendFailed)?;
             Ok(())
         })
     }
 }
 
+/// A failure of the transport adapter itself, carried as the library error it
+/// reports to the application.
+fn invalid_input(message: &'static str) -> TransportError {
+    TransportError::Backend(Box::new(Error::InvalidInput(message)))
+}
+
 /// The serializable projections of [`StateKey`] / [`StateItem`] are shared
 /// with the FFI store shim and every out-of-process backend, so the JSON
 /// contract cannot drift between them.
-use crate::protocol::types::state_record::{StateItemRecord, StateKeyRecord};
+use derec_types::models::{StateItemRecord, StateKeyRecord};
 
 fn state_kind_to_u32(kind: StateKind) -> u32 {
     match kind {

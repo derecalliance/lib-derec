@@ -3,7 +3,8 @@
 
 //! A `DeRecTransport` that delivers envelopes as unary gRPC calls.
 
-use derec_library::protocol::{DeRecTransport, TransportFuture};
+use derec_library::Error;
+use derec_library::protocol::{DeRecTransport, TransportError, TransportFuture};
 use derec_proto::{DeRecMessage, TransportProtocol};
 use prost::Message as _;
 
@@ -54,7 +55,7 @@ impl DeRecTransport for GrpcTransport {
 
         Box::pin(async move {
             let envelope = DeRecMessage::decode(message.as_slice())
-                .map_err(derec_library::Error::ProtobufDecode)?;
+                .map_err(|error| TransportError::Backend(Box::new(Error::ProtobufDecode(error))))?;
 
             let mut last_failure = None;
 
@@ -74,13 +75,11 @@ impl DeRecTransport for GrpcTransport {
             }
 
             // Delivery to any one endpoint is success, so an error here means
-            // every one of them failed.
-            let _detail = last_failure.unwrap_or_else(|| "no endpoints offered".to_owned());
+            // every one of them failed. The last failure travels as the cause.
+            let detail = last_failure.unwrap_or_else(|| "no endpoints offered".to_owned());
             #[cfg(feature = "logging")]
-            tracing::warn!(error = %_detail, "grpc delivery failed on every endpoint");
-            Err(derec_library::Error::InvalidInput(
-                "grpc transport unreachable on every advertised endpoint",
-            ))
+            tracing::warn!(error = %detail, "grpc delivery failed on every endpoint");
+            Err(TransportError::Backend(detail.into()))
         })
     }
 }

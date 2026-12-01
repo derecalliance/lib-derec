@@ -1091,7 +1091,7 @@ App-side responsibilities (mirrors the other SDKs):
   other version. An answer equal to or greater than the version being shared
   fails the round with `DeRecCode.InvalidKeepVersion` (67) before anything is
   sent; see
-  [`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecShareStore.html#tymethod.keep_version).
+  [`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecShareStore.html#tymethod.keep_version).
 - After pairing, link old↔new channel IDs on the helper side
   (`channelStore.LinkChannel(secretId, oldId, newId)`) so recovery can fan
   out on the new pair while still surfacing shares stored under the old one.

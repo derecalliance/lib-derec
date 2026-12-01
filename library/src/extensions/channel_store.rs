@@ -80,7 +80,7 @@ pub(crate) trait ChannelStoreExt: DeRecChannelStore {
     /// see.
     ///
     /// Nor does it police the `secret_id` partition: a
-    /// [`ReplicaMember`](crate::protocol::types::ReplicaMember) does not carry
+    /// [`ReplicaMember`] does not carry
     /// its own `secret_id` — that is the key it is stored under — so a store
     /// that leaked rows across partitions would pass too.
     async fn replicas_matching(
@@ -326,7 +326,7 @@ pub(crate) fn filter_reply_to(
 ///
 /// `body` answers the request `obligation` stands for, with `status` and
 /// `memo`, the result `body` carries; it is
-/// sent through [`deliver`](crate::protocol::obligation::deliver), so a
+/// sent through [`deliver`], so a
 /// request is never answered twice.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_channel_message<Ch: DeRecChannelStore, T: DeRecTransport>(
@@ -397,10 +397,10 @@ fn retain_matching<T>(rows: Vec<T>, listing: &str, keep: impl Fn(&T) -> bool) ->
 mod defiant_store_tests {
     use super::*;
     use crate::protocol::tests::{InMemChannelStore, run_async};
-    use crate::protocol::traits::{ChannelStoreFuture, DeRecChannelStore};
     use crate::protocol::types::{
         ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole,
     };
+    use crate::protocol::{ChannelStoreFuture, DeRecChannelStore};
     use crate::types::ReplicaId;
     use derec_proto::Protocol;
     use std::collections::HashMap;
@@ -683,7 +683,7 @@ mod send_channel_message_tests {
                 SECRET_ID,
                 CHANNEL,
                 body,
-                &ChannelKey { epoch: 0, key: KEY },
+                &ChannelKey::new(0, KEY),
                 0,
                 TransportPolicy::new(false),
                 &[],
@@ -728,7 +728,7 @@ mod send_channel_message_tests {
                 .await
                 .expect("seed channel");
             let transport = RecordingTransport::default();
-            let key = ChannelKey { epoch: 3, key: KEY };
+            let key = ChannelKey::new(3, KEY);
             let body = MessageBody::UpdateChannelInfoResponse(
                 derec_proto::UpdateChannelInfoResponseMessage {
                     result: Some(derec_proto::DeRecResult::ok()),
@@ -756,7 +756,7 @@ mod send_channel_message_tests {
             let sent = transport.sent_envelopes();
             let envelope = derec_proto::DeRecMessage::decode(sent[0].as_slice()).expect("decode");
             assert_eq!(envelope.sequence, 3);
-            crate::derec_message::extract_inner_message(&envelope.message, &key.key)
+            crate::derec_message::extract_inner_message(&envelope.message, key.key())
                 .expect("the epoch-3 key opens the envelope");
         });
     }

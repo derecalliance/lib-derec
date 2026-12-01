@@ -1719,7 +1719,7 @@ public sealed class DeRecProtocol : IDisposable
 
     /// <summary>
     /// Mirrors <c>CHANNEL_RECORD_SCHEMA_VERSION</c> in
-    /// <c>library/src/protocol/types/mod.rs</c>. Stamped on every record this
+    /// <c>types/src/models/channel/mod.rs</c>. Stamped on every record this
     /// bridge encodes.
     /// </summary>
     /// <remarks>

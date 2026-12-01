@@ -416,7 +416,7 @@ pub fn recover(
 /// Both sides of recovery read a share the same way — the helper answering
 /// a request and the owner consuming the answer — so the empty-check and the
 /// two decodes live here rather than once per side. Says nothing about
-/// *which* share this is; that is [`DeRecShareExt::validate`].
+/// *which* share this is; that is [`DeRecShareExt::validate`](crate::extensions::derec_share::DeRecShareExt::validate).
 fn read_committed_share(bytes: &[u8]) -> Result<(CommittedDeRecShare, DeRecShare), Error> {
     if bytes.is_empty() {
         #[cfg(feature = "logging")]

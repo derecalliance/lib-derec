@@ -28,7 +28,6 @@ use crate::derec_message::{DeRecMessageBuilder, apply_trace_id, current_timestam
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::primitives::sharing::request::SHARE_ALGORITHM_REPLICA_SECRET;
 use crate::primitives::unpairing::request;
-use crate::protocol::ChannelKey;
 use crate::protocol::context::Local;
 use crate::protocol::peer_capabilities::PeerCapabilities;
 use crate::protocol::stores::{StoreSet, Stores};
@@ -37,7 +36,7 @@ use crate::protocol::types::{
     ReplicaRole, ReplicaSecretPayload, Secret,
 };
 use crate::protocol::{
-    DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecShareStore, DeRecTransport,
+    ChannelKey, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecShareStore, DeRecTransport,
     DeRecUserSecretStore, SecretKind,
 };
 use crate::types::{ChannelId, ReplicaId};
@@ -254,7 +253,11 @@ async fn send_farewell<S: StoreSet>(
         .build()?
         .encode_to_vec();
     let envelope = apply_trace_id(&envelope, trace_id)?;
-    stores.transport.send(&member.transports, envelope).await
+    stores
+        .transport
+        .send(&member.transports, envelope)
+        .await
+        .map_err(Error::from)
 }
 
 /// What an arriving roster means for members already flagged as leaving.
@@ -536,6 +539,7 @@ async fn drop_member<S: StoreSet>(
 mod tests {
     use super::*;
     use crate::derec_message::extract_inner_message;
+    use crate::protocol::TransportError;
     use crate::protocol::tests::{InMemChannelStore, InMemSecretStore, StoreRig, run_async};
     use crate::protocol::tests::{
         InMemPersistedStateStore, InMemShareStore, InMemUserSecretStore, LocalFixture,
@@ -545,9 +549,9 @@ mod tests {
         HelperChannel, HelperFilter, ReplicaFilter, SecretValue, Share, UserSecret, UserSecrets,
     };
     use crate::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
+    use crate::protocol::{DeRecFlow, now_secs};
     use crate::protocol::{
-        DeRecFlow, DeRecSecretStore, DeRecShareStore, DeRecUserSecretStore, TransportFuture,
-        now_secs,
+        DeRecSecretStore, DeRecShareStore, DeRecUserSecretStore, TransportFuture,
     };
     use crate::types::SharedKey;
     use derec_proto::{DeRecMessage, Protocol, SenderKind, TransportProtocol};
@@ -1816,7 +1820,7 @@ mod tests {
             let uri = endpoints[0].uri.clone();
             self.attempts.lock().unwrap().push(uri.clone());
             Box::pin(future::ready(if uri == LEAVING {
-                Err(Error::InvalidInput("member unreachable"))
+                Err(TransportError::SendFailed)
             } else {
                 Ok(())
             }))

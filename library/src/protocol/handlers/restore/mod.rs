@@ -4,7 +4,7 @@
 //! Post-recovery rebuild handler.
 //!
 //! Takes a [`Secret`] handed up by a
-//! [`DeRecEvent::SecretRecovered`](super::super::DeRecEvent::SecretRecovered)
+//! [`DeRecEvent::SecretRecovered`]
 //! event and reseats the protocol's `secret_id` namespace from it:
 //! writes canonical helper channel records (or keeps the recovery channels
 //! the application names in their place), commits the user-secret snapshot
@@ -43,16 +43,18 @@
 //! that. See [`restore`] for why.
 
 use super::super::{
-    DeRecChannelStore, DeRecEvent, DeRecStateStore, DeRecUserSecretStore, StateItem, StateKey,
-    UnpairAck,
+    DeRecEvent, StateItem, StateKey, UnpairAck,
     types::{
         ChannelRecord, ChannelStatus, HelperChannel, KeepRecoveryChannel, Secret, UserSecrets,
     },
 };
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::protocol::context::{Local, Round};
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::stores::{StoreSet, Stores};
-use crate::protocol::{ChannelKey, KeyRing};
+use crate::protocol::{
+    ChannelKey, DeRecChannelStore, DeRecStateStore, DeRecUserSecretStore, KeyRing,
+};
 use crate::{Error, Result, types::ChannelId};
 use std::collections::HashSet;
 
@@ -183,7 +185,7 @@ mod restore_plan;
 ///    that owner's share and is never touched. Each recovery channel is
 ///    sent its own unpair request; the rest happens all at once. Under
 ///    `UnpairAck::Required` every one is marked
-///    [`ChannelStatus::Unpairing`](crate::protocol::types::ChannelStatus::Unpairing)
+///    [`ChannelStatus::Unpairing`]
 ///    in a single write, so no flow selects it while its helper's answer is
 ///    awaited: the follow-up `ProtectSecret` reaches only the restored
 ///    helpers, and the answer lands on a channel that still exists. Unlike

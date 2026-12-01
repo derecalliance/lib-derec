@@ -1,0 +1,36 @@
+[package]
+name = "derec-types"
+version = "1.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Data types and store/transport traits shared by every layer of the DeRec protocol implementation."
+repository = "https://github.com/derecalliance/lib-derec"
+documentation = "https://derec-alliance.gitbook.io/docs/sdk/rust"
+homepage = "https://derec.org"
+readme = "README.md"
+keywords = ["derec", "decentralized", "recovery", "secret-sharing", "types"]
+
+include = [
+  "/src/**",
+  "/Cargo.toml",
+  "/README.md",
+  "/LICENSE",
+]
+
+[dependencies]
+derec-proto = { version = "1.0.0-alpha.1", path = "../protobufs" }
+prost = "0.14.4"
+serde = { version = "1.0.229", features = ["derive"] }
+subtle = "2.6.1"
+thiserror = "2.0.19"
+zeroize = { version = "1.9.0", features = ["derive"] }
+
+[features]
+serde = ["derec-proto/serde"]
+
+[package.metadata.docs.rs]
+features = ["serde"]
+
+[dev-dependencies]
+serde_json = "1.0.151"

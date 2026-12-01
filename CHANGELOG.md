@@ -1,15 +1,172 @@
 # Changelog
 
-Notable changes to `derec-library`, `derec-proto` and `derec-cryptography`,
-and to the .NET, Go, Node, React Native and web SDKs built on them.
+Notable changes to `derec-library`, `derec-proto`, `derec-cryptography` and
+`derec-types`, and to the .NET, Go, Node, React Native and web SDKs built on
+them.
 
 Breaking changes are called out explicitly, with the migration alongside
-them. The three crates and the SDKs share a version, so an entry applies to
-all of them unless it names a specific binding.
+them. The crates and the SDKs share a version, so an entry applies to all of
+them unless it names a specific binding.
 
 ### 1.0.0-alpha.1 (unreleased)
 
 This release includes every change in 0.1.0, listed in its own section below.
+
+- **Added: the `derec-types` crate.** *(Rust only; breaking for Rust
+  code that imports the store and transport traits through
+  `derec_library::protocol::traits`, and for Rust callers of
+  `ChannelKey::derive`,
+  `Secret::encode` / `Secret::decode`, `KeyRing::as_bytes` /
+  `KeyRing::from_bytes` and the `ProtocolVersion` readers)*
+
+  `ChannelId`, `ReplicaId`, `SharedKey`, `ChannelKey` and `WeightedChannel`
+  move to a new crate, `derec-types`, with no cryptographic dependencies, so
+  a crate that only names a channel or holds a key, such as a store or
+  transport plugin, does not build the cryptography stack.
+  `derec_library::types` re-exports all five, so existing imports keep
+  working. The `serde` feature of `derec-library` turns on the one of
+  `derec-types`.
+
+  The store and transport interfaces move with them, so a store or transport
+  plugin can depend on `derec-types` alone. `derec_types::traits` holds
+  `DeRecChannelStore`, `DeRecShareStore`, `DeRecSecretStore`,
+  `DeRecUserSecretStore`, `DeRecStateStore` and `DeRecTransport` with their
+  future aliases (`ChannelStoreFuture`, `ShareStoreFuture`,
+  `SecretStoreFuture`, `StateStoreFuture`, `TransportFuture`).
+  `derec-library` re-exports them at `derec_library::protocol`, so an
+  application that implements its own stores or transport still depends on
+  `derec-library` alone; the duplicate module
+  `derec_library::protocol::traits` is removed. `derec_types::models` holds
+  every type their signatures
+  name: the identifiers and keys above, the channel records and filters
+  (`ChannelRecord`, `HelperChannel`, `ReplicaMember`, `ChannelStatus`,
+  `ReplicaRole`, `ChannelQuery`, `ChannelFilter`, `CHANNEL_RECORD_SCHEMA_VERSION`),
+  the secret store values (`SecretKind`, `SecretValue`, `MissingPolicy`,
+  `PairingKeyMaterial`, `KeyRing`), `Share`, the orchestrator state
+  (`StateItem`, `StateKey`, `StateKind`, `SharingRoundState`,
+  `CollectedShare`, and with `serde` `StateItemRecord` / `StateKeyRecord`),
+  the recoverable secret's data model (`Secret`, `HelperInfo`, `UserSecret`,
+  `ReplicaInfo`, `Replicas`, `UserSecrets`) and the store errors
+  (`ChannelStoreError`, `ShareStoreError`, `SecretStoreError`,
+  `StateStoreError`, `Refusal`). The identifiers and keys that were at the
+  crate root are now under `derec_types::models`. `derec-library`
+  re-exports every one of these types at its old path
+  (`derec_library::protocol`, `derec_library::protocol::types`,
+  `derec_library::protocol::types::secret`,
+  `derec_library::protocol::types::state_record`,
+  `derec_library::protocol::error`), so existing imports of them keep
+  working, and every persisted format (channel record schema 4, state
+  records, key ring bytes, the recoverable secret) is unchanged.
+
+  Code that imported a trait through `derec_library::protocol::traits`
+  imports it from `derec_library::protocol`; a store or transport plugin,
+  which depends on `derec-types` alone, imports it from
+  `derec_types::traits`:
+
+  ```rust
+  // before
+  use derec_library::protocol::traits::{ChannelStoreFuture, DeRecChannelStore};
+  // after, in an application
+  use derec_library::protocol::{ChannelStoreFuture, DeRecChannelStore};
+  // after, in a plugin
+  use derec_types::traits::{ChannelStoreFuture, DeRecChannelStore};
+  ```
+
+  `HelperInfo::effective_weight` is now public: the weight a roster entry
+  stands for, reading the `0` of a writer that predates the field as `1`. A
+  store or plugin that counts subshares from a recovered roster uses it to
+  count them the way the protocol does.
+
+  **Deprecated: `derec_library::protocol::types::state_record`, removed at
+  1.0.0.** The module only repeats `StateItemRecord`, `StateKeyRecord` and
+  `ReplicaDiscoveryReport`. Importing through it warns; change the import to
+  `derec_types::models` (add `derec-types` with its `serde` feature, at the
+  same version as `derec-library`), or to `derec_library::protocol::types`
+  to keep a single dependency:
+
+  ```rust
+  // before
+  use derec_library::protocol::types::state_record::StateItemRecord;
+  // after
+  use derec_types::models::StateItemRecord;
+  ```
+
+  `DeRecTransport::send` now fails with `derec_types::models::TransportError`
+  instead of the library's `Error`: `TransportError::SendFailed` when the
+  message reached none of the peer's endpoints, or
+  `TransportError::Backend(cause)` to carry why. The library reports both as
+  `Error::TransportSendFailed`, as before, except that a library `Error`
+  carried in `Backend` is reported as itself, so no SDK error changes.
+  `TransportError` is re-exported as `derec_library::protocol::TransportError`.
+
+  The recoverable encoding of a `Secret` stays in `derec-library` as two
+  functions, `encode_secret(&secret)` and `decode_secret(bytes)`, in
+  `derec_library::protocol::types::secret` and re-exported at
+  `derec_library::protocol`. `Secret` no longer has an `encode` or `decode`
+  of its own: the only ones left are `prost::Message`'s, which read and write
+  the protobuf form, not the recoverable bytes.
+
+  `KeyRing` is now the ring's data and its byte encoding. `as_bytes` and
+  `from_bytes` fail with `derec_types::models::KeyRingError`, whose messages
+  read exactly as the `Error::Invariant` and `Error::InvalidInput` they
+  convert into with `?`. The ring's parts are readable with `key`, `pins`
+  and `old_keys`, and a ring can be built from them with `from_parts`, which
+  applies the decoding rules except the `u16` count limit, which `as_bytes`
+  enforces.
+
+  `ProtocolVersion` moves too: the struct, its order, its `"<major>.<minor>"`
+  `Display` and `FromStr` are `derec_types::models::ProtocolVersion`, still
+  re-exported as `derec_library::protocol_version::ProtocolVersion`. Parsing
+  fails with `derec_types::models::ParseProtocolVersionError`, which `?`
+  turns into the same `Error::InvalidInput` as before. The policy stays in
+  `derec_library::protocol_version`: `CURRENT`, `MIN_SUPPORTED`,
+  `DEPRECATED_BELOW`, and the readers `current()`, `min_supported()`,
+  `deprecated_below()` and `accepts(major)`, now free functions instead of
+  associated functions of `ProtocolVersion`. The SDKs are unchanged.
+
+  `CHANNEL_RECORD_SCHEMA_VERSION` now lives in `derec-types` and is no longer
+  in the C header (`derec_ffi.h`); the SDK bridges carry their own
+  `ChannelRecordSchemaVersion`. The header also drops the opaque
+  `typedef struct ProtocolVersion`, which no C function took; versions cross
+  the C ABI as `DeRecProtocolVersion`, unchanged.
+
+  `ChannelKey` is now plain data: `new`, `epoch`, `key`, and the new
+  `into_key`. Moving a key along its chain is the `ChannelKeyDerive` trait in
+  `derec_library::protocol`, implemented for `ChannelKey` with the same
+  `derive` and `MAX_DERIVE_STEPS`.
+
+  `ReplicaId::try_from(0)` now fails with `derec_types::models::InvalidReplicaId`
+  instead of `Error::InvalidInput`. `?` into the library's `Error` still
+  gives `Error::InvalidInput` with the same message, so no SDK error changes.
+
+  `ChannelId` and `ReplicaId` now have their decimal text form as
+  `Display` and `FromStr`, the form they take in SDK JSON,
+  `communication_info` and stored records: `id.to_string()` writes it and
+  `text.parse::<ChannelId>()` reads it back. Parsing a `ReplicaId` refuses
+  `0` too, with `derec_types::models::ParseReplicaIdError`.
+
+  Migration: add `use derec_library::protocol::ChannelKeyDerive;` where a
+  `ChannelKey` is derived. Code matching `ReplicaId::try_from`'s error as
+  `Error::InvalidInput` either converts it into the library's `Error` with
+  `?` first or matches `InvalidReplicaId`. Code importing the identifiers or
+  keys from `derec_types` directly imports them from `derec_types::models`.
+  A transport returns `Err(TransportError::SendFailed)` where it returned
+  `Err(Error::TransportSendFailed)`, and wraps any other error it returned in
+  `TransportError::Backend(Box::new(error))`, which keeps a library `Error`
+  unchanged. `secret.encode()` becomes `encode_secret(&secret)` and
+  `Secret::decode(bytes)` becomes `decode_secret(bytes)`, both from
+  `derec_library::protocol`; a `Secret::decode` left in place with
+  `prost::Message` in scope still compiles and reads the bytes as protobuf.
+  `ProtocolVersion::current()`, `ProtocolVersion::min_supported()`,
+  `ProtocolVersion::deprecated_below()` and `ProtocolVersion::accepts(major)`
+  become `protocol_version::current()`, `protocol_version::min_supported()`,
+  `protocol_version::deprecated_below()` and `protocol_version::accepts(major)`
+  (`use derec_library::protocol_version;`). Code matching the error of
+  `str::parse::<ProtocolVersion>()` as `Error::InvalidInput` converts it with
+  `?` first or matches `ParseProtocolVersionError`. Code matching the error
+  of `KeyRing::as_bytes` or
+  `KeyRing::from_bytes` as the library's `Error` converts it with `?` first or
+  matches `KeyRingError`.
 
 - **Changed: the unpair primitives name the channel to unpair in every
   SDK.** *(breaking; every SDK's primitives)*
@@ -31,13 +188,13 @@ This release includes every change in 0.1.0, listed in its own section below.
 - **Changed: the protocol version is 1.0, and 0.x peers stay supported.**
   *(every SDK)*
 
-  `ProtocolVersion::current()`, the version written into every envelope's
+  `protocol_version::current()`, the version written into every envelope's
   `protocolVersionMajor` / `protocolVersionMinor`, is now `1.0`; 0.0.x wrote
   `0.0` and 0.1.0 `0.1`. A peer is accepted when its major lies between
   `MIN_SUPPORTED` and `CURRENT`, both included: `0` and `1`, so every 0.x
   release (0.0.10, 0.0.11, 0.1.0) keeps working with 1.0, as owner, helper
   or replica-group member. The minor is never a reason to refuse.
-  `ProtocolVersion::accepts(major)` answers it.
+  `protocol_version::accepts(major)` answers it.
 
   - On every channel the library uses the newest protocol both ends
     support: each 1.0 behaviour is used toward a peer only when that peer
@@ -132,8 +289,8 @@ This release includes every change in 0.1.0, listed in its own section below.
     readable minimum, deprecation point and rotation stance, normalised.
     The SDKs' `updated_communication_info` field on `ActionRequired`
     carries the same map.
-  - Version accessors in every SDK: `ProtocolVersion::min_supported()` /
-    `MIN_SUPPORTED` (`0.0`), `ProtocolVersion::deprecated_below()` /
+  - Version accessors in every SDK: `protocol_version::min_supported()` /
+    `MIN_SUPPORTED` (`0.0`), `protocol_version::deprecated_below()` /
     `DEPRECATED_BELOW` (`0.0`),
     `DeRecProtocol::effective_min_protocol_version()`, and `FromStr` /
     `Display` for `"major.minor"`. .NET:

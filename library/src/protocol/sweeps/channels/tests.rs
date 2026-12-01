@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use crate::protocol::DeRecProtocol;
 use crate::protocol::builder::DeRecProtocolBuilder;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::tests::{
     InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore, InMemUserSecretStore,
     NoopTransport, run_async,
 };
-use crate::protocol::traits::{DeRecChannelStore, DeRecSecretStore};
 use crate::protocol::types::SecretKind;
 use crate::protocol::types::{
     ChannelRecord, ChannelStatus, ExpiredChannelCleanup, HelperChannel, ReplicaMember, ReplicaRole,
     SecretValue,
 };
+use crate::protocol::{DeRecChannelStore, DeRecProtocol, DeRecSecretStore, SecretStoreFuture};
 use crate::types::ChannelId;
 use crate::utils::now_secs;
 
@@ -528,8 +528,8 @@ fn a_fresh_own_row_awaiting_its_peer_survives() {
 /// too, and leaves the row of a channel it keeps.
 #[test]
 fn an_expired_channel_takes_its_unpair_state_with_it() {
+    use crate::protocol::DeRecStateStore;
     use crate::protocol::tests::InMemPersistedStateStore;
-    use crate::protocol::traits::DeRecStateStore;
     use crate::protocol::types::{StateItem, StateKey};
 
     run_async(async {
@@ -594,7 +594,7 @@ impl DeRecSecretStore for RefusingRemoveSecretStore {
         secret_id: u64,
         channel_id: ChannelId,
         kind: SecretKind,
-    ) -> crate::protocol::SecretStoreFuture<'_, Option<SecretValue>> {
+    ) -> SecretStoreFuture<'_, Option<SecretValue>> {
         self.0.load(secret_id, channel_id, kind)
     }
     fn load_many(
@@ -603,7 +603,7 @@ impl DeRecSecretStore for RefusingRemoveSecretStore {
         channel_ids: &[ChannelId],
         kind: SecretKind,
         missing_policy: crate::protocol::types::MissingPolicy,
-    ) -> crate::protocol::SecretStoreFuture<'_, Vec<(ChannelId, SecretValue)>> {
+    ) -> SecretStoreFuture<'_, Vec<(ChannelId, SecretValue)>> {
         self.0
             .load_many(secret_id, channel_ids, kind, missing_policy)
     }
@@ -612,34 +612,25 @@ impl DeRecSecretStore for RefusingRemoveSecretStore {
         secret_id: u64,
         channel_id: ChannelId,
         value: SecretValue,
-    ) -> crate::protocol::SecretStoreFuture<'_, ()> {
+    ) -> SecretStoreFuture<'_, ()> {
         self.0.save(secret_id, channel_id, value)
     }
     fn save_many(
         &mut self,
         secret_id: u64,
         entries: Vec<(ChannelId, SecretValue)>,
-    ) -> crate::protocol::SecretStoreFuture<'_, ()> {
+    ) -> SecretStoreFuture<'_, ()> {
         self.0.save_many(secret_id, entries)
     }
-    fn remove(
-        &mut self,
-        _: u64,
-        _: ChannelId,
-        _: SecretKind,
-    ) -> crate::protocol::SecretStoreFuture<'_, ()> {
+    fn remove(&mut self, _: u64, _: ChannelId, _: SecretKind) -> SecretStoreFuture<'_, ()> {
         refused()
     }
-    fn remove_many(
-        &mut self,
-        _: u64,
-        _: &[(ChannelId, SecretKind)],
-    ) -> crate::protocol::SecretStoreFuture<'_, ()> {
+    fn remove_many(&mut self, _: u64, _: &[(ChannelId, SecretKind)]) -> SecretStoreFuture<'_, ()> {
         refused()
     }
 }
 
-fn refused() -> crate::protocol::SecretStoreFuture<'static, ()> {
+fn refused() -> SecretStoreFuture<'static, ()> {
     Box::pin(std::future::ready(Err(
         crate::protocol::error::SecretStoreError::Backend("secret store unavailable".into()),
     )))

@@ -24,6 +24,7 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 [dependencies]
 derec-cryptography = { version = "1.0.0-alpha.1", path = "../cryptography" }
 derec-proto = { version = "1.0.0-alpha.1", path = "../protobufs" }
+derec-types = { version = "1.0.0-alpha.1", path = "../types" }
 prost = "0.14.4"
 prost-types = "0.14.4"
 rand = { version = "0.10.2", default-features = false, features = ["sys_rng"] }
@@ -45,6 +46,7 @@ tokio = { version = "1.53.1", features = ["rt"], default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 derec-proto = { version = "1.0.0-alpha.1", path = "../protobufs", features = ["serde"] }
+derec-types = { version = "1.0.0-alpha.1", path = "../types", features = ["serde"] }
 wasm-bindgen = { version = "0.2.126", features = ["serde-serialize"] }
 wasm-bindgen-futures = { version = "0.4.76" }
 serde-wasm-bindgen = { version = "0.6.5" }
@@ -56,12 +58,12 @@ tokio = { version = "1.53.1", features = ["sync"], default-features = false }
 [features]
 logging = ["dep:tracing"]
 ffi = ["serde"]
-serde = ["derec-proto/serde"]
+serde = ["derec-proto/serde", "derec-types/serde"]
 
-# docs.rs builds default features only, which leaves two public modules
-# undocumented: `interop::dto` and `protocol::types::state_record`, both gated
-# on `serde`. They are the serde shapes a store implementor needs, so being
-# absent from the published docs is the opposite of what they are for.
+# docs.rs builds default features only, which leaves two parts of the public
+# API undocumented: `interop::dto` and the state records in `protocol::types`,
+# both gated on `serde`. They are the serde shapes a store implementor needs,
+# so being absent from the published docs is the opposite of what they are for.
 #
 # `serde` alone is enough. `ffi` adds no public Rust API (the C ABI module is
 # private) and `logging` only attaches tracing spans.

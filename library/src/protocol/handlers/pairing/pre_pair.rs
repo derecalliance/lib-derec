@@ -23,6 +23,7 @@ use crate::primitives::pairing::PairingError;
 use crate::protocol::context::{Local, PairingConfig};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::ChannelQuery;
+use crate::protocol::types::PairingKeyMaterialExt;
 use crate::protocol::{
     DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecTransport, PairingKeyMaterial,
     PendingAction, SecretKind, SecretValue,
@@ -267,7 +268,7 @@ pub(in crate::protocol) async fn reject<S: StoreSet>(
 ///
 /// PrePair success is invisible to the application on this side — the
 /// next event the app sees is `PairingCompleted` once the PairResponse
-/// round-trip lands. Failure surfaces as either a [`PrePairRejected`]
+/// round-trip lands. Failure surfaces as either a [`PrePairRejected`](crate::protocol::DeRecEvent::PrePairRejected)
 /// event (non-Ok status on the response) or a
 /// [`crate::primitives::pairing::PairingError::PrePairHashMismatch`]
 /// error (binding-hash mismatch).

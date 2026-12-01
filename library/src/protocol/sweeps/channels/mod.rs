@@ -4,14 +4,13 @@
 //! Expired-channel cleanup, and releasing a channel's key and pairing
 //! material once nothing uses them.
 
-use crate::protocol::DeRecProtocol;
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
 use crate::protocol::types::{
     ChannelQuery, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter, ReplicaMember,
     SecretKind, StateKey,
+};
+use crate::protocol::{
+    DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore,
 };
 use crate::{Result, types::ChannelId};
 

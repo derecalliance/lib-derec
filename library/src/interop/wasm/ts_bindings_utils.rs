@@ -85,11 +85,11 @@ pub(crate) fn js_error_from_lib(err: Error) -> JsValue {
     };
     let channel_ids = match &err {
         Error::Restore(RestoreError::Conflict(ids)) => {
-            Some(ids.iter().map(|c| c.0.to_string()).collect())
+            Some(ids.iter().map(|c| c.to_string()).collect())
         }
         _ => None,
     };
-    let channel_id = err.channel_id().map(|id| id.0.to_string());
+    let channel_id = err.channel_id().map(|id| id.to_string());
     let payload = TsError {
         category,
         code,
@@ -112,8 +112,7 @@ pub fn wasm_start() {
 
 /// Wire strings a `ShareStore`'s `save`/`recordVerification` may tag a
 /// thrown or rejected `Error`'s `refusal` property with. Read back into a
-/// [`crate::protocol::Refusal`] by
-/// [`crate::interop::wasm::protocol::stores::refusal_from_js`].
+/// [`crate::protocol::Refusal`] by `refusal_from_js` in the WASM store bridge.
 const SHARE_STORE_REFUSAL_REASONS: [&str; 3] = ["too_frequent", "size_limit_exceeded", "rejected"];
 
 /// Build the `Error` a JS `ShareStore` throws, or rejects its promise with,

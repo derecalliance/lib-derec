@@ -17,7 +17,7 @@
 //!
 //! A file here holds both directions of its flow, because a member drives the
 //! replica half itself rather than only answering: [`unpairing::start`] sends
-//! the removal its peers answer in [`unpairing::handle_request`].
+//! the removal its peers answer in [`unpairing::handle`].
 
 pub(in crate::protocol) mod discovery;
 pub(in crate::protocol) mod recovery;
@@ -28,6 +28,7 @@ use crate::Error;
 use crate::Result;
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::protocol::context::Local;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelRecord, ChannelStatus, ReplicaMember};
 use crate::protocol::{ChannelKey, MissingPolicy};

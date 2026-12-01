@@ -58,11 +58,11 @@ func (b *JSONByteArray) UnmarshalJSON(data []byte) error {
 // --- Channel records ------------------------------------------------------
 
 // helperChannelWire / replicaMemberWire mirror the Rust serde derives (see
-// library/src/protocol/types/mod.rs): field names, presence, and nesting are
+// types/src/models/channel/wire/mod.rs): field names, presence, and nesting are
 // load-bearing. channelRecordWire mirrors ChannelRecord, an externally
 // tagged enum, so exactly one of Helper / Replica is present.
 // ChannelRecordSchemaVersion mirrors CHANNEL_RECORD_SCHEMA_VERSION in
-// library/src/protocol/types/mod.rs. It is stamped on every record this
+// types/src/models/channel/mod.rs. It is stamped on every record this
 // package encodes.
 //
 // Stamping rather than echoing what was decoded is correct because this

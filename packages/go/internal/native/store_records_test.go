@@ -115,7 +115,7 @@ func TestEncodeChannelRecord_MarshalsVariantsAsGiven(t *testing.T) {
 }
 
 // DecodeChannelRecord against hand-written samples matching the exact shape
-// produced by Rust's serde derive (see library/src/protocol/types/mod.rs).
+// produced by Rust's serde derive (see types/src/models/channel/wire/mod.rs).
 func TestDecodeChannelRecord_KnownGoodRustSamples(t *testing.T) {
 	helperSample := `{"Helper":{"channel_id":987654321,"transports":[{"uri":"https://owner.example.com","protocol":0}],` +
 		`"communication_info":{"name":"owner"},"peer_role":"Owner","status":"Pending","created_at":42}}`

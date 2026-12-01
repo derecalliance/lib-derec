@@ -79,7 +79,7 @@ impl DeRecProtocolHandle {
 }
 
 /// Validate a `(uri, protocol)` pair at the FFI boundary using the
-/// library-level [`crate::transport::validate`] rules. Errors are
+/// library-level [`TransportProtocol::validate`](crate::transport::TransportProtocol::validate) rules. Errors are
 /// surfaced through [`crate::interop::ffi::error::from_lib_error`] so the
 /// host sees the same `DEREC_CODE_TRANSPORT_INVALID` regardless of
 /// whether the validator fired from the FFI entry point or from a

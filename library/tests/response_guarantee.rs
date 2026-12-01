@@ -31,7 +31,7 @@ use derec_library::protocol::{
     DeRecProtocolBuilder, DeRecSecretStore as _, DeRecShareStore as _, IgnoreReason, PendingAction,
     PendingActionKind, SecretKind,
 };
-use derec_library::protocol_version::{CURRENT, ProtocolVersion};
+use derec_library::protocol_version::{self, CURRENT};
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{
     ContactMode, DeRecMessage, DeRecResult, ErrorResponseMessage,
@@ -1216,8 +1216,8 @@ fn exempt_messages_are_never_answered() {
                 .await
                 .expect("contact");
             let pre_pair = DeRecMessage {
-                protocol_version_major: ProtocolVersion::current().major,
-                protocol_version_minor: ProtocolVersion::current().minor,
+                protocol_version_major: protocol_version::current().major,
+                protocol_version_minor: protocol_version::current().minor,
                 channel_id: contact.channel_id,
                 timestamp: Some(current_timestamp()),
                 message: MessageBody::PrePairRequest(PrePairRequestMessage {
@@ -1928,7 +1928,7 @@ fn a_pre_pair_request_from_a_newer_major_is_refused() {
         let request = joiner.sends().pop().expect("the pre-pair request");
 
         let events = responder_protocol
-            .process(&from_major(&request, ProtocolVersion::current().major + 1))
+            .process(&from_major(&request, protocol_version::current().major + 1))
             .await
             .expect("a pairing refusal is reported, not an error");
 

@@ -1312,7 +1312,7 @@
       "ts": "envelope.read_sequence"
     },
     {
-      "rust": "types::ChannelKey::derive",
+      "rust": "protocol::keychain::chain::ChannelKeyDerive::derive",
       "ffi": "derive_channel_key",
       "wasm": "channel_key_derive",
       "dotnet": "ChannelKey.Derive",
@@ -1323,7 +1323,7 @@
   "records": [
     {
       "what": "Share",
-      "rust_file": "library/src/protocol/types/mod.rs",
+      "rust_file": "types/src/models/share.rs",
       "rust": "Share",
       "dotnet": "Share",
       "go": "Share",
@@ -1331,7 +1331,7 @@
     },
     {
       "what": "UserSecrets",
-      "rust_file": "library/src/protocol/types/mod.rs",
+      "rust_file": "types/src/models/vault/mod.rs",
       "rust": "UserSecrets",
       "dotnet": "UserSecrets",
       "go": "UserSecrets",
@@ -1339,7 +1339,7 @@
     },
     {
       "what": "UserSecretEntry",
-      "rust_file": "library/src/protocol/types/secret/model.rs",
+      "rust_file": "types/src/models/vault/mod.rs",
       "rust": "UserSecret",
       "dotnet": "UserSecretEntry",
       "go": "UserSecret",
@@ -1347,7 +1347,7 @@
     },
     {
       "what": "ChannelFilter",
-      "rust_file": "library/src/protocol/types/mod.rs",
+      "rust_file": "types/src/models/channel/filter.rs",
       "rust": "ChannelFilter",
       "dotnet": "ChannelFilter",
       "go": "HelperFilter",
@@ -1443,7 +1443,7 @@
     },
     {
       "what": "AutoAcceptPolicy",
-      "rust_file": "library/src/protocol/events/mod.rs",
+      "rust_file": "library/src/protocol/events/pending_action.rs",
       "rust": "AutoAcceptPolicy",
       "dotnet": "AutoAcceptPolicy",
       "go": "AutoAcceptPolicy",
@@ -1505,6 +1505,10 @@
       }
     ],
     "$deprecation_horizon_note": "The open deprecation wave: `since`, `removed_at` and any `exceptions`. `null` means no wave is open, and then no `#[deprecated]` may exist in the library — a deprecation is only ever introduced together with the horizon it is removed at.",
-    "deprecation_horizon": null
+    "deprecation_horizon": {
+      "since": "1.0.0-alpha.1",
+      "removed_at": "1.0.0",
+      "exceptions": []
+    }
   }
 }

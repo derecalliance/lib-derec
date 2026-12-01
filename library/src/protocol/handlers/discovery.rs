@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use super::super::{
-    ChannelKey, ChannelRequest, DeRecChannelStore, DeRecEvent, DeRecShareStore, DeRecTransport,
-    KeyRing, MissingPolicy, PendingAction,
-};
+use super::super::{ChannelKey, ChannelRequest, DeRecEvent, KeyRing, MissingPolicy, PendingAction};
 use super::replicas::discovery as replica;
 use crate::derec_message::apply_trace_id;
 use crate::extensions::advertised_endpoints::reply_to_owned;
 use crate::extensions::channel_store::{ChannelStoreExt as _, send_channel_message};
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::extensions::secret_store::SecretStoreExt as _;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::types::Share;
+use crate::protocol::{DeRecChannelStore, DeRecShareStore, DeRecTransport};
 use crate::{
     Error, Result,
     derec_message::current_timestamp,
@@ -114,7 +113,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
 /// than stored alongside — so a version identifies a share unambiguously
 /// and needs no writer to disambiguate it. Across the linked set the same
 /// holds only by assumption: links are expected to be one-to-one (see
-/// [`DeRecChannelStore::link_channel`](crate::protocol::DeRecChannelStore::link_channel)),
+/// [`DeRecChannelStore::link_channel`]),
 /// and a `(secret_id, version)` found on more than one linked channel is
 /// reported once, naming the lowest of those channels.
 ///

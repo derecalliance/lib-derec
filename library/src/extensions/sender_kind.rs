@@ -6,8 +6,8 @@ use derec_proto::SenderKind;
 /// Extension trait that attaches pairing-role helpers as methods on the
 /// proto [`SenderKind`].
 ///
-/// Sidesteps the orphan rule the same way [`ContactMessageExt`] does for
-/// [`ContactMessage`] and [`TransportProtocolExt`](super::transport_protocol::TransportProtocolExt) does
+/// Sidesteps the orphan rule the same way [`ContactMessageExt`](super::contact_message::ContactMessageExt) does for
+/// [`ContactMessage`](derec_proto::ContactMessage) and [`TransportProtocolExt`](super::transport_protocol::TransportProtocolExt) does
 /// for [`derec_proto::TransportProtocol`].
 pub(crate) trait SenderKindExt {
     /// The kind on the other side of a pairing, following the
@@ -23,7 +23,7 @@ pub(crate) trait SenderKindExt {
     /// Self-inverse: `k.counterparty().counterparty() == k`. It reads in
     /// both directions, which matters because the wire declares the
     /// *sender's* own kind while
-    /// [`Channel::peer_role`](crate::protocol::types::Channel::peer_role)
+    /// [`HelperChannel::peer_role`](crate::protocol::types::HelperChannel::peer_role)
     /// records the *peer's* — converting either way is this one call.
     ///
     /// [`PairResponseMessage`] does not carry `sender_kind` over the wire,

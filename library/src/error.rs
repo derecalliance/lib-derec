@@ -46,9 +46,12 @@ use crate::primitives::{
 };
 use crate::protocol::{
     ChannelStoreError, RestoreError, SecretStoreError, ShareStoreError, StateStoreError,
+    TransportError,
 };
 use crate::transport::TransportValidationError;
 use crate::types::ChannelId;
+use crate::types::InvalidReplicaId;
+use derec_types::models::{KeyRingError, ParseProtocolVersionError};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -159,7 +162,7 @@ pub enum Error {
     /// accepts: newer than [`CURRENT`](crate::protocol_version::CURRENT), since
     /// 0.x peers are accepted and only the application floor
     /// (`with_min_protocol_version`) cuts them off; see
-    /// [`ProtocolVersion::accepts`](crate::protocol_version::ProtocolVersion::accepts).
+    /// [`protocol_version::accepts`](crate::protocol_version::accepts).
     ///
     /// For a pairing refused over the peer's advertised minimum version, the
     /// fields are that minimum, not the version the peer speaks.
@@ -263,5 +266,49 @@ impl Error {
             Error::Unpairing(UnpairingError::NonOkStatus { status, memo }) => Some((*status, memo)),
             _ => None,
         }
+    }
+}
+
+/// A `ReplicaId` of `0` is invalid input: `0` is the wire's absent-value
+/// sentinel.
+impl From<InvalidReplicaId> for Error {
+    fn from(_: InvalidReplicaId) -> Self {
+        Error::InvalidInput(InvalidReplicaId::MESSAGE)
+    }
+}
+
+/// A failed send reads as [`Error::TransportSendFailed`], the error every SDK
+/// reports for it. A [`TransportError::Backend`] carrying an [`Error`] reads
+/// as that error, so a transport can report one of the library's own errors
+/// unchanged.
+impl From<TransportError> for Error {
+    fn from(error: TransportError) -> Self {
+        match error {
+            TransportError::Backend(source) => match source.downcast::<Error>() {
+                Ok(error) => *error,
+                Err(_) => Error::TransportSendFailed,
+            },
+            _ => Error::TransportSendFailed,
+        }
+    }
+}
+
+/// A [`KeyRing`](crate::protocol::KeyRing) that does not decode is invalid input; one too large to
+/// encode is an internal invariant violation. The message is carried
+/// unchanged.
+impl From<KeyRingError> for Error {
+    fn from(error: KeyRingError) -> Self {
+        match error {
+            KeyRingError::Unencodable(message) => Error::Invariant(message),
+            KeyRingError::Invalid(message) => Error::InvalidInput(message),
+        }
+    }
+}
+
+/// Text that is not a `"<major>.<minor>"` protocol version is invalid input,
+/// with the same message.
+impl From<ParseProtocolVersionError> for Error {
+    fn from(_: ParseProtocolVersionError) -> Self {
+        Error::InvalidInput(ParseProtocolVersionError::MESSAGE)
     }
 }

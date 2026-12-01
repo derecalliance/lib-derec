@@ -1,5 +1,6 @@
 use super::*;
 use crate::protocol::KeyRing;
+use crate::protocol::keychain::KeyRingChain;
 use crate::types::SharedKey;
 
 fn ring() -> KeyRing {

@@ -585,7 +585,7 @@ declared in `src/types.ts`:
   the same way; an empty list writes nothing. On an owner, `keepVersion` chooses the one older version helpers keep
   besides the one being shared (`0` keeps none); an answer equal to or
   greater than that version fails the round with `invalid_keep_version`; see
-  [`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/traits/trait.DeRecShareStore.html#tymethod.keep_version).
+  [`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecShareStore.html#tymethod.keep_version).
 - **`SecretStore`** — small per-channel key material (shared keys, etc.),
   distinct from share bytes. `saveMany` saves every `[channelId, kind, value]`
   triple in one call, each addressed and encoded the way `save`'s arguments

@@ -7,8 +7,8 @@ use crate::Error;
 use crate::primitives::pairing::PairingError;
 
 /// Structural validation for a decoded [`PairRequestMessage`], attached as a
-/// method the same way [`ContactMessageExt`] attaches it to
-/// [`ContactMessage`].
+/// method the same way [`ContactMessageExt`](super::contact_message::ContactMessageExt) attaches it to
+/// [`ContactMessage`](derec_proto::ContactMessage).
 ///
 /// Sidesteps the orphan rule: the message is generated in `derec-proto`, so
 /// the check cannot be an inherent method. Bring the trait into scope

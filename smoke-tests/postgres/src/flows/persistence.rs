@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use derec_library::protocol::DeRecFlow;
-use derec_library::protocol::DeRecUserSecretStore;
 use derec_library::protocol::events::DeRecEvent;
 use derec_library::protocol::types::{Target, UserSecret};
+use derec_library::protocol::{DeRecFlow, DeRecUserSecretStore};
 use derec_library::types::ChannelId;
 
 use crate::db::Database;

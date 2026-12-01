@@ -11,19 +11,18 @@ use crate::Result;
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::protocol::context::{Exchange, local, pairing_config};
 use crate::protocol::events::{Action, ChannelRequest, DeRecEvent, PendingAction};
-use crate::protocol::handlers;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::obligation::{Obligation, respond_to_failure};
 use crate::protocol::stores::borrow_stores;
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
+use crate::protocol::{
+    ChannelKey, DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore,
+    DeRecStateStore, DeRecTransport, DeRecUserSecretStore, handlers,
 };
-use crate::protocol::{ChannelKey, DeRecProtocol};
 use crate::types::ChannelId;
 use derec_proto::StatusEnum;
 
 /// An action answered under a channel key reached its handler without one.
-const NO_KEY: crate::Error =
+const NO_KEY_ERROR: crate::Error =
     crate::Error::InvalidInput("the action's channel key was not resolved");
 
 impl<
@@ -164,7 +163,7 @@ impl<
                 .await
             }
             Action::Request(request) => {
-                let key = key.ok_or(NO_KEY)?;
+                let key = key.ok_or(NO_KEY_ERROR)?;
                 self.accept_request(channel_id, &key, trace_id, request, obligation)
                     .await
             }
@@ -250,7 +249,7 @@ impl<
                 .await
             }
             Action::Request(request) => {
-                let key = key.ok_or(NO_KEY)?;
+                let key = key.ok_or(NO_KEY_ERROR)?;
                 let exchange = Exchange {
                     channel_id,
                     key: &key,
@@ -260,7 +259,7 @@ impl<
                 self.reject_request(&exchange, request, status, memo).await
             }
             Action::RespondToFailure { reply, request } => {
-                let key = key.ok_or(NO_KEY)?;
+                let key = key.ok_or(NO_KEY_ERROR)?;
                 let obligation = Obligation::for_failure(
                     channel_id,
                     trace_id,

@@ -6,7 +6,6 @@ use crate::derec_message::current_timestamp;
 use crate::protocol::PendingActionKind;
 use crate::protocol::context::Exchange;
 use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
-use crate::protocol::traits::DeRecChannelStore as _;
 use crate::protocol::types::{ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel};
 use crate::protocol::utils::reserved_keys::{
     DEREC_DEPRECATED_BELOW_KEY, DEREC_KEY_ROTATION_KEY, DEREC_MIN_PROTOCOL_VERSION_KEY,
@@ -43,10 +42,7 @@ fn on_request_rejects_scheme_mismatched_transport_protocol() {
     let result = on_request(
         &Exchange {
             channel_id,
-            key: &ChannelKey {
-                epoch: 0,
-                key: (shared_key).clone(),
-            },
+            key: &ChannelKey::new(0, (shared_key).clone()),
             trace_id: 0,
             obligation: None,
         },
@@ -107,10 +103,7 @@ fn a_peer_may_move_to_a_transport_this_node_does_not_serve() {
         };
         let exchange = Exchange {
             channel_id,
-            key: &ChannelKey {
-                epoch: 0,
-                key: (shared_key).clone(),
-            },
+            key: &ChannelKey::new(0, (shared_key).clone()),
             trace_id: 0,
             obligation: None,
         };
@@ -298,10 +291,7 @@ fn accepting_an_update_applies_it_to_the_stored_record() {
         };
         let exchange = Exchange {
             channel_id,
-            key: &ChannelKey {
-                epoch: 0,
-                key: SharedKey::new([7u8; 32]),
-            },
+            key: &ChannelKey::new(0, SharedKey::new([7u8; 32])),
             trace_id: 0,
             obligation: None,
         };

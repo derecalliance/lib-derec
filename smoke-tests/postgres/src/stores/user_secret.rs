@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use derec_library::protocol::DeRecUserSecretStore;
-use derec_library::protocol::ShareStoreFuture;
 use derec_library::protocol::types::UserSecrets;
+use derec_library::protocol::{DeRecUserSecretStore, ShareStoreFuture};
 
 use crate::codec::{
     assemble_user_secrets, encode_user_secrets_payload, sql_to_threshold, threshold_to_sql,

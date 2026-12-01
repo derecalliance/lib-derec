@@ -6,9 +6,9 @@ use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole,
 };
 use derec_library::protocol::{
-    DeRecChannelStore, DeRecSecretStore, ExpiredChannelCleanup, SecretKind, SecretValue,
+    DeRecChannelStore, DeRecEvent, DeRecFlow, DeRecSecretStore, ExpiredChannelCleanup, SecretKind,
+    SecretValue,
 };
-use derec_library::protocol::{DeRecEvent, DeRecFlow};
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{ContactMode, Protocol, SenderKind, TransportProtocol};
 use std::array;

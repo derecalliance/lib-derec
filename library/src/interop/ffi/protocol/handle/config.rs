@@ -195,7 +195,7 @@ pub unsafe extern "C" fn derec_protocol_remove_expired_channels(
         .block_on(inner.remove_expired_channels(older_than_secs))
     {
         Ok(ids) => {
-            let decimal: Vec<String> = ids.iter().map(|c| c.0.to_string()).collect();
+            let decimal: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
             match serde_json::to_vec(&decimal) {
                 Ok(bytes) => DeRecRemovedChannelsResult {
                     error: success(),

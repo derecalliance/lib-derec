@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "cryptography",
+    "types",
     "library",
     "protobufs",
     "smoke-tests/rust",

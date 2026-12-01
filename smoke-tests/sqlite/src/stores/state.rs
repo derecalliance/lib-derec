@@ -10,11 +10,11 @@
 //! close.
 //!
 //! Rows are serialized through
-//! [`derec_library::protocol::types::state_record::StateItemRecord`] — the
+//! [`derec_library::protocol::types::StateItemRecord`] — the
 //! same projection the FFI and WASM shims use, so a row written here is
 //! readable by any backend.
 
-use derec_library::protocol::types::state_record::StateItemRecord;
+use derec_library::protocol::types::StateItemRecord;
 use derec_library::protocol::{DeRecStateStore, StateItem, StateKey, StateKind, StateStoreFuture};
 use rusqlite::Connection;
 use std::future;

@@ -399,10 +399,10 @@ mod tests {
         for request in every_failed_request() {
             let bytes = serialize(
                 PendingAction::failure(ChannelId(u64::MAX), 0xDEAD_BEEF, reply(), request.clone())
-                    .sealed_with(&crate::protocol::ChannelKey {
-                        epoch: 0,
-                        key: crate::types::SharedKey::new([0; 32]),
-                    }),
+                    .sealed_with(&crate::protocol::ChannelKey::new(
+                        0,
+                        crate::types::SharedKey::new([0; 32]),
+                    )),
             )
             .unwrap_or_else(|e| panic!("{request:?} serializes: {e}"));
 
@@ -433,10 +433,10 @@ mod tests {
         };
         let bytes = serialize(
             PendingAction::failure(ChannelId(3), 1, target.clone(), FailedRequest::Undecodable)
-                .sealed_with(&crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: crate::types::SharedKey::new([0; 32]),
-                }),
+                .sealed_with(&crate::protocol::ChannelKey::new(
+                    0,
+                    crate::types::SharedKey::new([0; 32]),
+                )),
         )
         .expect("serializes");
         let decoded = deserialize(&bytes).expect("decodes");
@@ -470,10 +470,7 @@ mod tests {
     /// it is sealed under is not in it.
     #[test]
     fn a_channel_message_token_carries_no_key() {
-        let key = ChannelKey {
-            epoch: 3,
-            key: crate::types::SharedKey::new([0x5A; 32]),
-        };
+        let key = ChannelKey::new(3, crate::types::SharedKey::new([0x5A; 32]));
         let request = UnpairRequestMessage {
             memo: "moving devices".to_owned(),
             ..Default::default()
@@ -489,7 +486,9 @@ mod tests {
             1 + 8 + 8 + EPOCH_LEN + SEAL_LEN + request.encode_to_vec().len()
         );
         assert!(
-            !bytes.windows(32).any(|window| window == key.key.as_bytes()),
+            !bytes
+                .windows(32)
+                .any(|window| window == key.key().as_bytes()),
             "the token holds no copy of the key"
         );
         let decoded = deserialize(&bytes).expect("decodes");
@@ -506,10 +505,7 @@ mod tests {
     /// answered, and its seal checked, under that epoch's key.
     #[test]
     fn sealed_tokens_round_trip_the_epoch() {
-        let key = ChannelKey {
-            epoch: 0x0102_0304,
-            key: crate::types::SharedKey::new([0x5A; 32]),
-        };
+        let key = ChannelKey::new(0x0102_0304, crate::types::SharedKey::new([0x5A; 32]));
         let request = ChannelRequest::Unpair(UnpairRequestMessage::default());
         let failure = PendingAction::failure(ChannelId(9), 11, reply(), FailedRequest::Undecodable);
         for action in [
@@ -551,10 +547,10 @@ mod tests {
                 reply(),
                 FailedRequest::Unpair(UnpairRequestMessage::default()),
             )
-            .sealed_with(&crate::protocol::ChannelKey {
-                epoch: 0,
-                key: crate::types::SharedKey::new([0; 32]),
-            }),
+            .sealed_with(&crate::protocol::ChannelKey::new(
+                0,
+                crate::types::SharedKey::new([0; 32]),
+            )),
         )
         .expect("serializes");
         for len in 1..bytes.len() - 1 {

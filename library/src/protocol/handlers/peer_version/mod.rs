@@ -10,13 +10,12 @@
 //! the same rule for a stored row another writer replaces.
 
 use crate::Result;
-use crate::protocol::DeRecEvent;
 use crate::protocol::context::Local;
 use crate::protocol::peer_capabilities::PeerCapabilities;
 use crate::protocol::stores::{StoreSet, Stores};
-use crate::protocol::traits::DeRecChannelStore as _;
 use crate::protocol::types::{ChannelQuery, ChannelRecord};
 use crate::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
+use crate::protocol::{DeRecChannelStore as _, DeRecEvent};
 use crate::protocol_version::ProtocolVersion;
 use crate::types::{ChannelId, ReplicaId};
 use std::collections::HashMap;

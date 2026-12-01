@@ -1,12 +1,13 @@
 use super::*;
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecUserSecretStore,
-};
+use crate::protocol::types::secret::decode_secret;
 use crate::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, HelperInfo, ReplicaInfo, ReplicaRole, Replicas,
     Secret, SecretKind, SecretValue, Share, UserSecret, UserSecrets,
 };
-use crate::protocol::{DeRecFlow, DeRecProtocol, DeRecProtocolBuilder, NotRestoredReason};
+use crate::protocol::{
+    DeRecChannelStore, DeRecFlow, DeRecProtocol, DeRecProtocolBuilder, DeRecSecretStore,
+    DeRecShareStore, DeRecUserSecretStore, NotRestoredReason, StateItem, StateKey,
+};
 use derec_proto::{Protocol, SenderKind, TransportProtocol};
 use std::collections::HashMap;
 
@@ -17,7 +18,6 @@ use crate::protocol::tests::{
     InMemShareStore, InMemStateStore, InMemUserSecretStore, NoopTransport, RecordingTransport,
     StoreRig, run_async,
 };
-use crate::protocol::{StateItem, StateKey};
 use crate::transport;
 use crate::types::{ReplicaId, SharedKey};
 use derec_proto::{DeRecResult, MessageBody, StatusEnum, UnpairResponseMessage};
@@ -783,7 +783,7 @@ fn a_legacy_roster_with_an_unserved_scheme_restores_the_rest() {
         let mut bytes = vec![2_u8];
         bytes.extend(gz.finish().unwrap());
 
-        let secret = Secret::decode(&bytes).expect("a v2 secret still decodes");
+        let secret = decode_secret(&bytes).expect("a v2 secret still decodes");
         assert!(secret.helpers[0].transports.is_empty());
 
         let events = rig
