@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "derec-cryptography"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aead",
  "aes",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "derec-library"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ark-serialize",
  "base64 0.22.1",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "derec-proto"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "prost",
  "prost-build",
@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "derec-types"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "derec-proto",
  "prost",

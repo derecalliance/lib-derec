@@ -8,7 +8,7 @@ Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
 
-### 1.0.0-alpha.1 (unreleased)
+### 1.0.0-alpha.2 (unreleased)
 
 This release includes every change in 0.1.0, listed in its own section below.
 

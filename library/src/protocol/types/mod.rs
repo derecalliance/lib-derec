@@ -26,7 +26,7 @@ mod restore;
 pub mod secret;
 #[cfg(any(feature = "serde", target_arch = "wasm32"))]
 #[deprecated(
-    since = "1.0.0-alpha.1",
+    since = "1.0.0-alpha.2",
     note = "import `StateItemRecord`, `StateKeyRecord` and `ReplicaDiscoveryReport` from \
             `derec_types::models` (or `derec_library::protocol::types`); \
             `protocol::types::state_record` will be removed at 1.0.0"
