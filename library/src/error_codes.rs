@@ -287,6 +287,8 @@ fn unpairing_code(e: &UnpairingError) -> Code {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{KeyRing, TransportError};
+    use derec_types::models::KeyRingError;
     use std::collections::HashSet;
 
     #[test]
@@ -361,5 +363,46 @@ mod tests {
         ] {
             assert_eq!(error.channel_id(), None, "{error:?}");
         }
+    }
+
+    /// A transport failure reads as the error every SDK has always reported
+    /// for it: a failed send, or the library error a backend carried.
+    #[test]
+    fn transport_errors_keep_their_codes() {
+        let failed = Error::from(TransportError::SendFailed);
+        assert!(matches!(failed, Error::TransportSendFailed), "{failed:?}");
+        assert_eq!(
+            classify(&failed),
+            (Category::Transport, Code::TransportSendFailed)
+        );
+
+        let carried = Error::from(TransportError::Backend(Box::new(Error::InvalidInput(
+            "transport.send call failed",
+        ))));
+        assert_eq!(
+            carried.to_string(),
+            "invalid input: transport.send call failed"
+        );
+        assert_eq!(classify(&carried), classify(&Error::InvalidInput("x")));
+
+        let foreign = Error::from(TransportError::Backend("connection refused".into()));
+        assert!(matches!(foreign, Error::TransportSendFailed), "{foreign:?}");
+    }
+
+    /// A key ring failure reads as `InvalidInput` or `Invariant`, with the
+    /// ring's own message.
+    #[test]
+    fn key_ring_errors_keep_their_codes_and_messages() {
+        let invalid = KeyRing::from_bytes(&[]).expect_err("an empty ring");
+        let error = Error::from(invalid);
+        assert!(matches!(error, Error::InvalidInput(_)), "{error:?}");
+        assert_eq!(error.to_string(), invalid.to_string());
+        assert_eq!(error.to_string(), "invalid input: key ring is too short");
+
+        let unencodable =
+            KeyRingError::Unencodable("key ring holds more pins than its encoding can count");
+        let error = Error::from(unencodable);
+        assert!(matches!(error, Error::Invariant(_)), "{error:?}");
+        assert_eq!(error.to_string(), unencodable.to_string());
     }
 }

@@ -13,7 +13,7 @@
 //! Nothing is negotiated on the wire. There is no capability exchange and no
 //! round trip: each side filters what the other advertised, independently.
 //!
-//! The two halves are deliberately separate. [`AdvertisedEndpoints`] answers
+//! The two halves are deliberately separate. [`AdvertisedEndpoints`](crate::extensions::advertised_endpoints::AdvertisedEndpoints) answers
 //! *what did this peer advertise* — a property of the message's shape, so it
 //! lives on the message. [`TransportPolicy::admit_peer_endpoints`] answers
 //! *which of those will we accept* — a property of the policy, so it lives

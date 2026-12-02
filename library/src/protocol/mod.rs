@@ -67,10 +67,120 @@
 //! `derec.*` entries at the protocol boundary. See
 //! [`utils::reserved_keys`] for the current set of keys and their wire
 //! encoding.
+//!
+//! # Serving a peer that has no address
+//!
+//! A phone, a browser tab, or anything behind NAT cannot be posted to. It
+//! advertised *something* as its endpoint during pairing, but nothing can
+//! reach it, so a push-style `send` drops the reply and the exchange stalls.
+//! Nothing errors: `process` returned events, the handler looks successful,
+//! and the peer simply never hears back.
+//!
+//! Such a deployment has to answer on the connection the request came in on,
+//! which means capturing what the protocol emits instead of sending it. Two
+//! things make that work:
+//!
+//! 1. **Build the protocol per request**, giving it a transport that collects
+//!    into a buffer. Per-request construction is what makes a collector safe:
+//!    the buffer belongs to one exchange and cannot mix with another's.
+//! 2. **Match the reply by `trace_id`.** A single `process` call can emit
+//!    *several* messages — admitting a helper also republishes to every other
+//!    helper — and only one of them answers the caller holding the connection.
+//!    Responses echo the inbound envelope's `trace_id`, so
+//!    [`read_trace_id`](crate::derec_message::read_trace_id) separates the
+//!    reply from genuine fan-out. Returning the whole buffer, or blindly
+//!    returning its first entry, is the mistake this exists to prevent;
+//!    everything that is not the reply still has to reach its own endpoint.
+//!
+//! ```
+//! use std::sync::{Arc, Mutex};
+//! use derec_library::derec_message::{apply_trace_id, read_trace_id};
+//! use derec_library::protocol::{DeRecTransport, TransportFuture};
+//! use derec_proto::{DeRecMessage, Protocol, TransportProtocol};
+//! use prost::Message as _;
+//!
+//! /// A transport that keeps what the protocol emitted instead of sending it.
+//! #[derive(Clone, Default)]
+//! struct Collector(Arc<Mutex<Vec<(TransportProtocol, Vec<u8>)>>>);
+//!
+//! impl Collector {
+//!     fn take(&self) -> Vec<(TransportProtocol, Vec<u8>)> {
+//!         std::mem::take(&mut *self.0.lock().expect("collector poisoned"))
+//!     }
+//! }
+//!
+//! impl DeRecTransport for Collector {
+//!     fn send(&self, endpoints: &[TransportProtocol], message: Vec<u8>) -> TransportFuture<'_> {
+//!         // The library offers every endpoint the peer advertised and takes
+//!         // no view on which is used. A real transport would try them in
+//!         // its own order and fall back; this one records the first.
+//!         let entry = (endpoints[0].clone(), message);
+//!         let out = Arc::clone(&self.0);
+//!         Box::pin(async move {
+//!             out.lock().expect("collector poisoned").push(entry);
+//!             Ok(())
+//!         })
+//!     }
+//! }
+//!
+//! /// Split what one `process` call emitted into the answer for this caller
+//! /// and everything still owed to somebody else.
+//! fn split_reply(
+//!     inbound: &[u8],
+//!     emitted: Vec<(TransportProtocol, Vec<u8>)>,
+//! ) -> (Option<Vec<u8>>, Vec<(TransportProtocol, Vec<u8>)>) {
+//!     // A zero trace_id means "no correlation requested", so it never
+//!     // identifies a reply.
+//!     let wanted = read_trace_id(inbound).unwrap_or(0);
+//!     let (mut reply, mut elsewhere) = (None, Vec::new());
+//!     for (endpoint, bytes) in emitted {
+//!         let echoes = wanted != 0
+//!             && read_trace_id(&bytes).map(|t| t == wanted).unwrap_or(false);
+//!         if echoes && reply.is_none() {
+//!             reply = Some(bytes);
+//!         } else {
+//!             elsewhere.push((endpoint, bytes));
+//!         }
+//!     }
+//!     (reply, elsewhere)
+//! }
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let envelope = || DeRecMessage::default().encode_to_vec();
+//! let peer = TransportProtocol {
+//!     uri: "https://peer.example".to_owned(),
+//!     protocol: Protocol::Https as i32,
+//! };
+//!
+//! let inbound = apply_trace_id(&envelope(), 0xA11CE)?;
+//!
+//! // Stand in for one `process` call: the answer to this caller, plus an
+//! // unrelated message fanned out to another peer.
+//! let collector = Collector::default();
+//! let rt = tokio::runtime::Builder::new_current_thread().build()?;
+//! rt.block_on(async {
+//!     collector.send(std::slice::from_ref(&peer), apply_trace_id(&envelope(), 0xA11CE).unwrap()).await.unwrap();
+//!     collector.send(std::slice::from_ref(&peer), apply_trace_id(&envelope(), 0xB0B).unwrap()).await.unwrap();
+//! });
+//!
+//! let (reply, elsewhere) = split_reply(&inbound, collector.take());
+//! assert!(reply.is_some(), "the echoed trace_id identifies the answer");
+//! assert_eq!(elsewhere.len(), 1, "fan-out still has to be delivered");
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The application then returns `reply` as the HTTP response body and pushes
+//! `elsewhere` however it normally would. See the "Serving DeRec over
+//! request/response transports" section of the crate README for the full
+//! handler.
+//!
+//! Every SDK exposes the same correlation primitive: `Envelope.ReadTraceId`
+//! (.NET), `envelope.ReadTraceID` (Go), `envelope_read_trace_id` (WASM /
+//! TypeScript), `read_trace_id_from_envelope` (C FFI).
 
 pub mod error;
 pub mod events;
-pub mod traits;
 pub mod types;
 pub mod utils;
 
@@ -92,8 +202,9 @@ pub(crate) mod sweeps;
 
 /// In-memory store and transport doubles shared by the unit tests
 /// throughout this module. Lives at the `protocol` level because the
-/// doubles implement the [`traits`] store interfaces and the rigs build
-/// a whole [`DeRecProtocol`] — neither is specific to [`handlers`].
+/// doubles implement the [`DeRecChannelStore`]-family store interfaces
+/// and the rigs build a whole [`DeRecProtocol`] — neither is specific to
+/// [`handlers`].
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -102,21 +213,22 @@ pub use builder::{DEFAULT_THRESHOLD, DeRecProtocolBuilder, DeRecStores};
 pub use config::KeyRotation;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
-pub use error::{
-    ChannelStoreError, ProcessError, Refusal, SecretStoreError, ShareStoreError, StateStoreError,
-};
-pub use keychain::KeyRing;
-pub(crate) use keychain::{FORWARD_JUMP_LIMIT, derive as derive_key};
-pub use protocol_config::{DeRecProtocolConfig, ExpiredChannelsConfig, TimeoutsConfig};
-use std::collections::HashMap;
-pub use traits::{
+pub use derec_types::traits::{
     ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
     DeRecTransport, DeRecUserSecretStore, SecretStoreFuture, ShareStoreFuture, StateStoreFuture,
     TransportFuture,
 };
+pub use error::{
+    ChannelStoreError, ProcessError, Refusal, SecretStoreError, ShareStoreError, StateStoreError,
+    TransportError,
+};
+pub use keychain::ChannelKeyDerive;
+pub use protocol_config::{DeRecProtocolConfig, ExpiredChannelsConfig, TimeoutsConfig};
+use std::collections::HashMap;
+pub use types::secret::{decode_secret, encode_secret};
 pub use types::{
     ChannelQuery, ChannelRecord, ChannelShare, ChannelStatus, CollectedShare,
-    ExpiredChannelCleanup, HelperChannel, HelperInfo, KeepRecoveryChannel, MissingPolicy,
+    ExpiredChannelCleanup, HelperChannel, HelperInfo, KeepRecoveryChannel, KeyRing, MissingPolicy,
     PairingKeyMaterial, ReplicaInfo, ReplicaMember, ReplicaRole, ReplicaSecretPayload, Secret,
     SecretKind, SecretValue, Share, StateItem, StateKey, StateKind, Target, UserSecret,
     UserSecrets,
@@ -212,7 +324,7 @@ pub struct DeRecProtocol<
     pub(crate) unpair_ack: UnpairAck,
     /// Configured via [`DeRecProtocolBuilder::with_threshold`](crate::protocol::DeRecProtocolBuilder::with_threshold).
     threshold: usize,
-    /// Configured via [`Timeouts`](crate::protocol::types::Timeouts).
+    /// Configured via [`Timeouts`].
     /// Configured via [`DeRecProtocolBuilder::with_timeouts`](crate::protocol::DeRecProtocolBuilder::with_timeouts).
     pub(crate) timeouts: Timeouts,
     /// Configured via [`DeRecProtocolBuilder::with_unsafe_connection`](crate::protocol::DeRecProtocolBuilder::with_unsafe_connection).
@@ -247,8 +359,8 @@ pub struct DeRecProtocol<
     ///
     /// When a flow's field on the policy is `true`, [`Self::process`]
     /// invokes the equivalent of [`Self::accept`] internally for that
-    /// flow and emits [`DeRecEvent::AutoAccepted`](crate::protocol::DeRecEvent::AutoAccepted) in place of
-    /// [`DeRecEvent::ActionRequired`](crate::protocol::DeRecEvent::ActionRequired).
+    /// flow and emits [`DeRecEvent::AutoAccepted`] in place of
+    /// [`DeRecEvent::ActionRequired`].
     pub(crate) auto_accept: AutoAcceptPolicy,
     /// Configured via [`DeRecProtocolBuilder::with_replica_id`](crate::protocol::DeRecProtocolBuilder::with_replica_id).
     ///

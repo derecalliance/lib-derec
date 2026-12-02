@@ -25,7 +25,7 @@
 //!
 //! Handlers are internal: applications drive flows through
 //! [`DeRecFlow`](crate::protocol::DeRecFlow) and observe them through
-//! [`DeRecEvent`](crate::protocol::DeRecEvent).
+//! [`DeRecEvent`].
 
 pub(super) mod discovery;
 pub(super) mod pairing;
@@ -38,13 +38,13 @@ pub(super) mod unpairing;
 pub(super) mod update_channel_info;
 pub(super) mod verification;
 
-use super::{ChannelKey, DeRecChannelStore as _, DeRecEvent, IgnoreReason};
+use super::{ChannelKey, DeRecEvent, IgnoreReason};
 use crate::derec_message::decode_pairing_payload;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
-use crate::protocol::obligation;
 use crate::protocol::types::ChannelQuery;
-use crate::protocol_version::ProtocolVersion;
+use crate::protocol::{DeRecChannelStore as _, obligation};
+use crate::protocol_version::{self, ProtocolVersion};
 use crate::utils::{verify_protocol_version, verify_timestamps};
 use crate::{
     Error, Result,
@@ -71,9 +71,9 @@ const NO_USABLE_KEY: &str = "the secret store holds no usable key for this chann
 ///
 /// Does only the part that is identical for every message: the
 /// envelope-vs-inner timestamp binding (a mismatch is
-/// [`IgnoreReason::TimestampMismatch`](crate::protocol::IgnoreReason::TimestampMismatch)),
+/// [`IgnoreReason::TimestampMismatch`]),
 /// the protocol version gate (see
-/// [`ProtocolVersion::accepts`]), the peer-supplied endpoint policy check, the role gate for bodies that name exactly one
+/// [`protocol_version::accepts`]), the peer-supplied endpoint policy check, the role gate for bodies that name exactly one
 /// permitted sender (see [`MessageBodyExt::expected_sender_role`](crate::extensions::message_body::MessageBodyExt::expected_sender_role)),
 /// the member gate for bodies that name a group member (the member must be
 /// recorded on the channel the message arrived on), the hand-off, and the
@@ -170,7 +170,7 @@ pub(super) async fn handle<S: StoreSet>(
 
     // The version is checked first: a peer this device does not speak to has
     // nothing else worth checking.
-    if !ProtocolVersion::accepts(message.protocol_version_major) {
+    if !protocol_version::accepts(message.protocol_version_major) {
         refused = Some(Error::IncompatibleProtocolVersion {
             peer_major: message.protocol_version_major,
             peer_minor: message.protocol_version_minor,
@@ -486,9 +486,8 @@ mod departed_member_tests {
     use crate::protocol::types::{
         ChannelRecord, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole, SecretValue,
     };
-    use crate::protocol::{
-        DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
-    };
+    use crate::protocol::{DeRecChannelStore as _, DeRecSecretStore as _};
+    use crate::protocol::{DeRecEvent, DeRecProtocol};
     use crate::types::{ChannelId, ChannelKey, ReplicaId, SharedKey};
     use derec_proto::{
         DeRecResult, MessageBody, Protocol, SenderKind, StoreShareRequestMessage,
@@ -715,10 +714,8 @@ mod timestamp_binding_tests {
         InMemUserSecretStore, RecordingTransport, run_async,
     };
     use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel, SecretValue};
-    use crate::protocol::{
-        AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
-        IgnoreReason,
-    };
+    use crate::protocol::{AutoAcceptPolicy, DeRecEvent, DeRecProtocol, IgnoreReason};
+    use crate::protocol::{DeRecChannelStore as _, DeRecSecretStore as _};
     use crate::types::{ChannelId, SharedKey};
     use crate::utils::now_secs;
     use derec_proto::{
@@ -915,9 +912,9 @@ mod replica_channel_binding_tests {
         ChannelRecord, ChannelStatus, HelperChannel, HelperInfo, ReplicaMember, ReplicaRole,
         ReplicaSecretPayload, Secret, SecretValue, UserSecrets,
     };
+    use crate::protocol::{AutoAcceptPolicy, DeRecEvent, DeRecProtocol};
     use crate::protocol::{
-        AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
-        DeRecUserSecretStore as _,
+        DeRecChannelStore as _, DeRecSecretStore as _, DeRecUserSecretStore as _,
     };
     use crate::types::{ChannelId, ReplicaId, SharedKey};
     use crate::utils::now_secs;
@@ -1389,9 +1386,8 @@ mod protocol_version_tests {
         InMemUserSecretStore, RecordingTransport, run_async,
     };
     use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel, SecretValue};
-    use crate::protocol::{
-        AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecProtocol, DeRecSecretStore as _,
-    };
+    use crate::protocol::{AutoAcceptPolicy, DeRecEvent, DeRecProtocol};
+    use crate::protocol::{DeRecChannelStore as _, DeRecSecretStore as _};
     use crate::protocol_version::CURRENT;
     use crate::types::{ChannelId, SharedKey};
     use crate::utils::now_secs;

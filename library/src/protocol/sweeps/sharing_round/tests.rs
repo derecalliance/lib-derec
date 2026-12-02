@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use crate::protocol::DeRecProtocol;
 use crate::protocol::events::{DeRecEvent, ShareRejectReason};
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
-};
 use crate::protocol::types::{StateItem, StateKey};
+use crate::protocol::{
+    DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+};
 use crate::types::ChannelId;
 use crate::utils::now_secs;
 use derec_proto::StatusEnum;
 
 mod proof_cleanup {
     use super::*;
+    use crate::protocol::ShareStoreFuture;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::tests::{
         InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
         InMemUserSecretStore, NoopTransport, run_async,
     };
-    use crate::protocol::traits::ShareStoreFuture;
     use crate::protocol::types::Share;
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};

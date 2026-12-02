@@ -2,9 +2,8 @@
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
 use super::super::{
-    ChannelKey, ChannelRequest, DeRecEvent, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    IgnoreReason, KeyRing, MissingPolicy, PendingAction, ShareStoreError, StateItem, StateKey,
-    VerifyFailureReason,
+    ChannelKey, ChannelRequest, DeRecEvent, IgnoreReason, KeyRing, MissingPolicy, PendingAction,
+    ShareStoreError, StateItem, StateKey, VerifyFailureReason,
 };
 use super::NO_SHARE_FOR_VERSION;
 use crate::derec_message::apply_trace_id;
@@ -14,9 +13,12 @@ use crate::extensions::derec_result::DeRecResultExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::verify_share_response::VerifyShareResponseExt as _;
 use crate::protocol::context::{Exchange, Local, Round};
+use crate::protocol::error::RefusalReply;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::obligation::{deliver, refused, reported};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::ReplicaFilter;
+use crate::protocol::{DeRecShareStore, DeRecStateStore, DeRecTransport};
 use crate::{
     Error, Result,
     derec_message::current_timestamp,
@@ -638,9 +640,11 @@ async fn dispatch_one<S: StoreSet>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::DeRecSecretStore;
+    use crate::protocol::SecretValue;
+    use crate::protocol::keychain::KeyRingChain;
     use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
     use crate::protocol::types::Share;
-    use crate::protocol::{DeRecSecretStore, SecretValue};
     use crate::types::SharedKey;
 
     const SECRET_ID: u64 = 0x5E1F;
@@ -702,10 +706,10 @@ mod tests {
                 &local.local(),
                 &Exchange {
                     channel_id: CHANNEL,
-                    key: &crate::protocol::ChannelKey {
-                        epoch: 0,
-                        key: (crate::types::SharedKey::new([0u8; 32])).clone(),
-                    },
+                    key: &crate::protocol::ChannelKey::new(
+                        0,
+                        (crate::types::SharedKey::new([0u8; 32])).clone(),
+                    ),
                     trace_id: 0,
                     obligation: None,
                 },
@@ -747,14 +751,13 @@ mod tests {
     mod helper_without_the_share {
         use super::*;
         use crate::derec_message::extract_inner_message;
+        use crate::protocol::DeRecChannelStore;
         use crate::protocol::tests::{
             InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
             InMemUserSecretStore, LocalFixture, RecordingTransport,
         };
         use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel};
-        use crate::protocol::{
-            AutoAcceptPolicy, DeRecChannelStore, DeRecProtocol, DeRecProtocolBuilder,
-        };
+        use crate::protocol::{AutoAcceptPolicy, DeRecProtocol, DeRecProtocolBuilder};
         use derec_proto::{DeRecMessage, Protocol, SenderKind, TransportProtocol};
 
         type TestProto = DeRecProtocol<
@@ -857,10 +860,7 @@ mod tests {
                 &local.local(),
                 &Exchange {
                     channel_id: CHANNEL,
-                    key: &crate::protocol::ChannelKey {
-                        epoch: 0,
-                        key: (KEY).clone(),
-                    },
+                    key: &crate::protocol::ChannelKey::new(0, (KEY).clone()),
                     trace_id: 0,
                     obligation: None,
                 },
@@ -973,12 +973,13 @@ mod tests {
         use super::*;
         use crate::Error;
         use crate::derec_message::extract_inner_message;
+        use crate::protocol::DeRecSecretStore;
         use crate::protocol::obligation::respond_to_failure;
         use crate::protocol::tests::{
             InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemUserSecretStore,
             LocalFixture, RecordingTransport, RefusingShareStore, StoreRig,
         };
-        use crate::protocol::{DeRecSecretStore, Refusal, SecretValue, ShareStoreError};
+        use crate::protocol::{Refusal, SecretValue, ShareStoreError};
         use derec_proto::{DeRecMessage, Protocol, TransportProtocol};
 
         const REC_SECRET_ID: u64 = 0xBEE5;
@@ -1103,10 +1104,7 @@ mod tests {
                 &local.local(),
                 &Exchange {
                     channel_id: REC_CHANNEL,
-                    key: &crate::protocol::ChannelKey {
-                        epoch: 0,
-                        key: (REC_KEY).clone(),
-                    },
+                    key: &crate::protocol::ChannelKey::new(0, (REC_KEY).clone()),
                     trace_id: 0,
                     obligation: None,
                 },
@@ -1133,10 +1131,7 @@ mod tests {
                     &local.local(),
                     &Exchange {
                         channel_id: REC_CHANNEL,
-                        key: &crate::protocol::ChannelKey {
-                            epoch: 0,
-                            key: (REC_KEY).clone(),
-                        },
+                        key: &crate::protocol::ChannelKey::new(0, (REC_KEY).clone()),
                         trace_id: 1,
                         obligation: None,
                     },
@@ -1186,10 +1181,7 @@ mod tests {
                         &local.local(),
                         &Exchange {
                             channel_id: REC_CHANNEL,
-                            key: &crate::protocol::ChannelKey {
-                                epoch: 0,
-                                key: (REC_KEY).clone(),
-                            },
+                            key: &crate::protocol::ChannelKey::new(0, (REC_KEY).clone()),
                             trace_id: 1,
                             obligation: None,
                         },
@@ -1223,10 +1215,7 @@ mod tests {
                     &local.local(),
                     &Exchange {
                         channel_id: REC_CHANNEL,
-                        key: &crate::protocol::ChannelKey {
-                            epoch: 0,
-                            key: (REC_KEY).clone(),
-                        },
+                        key: &crate::protocol::ChannelKey::new(0, (REC_KEY).clone()),
                         trace_id: 1,
                         obligation: None,
                     },
@@ -1269,10 +1258,7 @@ mod tests {
                         1,
                         ChannelRequest::VerifyShare(request.clone()),
                     )
-                    .sealed_with(&crate::protocol::ChannelKey {
-                        epoch: 0,
-                        key: REC_KEY,
-                    });
+                    .sealed_with(&crate::protocol::ChannelKey::new(0, REC_KEY));
                     let obligation =
                         Obligation::for_action(&action, local.local().policy).expect("a request");
 
@@ -1281,10 +1267,7 @@ mod tests {
                         &local.local(),
                         &Exchange {
                             channel_id: REC_CHANNEL,
-                            key: &crate::protocol::ChannelKey {
-                                epoch: 0,
-                                key: (REC_KEY).clone(),
-                            },
+                            key: &crate::protocol::ChannelKey::new(0, (REC_KEY).clone()),
                             trace_id: 1,
                             obligation: Some(&obligation),
                         },
@@ -1367,9 +1350,10 @@ mod tests {
     /// wrong or missing proof is reported rather than raised as an error.
     mod verdicts {
         use super::*;
+        use crate::protocol::DeRecChannelStore;
         use crate::protocol::tests::LocalFixture;
         use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel};
-        use crate::protocol::{DeRecChannelStore, IgnoreReason, VerifyFailureReason};
+        use crate::protocol::{IgnoreReason, VerifyFailureReason};
         use derec_proto::{Protocol, SenderKind, TransportProtocol};
 
         const OTHER: ChannelId = ChannelId(22);
@@ -1518,10 +1502,7 @@ mod tests {
                 &local.local(),
                 &Exchange {
                     channel_id: CHANNEL,
-                    key: &crate::protocol::ChannelKey {
-                        epoch: 0,
-                        key: (KEY).clone(),
-                    },
+                    key: &crate::protocol::ChannelKey::new(0, (KEY).clone()),
                     trace_id: 77,
                     obligation: None,
                 },

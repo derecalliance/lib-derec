@@ -4,10 +4,10 @@
 use derec_proto::{DeRecResult, StatusEnum};
 
 /// The `status`/`memo` check every response carries, attached as a method
-/// the same way [`ContactMessageExt`] attaches structural validation to
-/// [`ContactMessage`].
+/// the same way [`ContactMessageExt`](super::contact_message::ContactMessageExt) attaches structural validation to
+/// [`ContactMessage`](derec_proto::ContactMessage).
 ///
-/// Every flow answers with a [`DeRecResult`](derec_proto::DeRecResult) and
+/// Every flow answers with a [`DeRecResult`] and
 /// every flow rejected the same way: compare `status` against
 /// [`StatusEnum::Ok`], log, and return that flow's `NonOkStatus`. Five
 /// copies of that block drifted apart only in which error enum they named,

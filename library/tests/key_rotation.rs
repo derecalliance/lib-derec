@@ -13,10 +13,11 @@ mod key_rig;
 #[path = "support/protocol_doubles.rs"]
 mod protocol_doubles;
 
+use derec_library::protocol::types::secret::{decode_secret, encode_secret};
 use derec_library::protocol::types::{HelperInfo, ReplicaRole, Secret, Target, UserSecret};
 use derec_library::protocol::{
-    Action, AutoAcceptPolicy, ChannelRequest, DeRecEvent, DeRecFlow, IgnoreReason, KeyRotation,
-    PendingAction, SecretKind, VerifyFailureReason,
+    Action, AutoAcceptPolicy, ChannelRequest, DeRecEvent, DeRecFlow, DeRecSecretStore,
+    IgnoreReason, KeyRotation, PendingAction, SecretKind, VerifyFailureReason,
 };
 use derec_library::types::ChannelId;
 use derec_proto::SenderKind;
@@ -674,7 +675,7 @@ fn a_failure_of_an_action_raised_before_a_rotation_is_answered_under_its_epoch()
                 .pair_helper(*channel_id, SenderKind::Helper, OWNER_URI)
                 .await;
             let mut secrets = helper.secrets.clone();
-            derec_library::protocol::DeRecSecretStore::save(
+            DeRecSecretStore::save(
                 &mut secrets,
                 key_rig::SECRET_ID,
                 *channel_id,
@@ -980,8 +981,8 @@ fn a_secret_without_epoch_fields_restores_at_epoch_zero() {
             replicas: None,
             threshold: Some(2),
         };
-        let encoded = secret.encode();
-        let secret = Secret::decode(&encoded).expect("decodes");
+        let encoded = encode_secret(&secret);
+        let secret = decode_secret(&encoded).expect("decodes");
         assert!(secret.helpers.iter().all(|h| h.key_epoch == 0));
 
         let restored = fresh_owner();

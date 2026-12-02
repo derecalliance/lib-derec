@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use derec_library::protocol::DeRecChannelStore;
 use derec_library::protocol::events::DeRecEvent;
 use derec_library::protocol::types::{
     HelperFilter, ReplicaFilter, ReplicaRole, Secret, UserSecret,
 };
-use derec_library::protocol::{ChannelShare, DeRecFlow, DeRecUserSecretStore};
+use derec_library::protocol::{ChannelShare, DeRecChannelStore, DeRecFlow, DeRecUserSecretStore};
 use derec_library::types::ChannelId;
 use derec_proto::{ContactMode, SenderKind};
 use std::collections::HashMap;

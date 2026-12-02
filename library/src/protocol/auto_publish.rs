@@ -11,14 +11,13 @@
 use crate::Result;
 use crate::derec_message::fresh_trace_id;
 use crate::extensions::channel_store::ChannelStoreExt as _;
-use crate::protocol::DeRecProtocol;
 use crate::protocol::context::Round;
 use crate::protocol::events::DeRecEvent;
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
 use crate::protocol::types::{ChannelQuery, ChannelStatus, Target};
+use crate::protocol::{
+    DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore,
+};
 use crate::types::ChannelId;
 use derec_proto::{SenderKind, TransportProtocol};
 use std::collections::HashSet;

@@ -24,19 +24,19 @@ use prost::Message as _;
 use prost::encoding::{decode_varint, encode_varint};
 use serde::de::DeserializeOwned;
 
-use crate::Error;
 use crate::interop::ffi::message_json::DeRecMessageJsonResult;
 use crate::interop::protocol_names::protocol_discriminant_to_name;
 use crate::interop::secret_batch;
-
-use crate::protocol::types::state_record::{StateItemRecord, StateKeyRecord};
-use crate::protocol::types::{UserSecret, UserSecrets};
 use crate::protocol::{
     ChannelStoreError, ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore,
     DeRecStateStore, DeRecTransport, DeRecUserSecretStore, MissingPolicy, Refusal, SecretKind,
     SecretStoreError, SecretStoreFuture, SecretValue, Share, ShareStoreError, ShareStoreFuture,
-    StateItem, StateKey, StateKind, StateStoreError, StateStoreFuture, TransportFuture,
+    StateItem, StateKey, StateKind, StateStoreError, StateStoreFuture, TransportError,
+    TransportFuture,
 };
+
+use crate::protocol::types::{UserSecret, UserSecrets};
+use derec_types::models::{StateItemRecord, StateKeyRecord};
 
 /// Lightweight error wrapper so we can put owned strings into the
 /// trait-object `Backend` variants — matches the WASM bridge's pattern.
@@ -1279,7 +1279,7 @@ impl DeRecSecretStore for DotnetSecretStore {
                     let json = serde_json::to_string(&record).map_err(|e| {
                         SecretStoreError::Backend(boxed_err(format!("SecretValue JSON: {e}")))
                     })?;
-                    Ok((channel_id.0.to_string(), record.kind, json))
+                    Ok((channel_id.to_string(), record.kind, json))
                 })
                 .collect::<Result<Vec<_>, SecretStoreError>>()?;
             let bytes = serde_json::to_vec(&wire)
@@ -1324,7 +1324,7 @@ impl DeRecSecretStore for DotnetSecretStore {
         let res = (|| -> Result<(), SecretStoreError> {
             let wire: Vec<(String, u32)> = entries
                 .iter()
-                .map(|&(channel_id, kind)| (channel_id.0.to_string(), secret_kind_to_u32(kind)))
+                .map(|&(channel_id, kind)| (channel_id.to_string(), secret_kind_to_u32(kind)))
                 .collect();
             let bytes = serde_json::to_vec(&wire)
                 .map_err(|e| SecretStoreError::Backend(format!("remove_many JSON: {e}").into()))?;
@@ -1391,7 +1391,7 @@ impl DotnetShareStore {
         pairs
             .into_iter()
             .map(|(channel_id, record)| {
-                let channel_id = channel_id.parse::<u64>().map_err(|e| {
+                let channel_id = channel_id.parse::<ChannelId>().map_err(|e| {
                     ShareStoreError::Backend(boxed_err(format!(
                         "load_many channel_id must be a decimal u64: {e}"
                     )))
@@ -1399,7 +1399,7 @@ impl DotnetShareStore {
                 let share = record
                     .into_share()
                     .map_err(|e| ShareStoreError::Backend(boxed_err(e)))?;
-                Ok((ChannelId(channel_id), share))
+                Ok((channel_id, share))
             })
             .collect()
     }
@@ -1544,7 +1544,7 @@ impl DeRecShareStore for DotnetShareStore {
         let res = (|| -> Result<(), ShareStoreError> {
             let wire: Vec<(String, ShareRecord)> = entries
                 .iter()
-                .map(|(channel_id, share)| (channel_id.0.to_string(), ShareRecord::from(share)))
+                .map(|(channel_id, share)| (channel_id.to_string(), ShareRecord::from(share)))
                 .collect();
             let bytes = serde_json::to_vec(&wire)
                 .map_err(|e| ShareStoreError::Backend(boxed_err(format!("save_many JSON: {e}"))))?;
@@ -1615,7 +1615,7 @@ impl DeRecShareStore for DotnetShareStore {
         let res = (|| -> Result<(), ShareStoreError> {
             let wire: Vec<(String, &[u32])> = entries
                 .iter()
-                .map(|(channel_id, versions)| (channel_id.0.to_string(), versions.as_slice()))
+                .map(|(channel_id, versions)| (channel_id.to_string(), versions.as_slice()))
                 .collect();
             let bytes = serde_json::to_vec(&wire).map_err(|e| {
                 ShareStoreError::Backend(boxed_err(format!("remove_versions_many JSON: {e}")))
@@ -1783,7 +1783,7 @@ impl DeRecTransport for DotnetTransport {
                 // The dynamic rc is not carried in the surface error —
                 // callers can log it through the transport callback's own
                 // side channel.
-                Err(Error::TransportSendFailed)
+                Err(TransportError::SendFailed)
             } else {
                 Ok(())
             }

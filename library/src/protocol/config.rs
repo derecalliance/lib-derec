@@ -9,14 +9,15 @@
 
 use super::DeRecProtocol;
 use super::events::{AutoAcceptPolicy, UnpairAck};
-use super::traits::{
+use super::types::{PairingKeyMaterial, SecretValue};
+use crate::Error;
+use crate::protocol::types::PairingKeyMaterialExt;
+use crate::protocol::types::Timeouts;
+use crate::protocol::{
     DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
     DeRecUserSecretStore,
 };
-use super::types::{PairingKeyMaterial, SecretValue};
-use crate::Error;
-use crate::protocol::types::Timeouts;
-use crate::protocol_version::ProtocolVersion;
+use crate::protocol_version::{self, ProtocolVersion};
 use crate::transport;
 use crate::transport::IntoOwnTransport;
 use crate::utils;
@@ -134,7 +135,7 @@ impl<
     /// higher of [`MIN_SUPPORTED`](crate::protocol_version::MIN_SUPPORTED) and the application's floor set with
     /// [`DeRecProtocolBuilder::with_min_protocol_version`](crate::protocol::DeRecProtocolBuilder::with_min_protocol_version).
     pub fn effective_min_protocol_version(&self) -> ProtocolVersion {
-        self.min_protocol_version.at_least_min_supported()
+        protocol_version::at_least_min_supported(self.min_protocol_version)
     }
 
     /// Returns the secret identifier this protocol instance was configured with.

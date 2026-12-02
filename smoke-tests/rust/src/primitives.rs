@@ -18,7 +18,8 @@ use derec_library::primitives::unpairing::{
 use derec_library::primitives::verification::{
     request as verif_request, response as verif_response,
 };
-use derec_library::protocol_version::ProtocolVersion;
+use derec_library::protocol::ChannelKeyDerive;
+use derec_library::protocol_version;
 use derec_library::transport::TransportPolicy;
 use derec_library::types::{ChannelId, ChannelKey, SharedKey};
 use derec_proto::{
@@ -50,7 +51,7 @@ pub fn run_all() {
 fn run_protocol_version_test() {
     println!("=== Protocol version test ===");
 
-    let version = ProtocolVersion::current();
+    let version = protocol_version::current();
 
     println!("protocol version = {version}");
     println!("major = {}", version.major);

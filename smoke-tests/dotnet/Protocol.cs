@@ -1273,8 +1273,8 @@ internal static class Protocol
     }
 
     /// <summary>
-    /// Rust's channel-record serde (<c>library/src/protocol/types/mod.rs</c>,
-    /// <c>channel_wire</c>) writes <c>status</c> unconditionally on encode — it
+    /// Rust's channel-record serde (<c>types/src/models/channel/wire/mod.rs</c>)
+    /// writes <c>status</c> unconditionally on encode — it
     /// is never skipped — so every JSON payload the FFI boundary hands to a
     /// store callback carries it. <c>FromDto</c> must decode exactly what is
     /// there: a record missing <c>status</c> is malformed input, not a

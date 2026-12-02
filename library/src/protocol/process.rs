@@ -6,17 +6,14 @@
 //! [`DeRecProtocol::process`] is the single entry point for anything arriving
 //! off a transport. It decides whether a message is still fresh, which of the
 //! two dispatch paths it takes — encrypted channel traffic, or the plaintext
-//! pairing handshake — and hands it to [`handlers`](super::handlers).
+//! pairing handshake — and hands it to [`handlers`].
 
+use super::KeyRing;
 use super::context::{local, pairing_config};
 use super::error::ProcessError;
 use super::events::DeRecEvent;
-use super::keychain::{KeyRing, Lookup};
+use super::keychain::{KeyRingChain, Lookup};
 use super::stores::borrow_stores;
-use super::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
 use super::types::{SecretKind, SecretValue};
 use super::{DeRecProtocol, handlers};
 use crate::derec_message;
@@ -25,9 +22,13 @@ use crate::extensions::derec_message::DeRecMessageExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
 #[cfg(target_arch = "wasm32")]
 use crate::interop::wasm::now_secs;
-use crate::protocol::IgnoreReason;
+use crate::protocol::types::PairingKeyMaterialExt;
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
-use crate::protocol_version::ProtocolVersion;
+use crate::protocol::{
+    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
+    DeRecUserSecretStore, IgnoreReason,
+};
+use crate::protocol_version::{self, ProtocolVersion};
 use crate::types::{ChannelId, ChannelKey};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
@@ -324,7 +325,7 @@ impl<
     /// The key is chosen by the envelope's `sequence`, the epoch of the key
     /// the payload is under. An epoch the ring cannot give a key for is
     /// ignored as
-    /// [`IgnoreReason::KeyUnavailable`](crate::protocol::IgnoreReason::KeyUnavailable).
+    /// [`IgnoreReason::KeyUnavailable`].
     /// An epoch ahead of the newest is opened by deriving forward, within the
     /// forward-jump limit; once the payload decrypts, the new epoch is
     /// persisted before the message is handled, so a failure in handling does
@@ -401,7 +402,7 @@ impl<
             Lookup::Ahead { key, advanced } => (key, Some(advanced)),
         };
 
-        let inner_message = derec_message::decrypt_inner_message(&message.message, &key.key)?;
+        let inner_message = derec_message::decrypt_inner_message(&message.message, key.key())?;
 
         if let Some(advanced) = advanced {
             self.secret_store
@@ -423,8 +424,8 @@ impl<
     ///
     /// A `PrePairRequest` is routed only when this device holds a correlation
     /// record for the channel, and either kind will do:
-    /// [`SecretKind::PairingSecret`](crate::protocol::SecretKind::PairingSecret) from a `HashedKeys` contact, whose keys
-    /// the accept path publishes, or [`SecretKind::PairingContact`](crate::protocol::SecretKind::PairingContact) from a
+    /// [`SecretKind::PairingSecret`] from a `HashedKeys` contact, whose keys
+    /// the accept path publishes, or [`SecretKind::PairingContact`] from a
     /// `NoKeys` one, which has no keys until the accept path generates them.
     /// Holding neither means the channel is unknown, and the message is
     /// dropped silently. A `PrePairResponse` needs the stored contact
@@ -453,7 +454,7 @@ impl<
                         .await;
                 }
                 MessageBody::PrePairResponse(response) => {
-                    if !ProtocolVersion::accepts(message.protocol_version_major) {
+                    if !protocol_version::accepts(message.protocol_version_major) {
                         return Err(Error::IncompatibleProtocolVersion {
                             peer_major: message.protocol_version_major,
                             peer_minor: message.protocol_version_minor,
@@ -529,7 +530,7 @@ impl<
         {
             return Ok(Some(events));
         }
-        if !ProtocolVersion::accepts(message.protocol_version_major) {
+        if !protocol_version::accepts(message.protocol_version_major) {
             let error = Error::IncompatibleProtocolVersion {
                 peer_major: message.protocol_version_major,
                 peer_minor: message.protocol_version_minor,

@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+use crate::Error;
 use crate::interop::protocol_names::RESERVED_KEY_NAMES;
 use crate::interop::wasm::ts_bindings_utils::{js_error, js_error_from_lib};
-use crate::protocol_version::ProtocolVersion;
+use crate::protocol_version::{self as policy, ProtocolVersion};
 
 #[derive(Serialize, Deserialize)]
 struct ProtocolVersionJs {
@@ -45,28 +46,30 @@ fn from_js(value: JsValue, what: &str) -> Result<ProtocolVersion, JsValue> {
 /// as `{ major, minor }`.
 #[wasm_bindgen(js_name = "protocol_version")]
 pub fn protocol_version() -> Result<JsValue, JsValue> {
-    version_to_js(ProtocolVersion::current())
+    version_to_js(policy::current())
 }
 
 /// The oldest protocol version this build accepts from a peer, as
 /// `{ major, minor }`.
 #[wasm_bindgen(js_name = "minSupportedProtocolVersion")]
 pub fn min_supported_version() -> Result<JsValue, JsValue> {
-    version_to_js(ProtocolVersion::min_supported())
+    version_to_js(policy::min_supported())
 }
 
 /// The version below which a peer is still accepted but is slated for
 /// removal, as `{ major, minor }`.
 #[wasm_bindgen(js_name = "deprecatedBelowProtocolVersion")]
 pub fn deprecated_below() -> Result<JsValue, JsValue> {
-    version_to_js(ProtocolVersion::deprecated_below())
+    version_to_js(policy::deprecated_below())
 }
 
 /// Parses `"<major>.<minor>"` into `{ major, minor }`. Rejects with code
 /// `invalid_input` for any other text.
 #[wasm_bindgen(js_name = "parseProtocolVersion")]
 pub fn parse_protocol_version(text: &str) -> Result<JsValue, JsValue> {
-    let version = text.parse::<ProtocolVersion>().map_err(js_error_from_lib)?;
+    let version = text
+        .parse::<ProtocolVersion>()
+        .map_err(|error| js_error_from_lib(Error::from(error)))?;
     version_to_js(version)
 }
 

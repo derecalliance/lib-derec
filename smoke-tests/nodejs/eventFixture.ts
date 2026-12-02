@@ -142,14 +142,14 @@ const DECLARED: EventFieldTable = {
 
 /**
  * Field presence per variant as Rust's wire mirror defines it, read from the
- * `Event` enum in `wire.rs`: a field under `skip_serializing_if` may be
+ * `Event` enum in `events/wire/mod.rs`: a field under `skip_serializing_if` may be
  * absent, an `Option` that is not skipped is serialized as `null`, and every
  * other field is always present. The fixture cannot carry this — it shows
  * every optional field present.
  */
 function rustPresence(source: string): Map<string, Map<string, Presence>> {
   const start = source.indexOf("pub(crate) enum Event {");
-  if (start < 0) throw new Error("wire.rs: `pub(crate) enum Event {` not found");
+  if (start < 0) throw new Error("events/wire/mod.rs: `pub(crate) enum Event {` not found");
   const variants = new Map<string, Map<string, Presence>>();
   let fields: Map<string, Presence> | undefined;
   let skipped = false;
@@ -175,7 +175,7 @@ function rustPresence(source: string): Map<string, Map<string, Presence>> {
       skipped = false;
     }
   }
-  if (variants.size === 0) throw new Error("wire.rs: no `Event` variant parsed");
+  if (variants.size === 0) throw new Error("events/wire/mod.rs: no `Event` variant parsed");
   return variants;
 }
 
@@ -211,7 +211,7 @@ export function checkEventDeclarations(
   }
   if (!sameKeys(Object.keys(declared), rust.keys())) {
     throw new Error(
-      `declared variants [${Object.keys(declared).sort().join(", ")}] ≠ wire.rs variants [${[...rust.keys()].sort().join(", ")}]`,
+      `declared variants [${Object.keys(declared).sort().join(", ")}] ≠ events/wire/mod.rs variants [${[...rust.keys()].sort().join(", ")}]`,
     );
   }
 
@@ -229,12 +229,12 @@ export function checkEventDeclarations(
     const wire = rust.get(type)!;
     if (!sameKeys(Object.keys(fields), wire.keys())) {
       throw new Error(
-        `${type}: declared fields [${Object.keys(fields).sort().join(", ")}] ≠ wire.rs fields [${[...wire.keys()].sort().join(", ")}]`,
+        `${type}: declared fields [${Object.keys(fields).sort().join(", ")}] ≠ events/wire/mod.rs fields [${[...wire.keys()].sort().join(", ")}]`,
       );
     }
     for (const [field, presence] of Object.entries(fields)) {
       if (wire.get(field) !== presence) {
-        throw new Error(`${type}.${field}: declared ${presence}, wire.rs emits it ${wire.get(field)}`);
+        throw new Error(`${type}.${field}: declared ${presence}, events/wire/mod.rs emits it ${wire.get(field)}`);
       }
       if (sample[field] === null && presence !== "nullable") {
         throw new Error(`${type}.${field}: the fixture carries null, the declaration does not admit it`);
@@ -251,10 +251,10 @@ export function runEventFixtureConformance(): void {
     readFileSync(join(repo, "library", "tests", "fixtures", "events_golden.json"), "utf8"),
   ) as { events: Array<Record<string, unknown>> };
   const wireSource = readFileSync(
-    join(repo, "library", "src", "protocol", "events", "wire.rs"),
+    join(repo, "library", "src", "protocol", "events", "wire", "mod.rs"),
     "utf8",
   );
   checkEventDeclarations(fixture, wireSource);
 
-  console.log(`All ${fixture.events.length} event variants match the fixture and wire.rs.\n`);
+  console.log(`All ${fixture.events.length} event variants match the fixture and events/wire/mod.rs.\n`);
 }

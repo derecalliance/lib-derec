@@ -15,7 +15,7 @@ mod unpair;
 
 use super::DeRecProtocol;
 use super::events::DeRecEvent;
-use super::traits::{
+use crate::protocol::{
     DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
     DeRecUserSecretStore,
 };

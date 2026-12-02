@@ -4,7 +4,7 @@
 //! C FFI for the channel key chain.
 //!
 //! A channel key moves forward one epoch at a time; see
-//! [`crate::types::ChannelKey`]. Callers using primitives directly derive the
+//! [`ChannelKey`]. Callers using primitives directly derive the
 //! key for an epoch here, then pass it with that epoch to a `produce_*` call,
 //! or pass the key alone to an `extract_*` call.
 
@@ -13,6 +13,8 @@ use crate::interop::ffi::error::{
     DEREC_CODE_FFI_BAD_SHARED_KEY, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error,
     success,
 };
+use crate::protocol::ChannelKeyDerive;
+use crate::types::{ChannelKey, SharedKey};
 
 #[repr(C)]
 pub struct DeriveChannelKeyResult {
@@ -24,8 +26,8 @@ pub struct DeriveChannelKeyResult {
 /// The channel key at `to_epoch`, derived forward from `key`, the key at
 /// `epoch`.
 ///
-/// Mirrors [`crate::types::ChannelKey::derive`]: `to_epoch` below `epoch`, or
-/// more than [`crate::types::ChannelKey::MAX_DERIVE_STEPS`] above it, is
+/// Mirrors [`ChannelKeyDerive::derive`]: `to_epoch` below `epoch`, or
+/// more than [`ChannelKeyDerive::MAX_DERIVE_STEPS`] above it, is
 /// refused as invalid input.
 ///
 /// # Safety
@@ -51,14 +53,14 @@ pub extern "C" fn derive_channel_key(
     } else {
         unsafe { std::slice::from_raw_parts(key_ptr, key_len) }
     };
-    let Ok(key) = crate::types::SharedKey::try_from(bytes) else {
+    let Ok(key) = SharedKey::try_from(bytes) else {
         return with_err(ffi_error(
             DEREC_CODE_FFI_BAD_SHARED_KEY,
             "shared_key must be exactly 32 bytes",
         ));
     };
 
-    match crate::types::ChannelKey::new(epoch, key).derive(to_epoch) {
+    match ChannelKey::new(epoch, key).derive(to_epoch) {
         Ok(derived) => DeriveChannelKeyResult {
             error: success(),
             key_bytes: vec_into_buffer(derived.key().as_bytes().to_vec()),
@@ -101,7 +103,7 @@ mod tests {
 
     #[test]
     fn derives_the_key_the_core_derives() {
-        let expected = crate::types::ChannelKey::new(0, crate::types::SharedKey::new(K0))
+        let expected = ChannelKey::new(0, SharedKey::new(K0))
             .derive(3)
             .expect("forward");
         assert_eq!(derive(&K0, 0, 3).unwrap(), expected.key().as_bytes());
@@ -111,7 +113,7 @@ mod tests {
     fn refuses_a_backward_or_too_long_derivation_as_invalid_input() {
         assert_eq!(derive(&K0, 3, 2), Err(DEREC_CODE_INVALID_INPUT));
         assert_eq!(
-            derive(&K0, 0, crate::types::ChannelKey::MAX_DERIVE_STEPS + 1),
+            derive(&K0, 0, ChannelKey::MAX_DERIVE_STEPS + 1),
             Err(DEREC_CODE_INVALID_INPUT)
         );
     }

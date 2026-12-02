@@ -12,7 +12,7 @@ use crate::protocol::types::{ChannelStatus, HelperChannel, ReplicaMember, Replic
 use crate::protocol::{
     DeRecChannelStore, DeRecEvent, DeRecProtocol, DeRecSecretStore, DeRecShareStore, SecretValue,
 };
-use crate::protocol_version::CURRENT;
+use crate::protocol_version::{self, CURRENT};
 use crate::types::{ChannelKey, SharedKey};
 use derec_proto::{
     DeRecResult, ErrorResponseMessage, GetSecretIdsVersionsRequestMessage, MessageBody,
@@ -128,7 +128,7 @@ fn a_record_stating_no_version_reads_as_zero() {
 
         assert!(matches!(
             event,
-            Some(DeRecEvent::PeerVersionChanged { from, .. }) if from == ProtocolVersion::ZERO
+            Some(DeRecEvent::PeerVersionChanged { from, .. }) if from == protocol_version::ZERO
         ));
         assert_eq!(stored_helper_version(&rig), "1.0");
     });

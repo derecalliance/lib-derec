@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use derec_library::protocol::DeRecFlow;
 use derec_library::protocol::events::DeRecEvent;
 use derec_library::protocol::types::UserSecret;
+use derec_library::protocol::{DeRecChannelStore, DeRecFlow};
 use derec_library::types::ChannelId;
 
 use crate::db::Database;
@@ -13,7 +13,6 @@ use crate::flows::assertions::{
 use crate::flows::helpers::{pair_owner_helper, protect_secret};
 use crate::peer::{DEFAULT_TEST_SECRET_ID, Peer, pump_many};
 use crate::stores::SqliteChannelStore;
-use derec_library::protocol::DeRecChannelStore;
 
 pub async fn run() {
     println!("=== [Unpairing] DB-state teardown on both sides ===");

@@ -476,6 +476,37 @@ fn rust_impl_methods(files: &[String], ty: &str) -> BTreeSet<String> {
     out
 }
 
+/// The file that defines Rust module `module`: `module.rs`, or `module/mod.rs`
+/// for a module with its own directory.
+fn rust_module_file(module: &str) -> String {
+    let path = module.replace("::", "/");
+    let flat = format!("library/src/{path}.rs");
+    if repo_root().join(&flat).exists() {
+        flat
+    } else {
+        format!("library/src/{path}/mod.rs")
+    }
+}
+
+/// Method names declared by `pub trait name` in a Rust file.
+fn rust_trait_methods(rel: &str, name: &str) -> BTreeSet<String> {
+    let src = read(rel);
+    let masked = decl::mask(&src, Lang::Rust);
+    let Some(block) = decl::find_block(&masked, &["pub trait"], name) else {
+        return BTreeSet::new();
+    };
+    decl::word_positions(&masked[block.body.clone()], "fn")
+        .into_iter()
+        .map(|at| {
+            masked[block.body.start + at + 2..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect()
+        })
+        .collect()
+}
+
 /// Field names of `struct name` in a Rust file.
 fn rust_struct_fields(rel: &str, name: &str) -> Vec<String> {
     let src = read(rel);
@@ -489,12 +520,23 @@ fn rust_struct_fields(rel: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Methods of `trait name` in `traits.rs`, with their parameter names.
+/// Every source file of `derec-types`' `traits` module, one per store trait
+/// and one for the transport, concatenated.
+fn store_trait_sources() -> String {
+    files_under("types/src/traits", "rs")
+        .iter()
+        .map(|rel| read(rel))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Methods of `trait name` in `derec-types`' `traits` module, with their
+/// parameter names.
 fn rust_trait(name: &str) -> BTreeMap<String, Vec<String>> {
-    let src = read("library/src/protocol/traits.rs");
+    let src = store_trait_sources();
     let masked = decl::mask(&src, Lang::Rust);
     let block = decl::find_block(&masked, &["trait"], name)
-        .unwrap_or_else(|| panic!("traits.rs declares no `trait {name}`"));
+        .unwrap_or_else(|| panic!("derec-types declares no `trait {name}`"));
     decl::members(&src, &masked, block.body, Lang::Rust, name, true, false)
         .into_iter()
         .filter(|m| m.kind == Kind::Method)
@@ -1015,10 +1057,19 @@ fn fixture_covers_every_config_option() {
 /// WASM builder exports exactly the same set.
 #[test]
 fn rust_builder_methods_are_named_and_exported() {
-    let rust = rust_impl_methods(
-        &["library/src/protocol/builder.rs".to_owned()],
-        "DeRecProtocolBuilder",
-    );
+    let files: Vec<String> = [
+        "mod.rs",
+        "config.rs",
+        "endpoints.rs",
+        "pairing.rs",
+        "policy.rs",
+        "sharing.rs",
+        "slots.rs",
+    ]
+    .iter()
+    .map(|f| format!("library/src/protocol/builder/{f}"))
+    .collect();
+    let rust = rust_impl_methods(&files, "DeRecProtocolBuilder");
     assert!(rust.contains("build"), "the builder walk found {rust:?}");
     let options: BTreeSet<String> = entries("builder_options")
         .iter()
@@ -1082,7 +1133,7 @@ fn rust_builder_methods_are_named_and_exported() {
 /// Every store trait, method and parameter is named in the fixture.
 #[test]
 fn fixture_matches_every_store_trait() {
-    let src = read("library/src/protocol/traits.rs");
+    let src = store_trait_sources();
     let traits: BTreeSet<String> = src
         .lines()
         .filter_map(|l| l.strip_prefix("pub trait "))
@@ -1101,7 +1152,7 @@ fn fixture_matches_every_store_trait() {
         problems.push(format!(
             "store trait `{t}` is in {} only",
             if traits.contains(t) {
-                "traits.rs"
+                "derec-types"
             } else {
                 "api_surface.json"
             }
@@ -1120,7 +1171,7 @@ fn fixture_matches_every_store_trait() {
             problems.push(format!(
                 "{t}::{m} is in {} only",
                 if in_rust.contains(m) {
-                    "traits.rs"
+                    "derec-types"
                 } else {
                     "api_surface.json"
                 }
@@ -1132,7 +1183,7 @@ fn fixture_matches_every_store_trait() {
                 let want = str_list(m, "rust_params");
                 if *params != want {
                     problems.push(format!(
-                        "{t}::{name} takes {params:?} in traits.rs; api_surface.json records {want:?}"
+                        "{t}::{name} takes {params:?} in derec-types; api_surface.json records {want:?}"
                     ));
                 }
             }
@@ -1185,14 +1236,17 @@ fn rust_primitives_are_named_and_exported() {
     for p in &prims {
         let path = field(p, "rust");
         // Entries outside `primitives::` name the module file they live in,
-        // or `module::Type::method` for an inherent method.
+        // or `module::Type::method` for an inherent method or a method of the
+        // public trait `Type`.
         let method = path
             .rsplit_once("::")
             .and_then(|(owner, name)| owner.rsplit_once("::").map(|(m, ty)| (m, ty, name)))
             .filter(|(_, ty, _)| ty.starts_with(|c: char| c.is_ascii_uppercase()));
         if let Some((module, ty, name)) = method {
-            let rel = format!("library/src/{}.rs", module.replace("::", "/"));
-            if !rust_impl_methods(std::slice::from_ref(&rel), ty).contains(name) {
+            let rel = rust_module_file(module);
+            if !rust_impl_methods(std::slice::from_ref(&rel), ty).contains(name)
+                && !rust_trait_methods(&rel, ty).contains(name)
+            {
                 problems.push(format!(
                     "api_surface.json names {path}, which {rel} does not define"
                 ));
@@ -2082,7 +2136,8 @@ fn allow_lists_have_no_stale_entries() {
 // Both are mechanically detectable, and a changelog that is wrong once is a
 // changelog a reader stops trusting in full.
 
-/// Every error enum in the crate, mapped to its variant names.
+/// Every error enum the library reports, mapped to its variant names. The
+/// store, transport and key ring errors are defined in `derec-types`.
 ///
 /// Read from the sources rather than matched in Rust: these are fifteen enums
 /// across nine modules, most of them not re-exported anywhere this test could
@@ -2093,7 +2148,8 @@ fn error_variants() -> BTreeMap<String, BTreeSet<String>> {
         "library/src/error.rs",
         "library/src/derec_message/error.rs",
         "library/src/transport/mod.rs",
-        "library/src/protocol/error.rs",
+        "types/src/models/error.rs",
+        "types/src/models/key_ring/mod.rs",
         "library/src/protocol/types/secret/codec.rs",
         "library/src/protocol/handlers/restore/error.rs",
         "library/src/primitives/pairing/error.rs",
@@ -2386,10 +2442,17 @@ fn the_deprecation_wave_is_removed_by_its_horizon() {
     let removed_at = horizon["removed_at"]
         .as_str()
         .expect("horizon names a `removed_at`");
-    let version = |v: &str| -> Vec<u64> {
-        v.split('.')
+    // A pre-release sorts below its release: 1.0.0-alpha.1 < 1.0.0.
+    let version = |v: &str| -> (Vec<u64>, bool) {
+        let (core, pre) = match v.split_once('-') {
+            Some((core, _)) => (core, true),
+            None => (v, false),
+        };
+        let core = core
+            .split('.')
             .map(|part| part.parse().expect("a numeric version component"))
-            .collect()
+            .collect();
+        (core, !pre)
     };
     let current = env!("CARGO_PKG_VERSION");
     assert!(

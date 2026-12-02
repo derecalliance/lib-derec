@@ -2,10 +2,8 @@
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
 use super::*;
-use crate::{
-    Error, derec_message::DeRecMessageBuilder, protocol_version::ProtocolVersion, types::ChannelId,
-    utils::os_rng,
-};
+use crate::protocol_version;
+use crate::{Error, derec_message::DeRecMessageBuilder, types::ChannelId, utils::os_rng};
 use derec_cryptography::pairing::ecies;
 use derec_proto::{DeRecMessage, MessageBody, PairRequestMessage};
 use prost::Message;
@@ -167,7 +165,7 @@ fn test_pairing_encrypt_and_build_succeeds() {
         .build()
         .unwrap();
 
-    let version = ProtocolVersion::current();
+    let version = protocol_version::current();
 
     assert_eq!(envelope.protocol_version_major, version.major);
     assert_eq!(envelope.protocol_version_minor, version.minor);
@@ -193,7 +191,7 @@ fn test_channel_encrypt_and_build_succeeds() {
         .build()
         .unwrap();
 
-    let version = ProtocolVersion::current();
+    let version = protocol_version::current();
 
     assert_eq!(envelope.protocol_version_major, version.major);
     assert_eq!(envelope.protocol_version_minor, version.minor);

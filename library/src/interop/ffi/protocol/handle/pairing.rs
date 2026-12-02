@@ -125,7 +125,7 @@ pub unsafe extern "C" fn derec_protocol_verify_fingerprint(
 pub struct DeRecProtocolCreateContactResult {
     pub error: DeRecError,
     /// prost-encoded [`derec_proto::ContactMessage`] on success.
-    /// Caller releases via [`crate::interop::ffi::derec_free_buffer`].
+    /// Caller releases via [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
     pub contact_wire_bytes: DeRecBuffer,
 }
 

@@ -6,12 +6,11 @@
 use crate::protocol::context::local;
 use crate::protocol::events::DeRecEvent;
 use crate::protocol::stores::borrow_stores;
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
 use crate::protocol::types::{StateItem, StateKey, StateKind};
-use crate::protocol::{DeRecProtocol, handlers};
+use crate::protocol::{
+    DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore, handlers,
+};
 use crate::types::ChannelId;
 
 #[cfg(target_arch = "wasm32")]

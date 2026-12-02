@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use crate::protocol::DeRecProtocol;
 use crate::protocol::events::{
     DeRecEvent, RecoverFailureReason, ReplicaSyncFailureReason, ShareRejectReason,
 };
-use crate::protocol::traits::{DeRecChannelStore, DeRecStateStore};
+use crate::protocol::keychain::KeyRingChain;
+use crate::protocol::types::secret::encode_secret;
 use crate::protocol::types::{StateItem, StateKey};
+use crate::protocol::{DeRecChannelStore, DeRecProtocol, DeRecStateStore};
 use crate::types::ChannelId;
 use crate::utils::now_secs;
 
 mod sharing_round_outcome {
     use super::*;
+    use crate::protocol::DeRecSecretStore as _;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::tests::{
         InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
         InMemUserSecretStore, NoopTransport, run_async,
     };
-    use crate::protocol::traits::DeRecSecretStore as _;
     use crate::types::ReplicaId;
 
     use crate::primitives::sharing::request;
@@ -978,7 +979,7 @@ mod sharing_round_outcome {
             ..Default::default()
         };
         let payload = DeRecSecret {
-            secret_data: secret.encode(),
+            secret_data: encode_secret(&secret),
             creation_time: None,
             helper_threshold_for_recovery: 2,
             helper_threshold_for_confirming_share_receipt: 2,

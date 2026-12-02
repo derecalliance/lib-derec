@@ -30,10 +30,10 @@ use derec_library::protocol::{
     DeRecUserSecretStore, ExpiredChannelCleanup, IgnoreReason, KeyRotation, MissingPolicy,
     NotRestoredReason, PendingActionKind, RecoverFailureReason, RecoveryHelper, Refusal,
     RestoreError, SecretKind, SecretStoreError, SecretStoreFuture, SecretValue, Share,
-    ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateStoreFuture, TransportFuture,
-    VerifyFailureReason,
+    ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateStoreFuture, TransportError,
+    TransportFuture, VerifyFailureReason,
 };
-use derec_library::protocol_version::ProtocolVersion;
+use derec_library::protocol_version::{self, ProtocolVersion};
 use derec_library::transport::TransportValidationError;
 use derec_library::types::{ChannelId, ReplicaId};
 use derec_proto::{
@@ -645,7 +645,7 @@ impl DeRecTransport for InProcessTransport {
                 .expect("transport failing_uris mutex poisoned")
                 .contains(&entry.0.uri);
             if should_fail {
-                return Err(Error::TransportSendFailed);
+                return Err(TransportError::SendFailed);
             }
             outbox
                 .lock()
@@ -696,7 +696,7 @@ impl DeRecStateStore for InMemoryStateStore {
         &mut self,
         secret_id: u64,
         keys: &[derec_library::protocol::StateKey],
-    ) -> derec_library::protocol::StateStoreFuture<'_, ()> {
+    ) -> StateStoreFuture<'_, ()> {
         for key in keys {
             self.data.remove(&(secret_id, key.clone()));
         }
@@ -706,8 +706,7 @@ impl DeRecStateStore for InMemoryStateStore {
         &self,
         secret_id: u64,
         kind: derec_library::protocol::StateKind,
-    ) -> derec_library::protocol::StateStoreFuture<'_, Vec<derec_library::protocol::StateItem>>
-    {
+    ) -> StateStoreFuture<'_, Vec<derec_library::protocol::StateItem>> {
         let entries: Vec<derec_library::protocol::StateItem> = self
             .data
             .iter()
@@ -4771,15 +4770,15 @@ async fn run_backward_compatibility_flow() {
     println!("=== Protocol backward compatibility flow test ===");
 
     assert_eq!(
-        ProtocolVersion::current(),
+        protocol_version::current(),
         ProtocolVersion { major: 1, minor: 0 }
     );
     assert_eq!(
-        ProtocolVersion::min_supported(),
+        protocol_version::min_supported(),
         ProtocolVersion { major: 0, minor: 0 }
     );
     assert_eq!(
-        ProtocolVersion::deprecated_below(),
+        protocol_version::deprecated_below(),
         ProtocolVersion { major: 0, minor: 0 }
     );
     println!("  Current 1.0, MinSupported 0.0, DeprecatedBelow 0.0  ✓");
@@ -4796,11 +4795,11 @@ async fn run_backward_compatibility_flow() {
             minor: 10
         }
     );
-    assert!(v09 < v010 && v010 < v10 && v10 == ProtocolVersion::current());
+    assert!(v09 < v010 && v010 < v10 && v10 == protocol_version::current());
     for malformed in ["", "1", "1.", "a.b", "1.0.0", "-1.0", "1.0\0junk"] {
         assert!(
             matches!(
-                malformed.parse::<ProtocolVersion>(),
+                malformed.parse::<ProtocolVersion>().map_err(Error::from),
                 Err(Error::InvalidInput(_))
             ),
             "{malformed:?} must fail as InvalidInput"
@@ -4821,7 +4820,7 @@ async fn run_backward_compatibility_flow() {
     );
     assert_eq!(
         plain.protocol.effective_min_protocol_version(),
-        ProtocolVersion::min_supported()
+        protocol_version::min_supported()
     );
     println!("  effective_min_protocol_version reports the advertised floor  ✓");
 
@@ -4939,7 +4938,7 @@ async fn run_backward_compatibility_flow() {
                     to,
                 }] if *channel_id == channel_b
                     && *from == ProtocolVersion { major: 0, minor: 1 }
-                    && *to == ProtocolVersion::current()
+                    && *to == protocol_version::current()
             ),
             "one message raises helper-b from 0.1 to 1.0, got {raised:?}"
         );

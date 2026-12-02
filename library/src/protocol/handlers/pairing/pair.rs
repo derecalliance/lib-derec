@@ -19,6 +19,7 @@ use crate::primitives::unpairing::request::produce as produce_unpair_request;
 use crate::protocol::context::{Local, PairingConfig};
 use crate::protocol::peer_capabilities::PeerCapabilities;
 use crate::protocol::stores::{StoreSet, Stores};
+use crate::protocol::types::PairingKeyMaterialExt;
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
 use crate::protocol::utils::reserved_keys::strip_reserved;
 use crate::protocol::{
@@ -173,7 +174,11 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     .await?;
 
     let envelope = apply_trace_id(&resp.envelope, trace_id)?;
-    let sent = stores.transport.send(&resp.peer_transports, envelope).await;
+    let sent = stores
+        .transport
+        .send(&resp.peer_transports, envelope)
+        .await
+        .map_err(Error::from);
 
     // The response was handed to the transport, so the peer may already hold
     // the pairing. The responder's side is already persisted; what follows
@@ -298,7 +303,11 @@ pub(super) async fn send_refusal<S: StoreSet>(
         .build()?
         .encode_to_vec();
 
-    let sent = stores.transport.send(&peer_transports, envelope).await;
+    let sent = stores
+        .transport
+        .send(&peer_transports, envelope)
+        .await
+        .map_err(Error::from);
 
     let cleaned = stores
         .secrets
@@ -588,7 +597,11 @@ async fn close_refused_pairing<S: StoreSet>(
     }
     let unpair = produce_unpair_request(channel_id, memo, &key, &[], None, channel_id)?;
     let envelope = apply_trace_id(&unpair.envelope, trace_id)?;
-    stores.transport.send(peer_transports, envelope).await
+    stores
+        .transport
+        .send(peer_transports, envelope)
+        .await
+        .map_err(Error::from)
 }
 
 /// Drop everything this pairing created, leaving no trace of a handshake that
@@ -712,8 +725,8 @@ pub(super) fn pair_completion_events(
 
 /// Persist the peer's record for a completed handshake.
 ///
-/// Helper pairings write a [`HelperChannel`] — that flow is unchanged. Replica
-/// pairings write the peer's [`ReplicaMember`], which requires its
+/// Helper pairings write a [`HelperChannel`](crate::protocol::types::HelperChannel) — that flow is unchanged. Replica
+/// pairings write the peer's [`ReplicaMember`](crate::protocol::types::ReplicaMember), which requires its
 /// `replica_id`; by this point the peer has announced it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn persist_peer_record<S: StoreSet>(
@@ -733,7 +746,7 @@ pub(super) async fn persist_peer_record<S: StoreSet>(
                 .ok_or(Error::Invariant(
                     "replica pairing completed without the peer's replica_id",
                 ))
-                .and_then(ReplicaId::try_from)?;
+                .and_then(|id| Ok(ReplicaId::try_from(id)?))?;
             ChannelRecord::Replica(ReplicaMember {
                 channel_id,
                 replica_id,

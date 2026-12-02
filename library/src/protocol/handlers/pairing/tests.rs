@@ -314,7 +314,7 @@ mod handshake_tests {
         assert!(matches!(err, Error::ReplicaIdNotConfigured));
     }
 
-    use crate::protocol::traits::ChannelStoreFuture;
+    use crate::protocol::ChannelStoreFuture;
 
     use crate::protocol::types::{
         ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter,
@@ -698,9 +698,10 @@ mod prepair_record_shape_tests {
 #[cfg(test)]
 mod pairing_material_cleanup_tests {
     use super::super::*;
+    use crate::protocol::DeRecSecretStore;
     use crate::protocol::tests::StoreRig;
     use crate::protocol::tests::run_async;
-    use crate::protocol::{DeRecSecretStore, SecretKind, SecretValue};
+    use crate::protocol::{SecretKind, SecretValue};
 
     const SECRET_ID: u64 = 0x0C00_7AC7;
     const TRANSIENT: ChannelId = ChannelId(1004);
@@ -755,12 +756,12 @@ mod replica_id_conflict_tests {
     use crate::protocol::tests::LocalFixture;
     use crate::protocol::tests::StoreRig;
     use crate::protocol::tests::{InMemChannelStore, run_async};
+    use crate::protocol::types::PairingKeyMaterialExt;
     use crate::protocol::types::{
         ChannelRecord, ChannelStatus, ReplicaFilter, ReplicaMember, ReplicaRole, Timeouts,
     };
-    use crate::protocol::{
-        DeRecChannelStore, DeRecSecretStore, PairingKeyMaterial, SecretKind, SecretValue,
-    };
+    use crate::protocol::{DeRecChannelStore, DeRecSecretStore};
+    use crate::protocol::{PairingKeyMaterial, SecretKind, SecretValue};
     use crate::types::{ChannelId, ReplicaId};
     use derec_proto::{Protocol, TransportProtocol};
     use std::collections::HashMap;
@@ -1119,10 +1120,12 @@ mod own_member_channel_tests {
     use crate::primitives::pairing::{request, response};
     use crate::protocol::context::PairingConfig;
     use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
+    use crate::protocol::types::PairingKeyMaterialExt;
     use crate::protocol::types::{
         ChannelQuery, ChannelRecord, ChannelStatus, ReplicaMember, ReplicaRole, Timeouts,
     };
-    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, SecretKind, SecretValue};
+    use crate::protocol::{DeRecChannelStore, DeRecSecretStore};
+    use crate::protocol::{SecretKind, SecretValue};
     use crate::types::{ChannelId, ReplicaId};
     use derec_proto::{ContactMode, Protocol, SenderKind, TransportProtocol};
     use std::collections::HashMap;
@@ -1426,6 +1429,7 @@ mod pairing_expiry_tests {
     use crate::Error;
     use crate::extensions::channel_store::ChannelStoreExt as _;
     use crate::primitives::pairing::PairingError;
+    use crate::protocol::DeRecSecretStore;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::tests::{
         InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
@@ -1433,8 +1437,8 @@ mod pairing_expiry_tests {
     };
     use crate::protocol::types::HelperFilter;
     use crate::protocol::{
-        AutoAcceptPolicy, DeRecEvent, DeRecFlow, DeRecProtocol, DeRecSecretStore, IgnoreReason,
-        PendingAction, SecretKind, SecretValue, Timeouts,
+        AutoAcceptPolicy, DeRecEvent, DeRecFlow, DeRecProtocol, IgnoreReason, PendingAction,
+        SecretKind, SecretValue, Timeouts,
     };
     use crate::types::ChannelId;
     use crate::utils::now_secs;
@@ -2097,8 +2101,11 @@ mod refusal_tests {
     use crate::Error;
     use crate::extensions::channel_store::ChannelStoreExt as _;
     use crate::primitives::pairing::{PairingError, request};
+    use crate::protocol::DeRecTransport;
+    use crate::protocol::TransportError;
     use crate::protocol::TransportFuture;
     use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::keychain::KeyRingChain;
     use crate::protocol::tests::{
         InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
         InMemUserSecretStore, RecordingTransport, run_async,
@@ -2108,10 +2115,9 @@ mod refusal_tests {
         ChannelRecord, HelperChannel, ReplicaMember, ReplicaRole, SecretValue,
     };
     use crate::protocol::types::{ChannelStatus, ReplicaFilter};
-    use crate::protocol::{
-        AutoAcceptPolicy, DeRecEvent, DeRecFlow, DeRecProtocol, DeRecTransport, KeyRotation,
-    };
-    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, KeyRing, SecretKind};
+    use crate::protocol::{AutoAcceptPolicy, DeRecEvent, DeRecFlow, DeRecProtocol, KeyRotation};
+    use crate::protocol::{DeRecChannelStore, DeRecSecretStore};
+    use crate::protocol::{KeyRing, SecretKind};
     use crate::protocol_version::ProtocolVersion;
     use crate::types::{ChannelId, ReplicaId, SharedKey};
     use derec_proto::communication_info_key_value::Value;
@@ -2477,7 +2483,7 @@ mod refusal_tests {
             .save(
                 SECRET_ID,
                 HELD_CHANNEL,
-                SecretValue::SharedKey(ring.current().key),
+                SecretValue::SharedKey(ring.current().into_key()),
             )
             .await
             .expect("seed key");
@@ -2521,7 +2527,7 @@ mod refusal_tests {
             .save(
                 SECRET_ID,
                 GROUP_CHANNEL,
-                SecretValue::SharedKey(ring.current().key),
+                SecretValue::SharedKey(ring.current().into_key()),
             )
             .await
             .expect("seed key");
@@ -2769,7 +2775,7 @@ mod refusal_tests {
             if self.inner.sent_envelopes().len() < self.allowed {
                 self.inner.send(endpoints, bytes)
             } else {
-                Box::pin(future::ready(Err(Error::InvalidInput("unreachable"))))
+                Box::pin(future::ready(Err(TransportError::SendFailed)))
             }
         }
     }
@@ -2861,6 +2867,7 @@ mod fingerprint_expiry_tests {
     use crate::Error;
     use crate::extensions::channel_store::ChannelStoreExt as _;
     use crate::primitives::pairing::PairingError;
+    use crate::protocol::DeRecChannelStore as _;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::tests::{
         InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
@@ -2870,8 +2877,7 @@ mod fingerprint_expiry_tests {
         ChannelRecord, ChannelStatus, HelperFilter, ReplicaFilter, ReplicaMember,
     };
     use crate::protocol::{
-        AutoAcceptPolicy, DeRecChannelStore as _, DeRecFlow, DeRecProtocol, ExpiredChannelCleanup,
-        KeyRotation, Timeouts,
+        AutoAcceptPolicy, DeRecFlow, DeRecProtocol, ExpiredChannelCleanup, KeyRotation, Timeouts,
     };
     use crate::types::{ChannelId, ReplicaId};
     use derec_proto::{ContactMode, SenderKind};
@@ -3146,12 +3152,15 @@ mod rotated_group_response_tests {
     use crate::extensions::channel_store::ChannelStoreExt as _;
     use crate::primitives::pairing::{PairingError, request, response};
     use crate::protocol::context::PairingConfig;
+    use crate::protocol::keychain::KeyRingChain;
     use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
+    use crate::protocol::types::PairingKeyMaterialExt;
     use crate::protocol::types::{
         ChannelRecord, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter, SecretValue,
         Timeouts,
     };
-    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, KeyRing, KeyRotation, SecretKind};
+    use crate::protocol::{DeRecChannelStore, DeRecSecretStore};
+    use crate::protocol::{KeyRing, KeyRotation, SecretKind};
     use crate::types::{ChannelId, SharedKey};
     use derec_proto::communication_info_key_value::Value;
     use derec_proto::{
@@ -3189,7 +3198,11 @@ mod rotated_group_response_tests {
             .await
             .expect("seed channel");
         rig.secrets
-            .save(SECRET_ID, HELD, SecretValue::SharedKey(ring.current().key))
+            .save(
+                SECRET_ID,
+                HELD,
+                SecretValue::SharedKey(ring.current().into_key()),
+            )
             .await
             .expect("seed key");
         rig.secrets
@@ -3335,12 +3348,14 @@ mod reserved_entries_in_events_tests {
     use super::super::pair::{accept, on_request};
     use crate::extensions::channel_store::ChannelStoreExt as _;
     use crate::primitives::pairing::request;
+    use crate::protocol::DeRecSecretStore;
     use crate::protocol::context::PairingConfig;
     use crate::protocol::tests::LocalFixture;
     use crate::protocol::tests::{StoreRig, run_async};
+    use crate::protocol::types::PairingKeyMaterialExt;
     use crate::protocol::types::{HelperFilter, Timeouts};
     use crate::protocol::utils::reserved_keys::{self, is_reserved_key};
-    use crate::protocol::{Action, DeRecEvent, DeRecSecretStore, PairingKeyMaterial, SecretValue};
+    use crate::protocol::{Action, DeRecEvent, PairingKeyMaterial, SecretValue};
     use crate::types::ChannelId;
     use derec_proto::{ContactMode, PairRequestMessage, Protocol, SenderKind, TransportProtocol};
     use std::collections::HashMap;

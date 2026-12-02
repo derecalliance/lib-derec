@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::str;
 
+use derec_library::protocol::types::secret::{decode_secret, encode_secret};
 use derec_library::protocol::types::{
     HelperInfo, ReplicaInfo, ReplicaRole, Replicas, Secret, UserSecret,
 };
@@ -21,7 +22,7 @@ use derec_proto::{Protocol, TransportProtocol};
 use flate2::read::GzDecoder;
 
 fn assert_matches_golden(secret: &Secret, fixture: &[u8]) {
-    let encoded = secret.encode();
+    let encoded = encode_secret(secret);
     let (&major, payload) = encoded.split_first().expect("non-empty encoding");
     assert_eq!(major, 3, "golden vector is version 3");
     let mut json = Vec::new();
@@ -162,7 +163,7 @@ fn encoder_matches_golden_json_threshold() {
 #[test]
 fn golden_threshold_round_trips() {
     let secret = golden_secret_threshold();
-    assert_eq!(Secret::decode(&secret.encode()).unwrap(), secret);
+    assert_eq!(decode_secret(&encode_secret(&secret)).unwrap(), secret);
 }
 
 /// A roster written after the owner's keys moved on: every helper and the
@@ -191,7 +192,7 @@ fn encoder_matches_golden_json_key_epoch() {
 #[test]
 fn golden_key_epoch_round_trips() {
     let secret = golden_secret_key_epoch();
-    assert_eq!(Secret::decode(&secret.encode()).unwrap(), secret);
+    assert_eq!(decode_secret(&encode_secret(&secret)).unwrap(), secret);
 }
 
 #[test]
@@ -205,7 +206,7 @@ fn encoder_matches_golden_json_weighted() {
 #[test]
 fn golden_weighted_round_trips() {
     let secret = golden_secret_weighted();
-    assert_eq!(Secret::decode(&secret.encode()).unwrap(), secret);
+    assert_eq!(decode_secret(&encode_secret(&secret)).unwrap(), secret);
 }
 
 #[test]
@@ -224,13 +225,13 @@ fn encoder_matches_golden_json_full() {
 #[test]
 fn golden_round_trips() {
     let secret = golden_secret();
-    assert_eq!(Secret::decode(&secret.encode()).unwrap(), secret);
+    assert_eq!(decode_secret(&encode_secret(&secret)).unwrap(), secret);
 }
 
 #[test]
 fn golden_full_round_trips() {
     let secret = golden_secret_full();
-    assert_eq!(Secret::decode(&secret.encode()).unwrap(), secret);
+    assert_eq!(decode_secret(&encode_secret(&secret)).unwrap(), secret);
 }
 
 /// A v2 payload must still decode. These are the frozen v2 vectors, fed
@@ -248,7 +249,7 @@ fn assert_v2_fixture_decodes(fixture: &[u8], expected_uris: &[&str]) {
     let mut encoded = vec![2u8];
     encoded.extend_from_slice(&payload);
 
-    let secret = Secret::decode(&encoded).expect("a v2 payload must still decode");
+    let secret = decode_secret(&encoded).expect("a v2 payload must still decode");
 
     let uris: Vec<String> = secret
         .helpers

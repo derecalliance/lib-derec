@@ -16,10 +16,10 @@ use crate::extensions::secret_store::SecretStoreExt as _;
 #[cfg(target_arch = "wasm32")]
 use crate::interop::wasm::now_secs;
 use crate::primitives::sharing::response::validate_committed_share;
-use crate::protocol::DeRecUserSecretStore;
 use crate::protocol::context::{Exchange, Local};
 use crate::protocol::handlers::peer_version::with_higher_version;
 use crate::protocol::handlers::sharing::subshare_count;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::obligation::{Obligation, attempted, deliver, refused, reported};
 use crate::protocol::peer_capabilities::roster_communication_info;
 use crate::protocol::stores::{StoreSet, Stores};
@@ -28,7 +28,8 @@ use crate::protocol::types::{
     Share, UserSecret,
 };
 use crate::protocol::{
-    ChannelKey, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecShareStore, SecretKind,
+    ChannelKey, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecShareStore,
+    DeRecUserSecretStore, SecretKind,
 };
 use crate::types::ReplicaId;
 #[cfg(not(target_arch = "wasm32"))]
@@ -320,7 +321,7 @@ struct CheckedGroup {
 ///   channel or key for is unreachable and unverifiable — and is a
 ///   committed share that passes the rule set a Helper applies before
 ///   storing one
-///   ([`validate_committed_share`](crate::primitives::sharing::response::validate_committed_share)).
+///   ([`validate_committed_share`]).
 ///   A tracking share that does not verify would make every later
 ///   verification of that Helper fail.
 pub(in crate::protocol) fn check<'a>(
@@ -339,10 +340,7 @@ pub(in crate::protocol) fn check<'a>(
                 helper.shared_key.as_slice().try_into().map_err(|_| {
                     PayloadFault::format("roster helper shared_key must be 32 bytes")
                 })?;
-            Ok(ChannelKey {
-                epoch: helper.key_epoch,
-                key,
-            })
+            Ok(ChannelKey::new(helper.key_epoch, key))
         })
         .collect::<std::result::Result<Vec<ChannelKey>, PayloadFault>>()?;
 
@@ -384,10 +382,7 @@ pub(in crate::protocol) fn check<'a>(
                 .collect::<std::result::Result<Vec<_>, PayloadFault>>()?;
             Some(CheckedGroup {
                 channel_id: ChannelId(group.channel_id),
-                key: ChannelKey {
-                    epoch: group.key_epoch,
-                    key,
-                },
+                key: ChannelKey::new(group.key_epoch, key),
                 members,
             })
         }
@@ -608,7 +603,7 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
         )
         .await?;
 
-    Ok(Some((group.channel_id, group.key.key.clone())))
+    Ok(Some((group.channel_id, group.key.key().clone())))
 }
 
 /// The ring that makes `key` the newest key of `channel_id`, with `version`
@@ -624,7 +619,7 @@ async fn seated_ring<S: StoreSet>(
 ) -> Result<crate::protocol::KeyRing> {
     Ok(
         match stores.secrets.key_ring(secret_id, channel_id).await? {
-            Some(held) if held.epoch() > key.epoch => {
+            Some(held) if held.epoch() > key.epoch() => {
                 held.retain_pins(|_| false).pinned(version, key)
             }
             _ => crate::protocol::KeyRing::restored(key, version),
@@ -766,10 +761,7 @@ async fn on_request<S: StoreSet>(
         <SharedKey>::try_from(composite.shared_key.as_slice()),
         secret.replicas.as_ref(),
     ) {
-        handover_key = ChannelKey {
-            epoch: group.key_epoch,
-            key: group_key,
-        };
+        handover_key = ChannelKey::new(group.key_epoch, group_key);
         reply = (ChannelId(group.channel_id), &handover_key);
         if let Some(obligation) = obligation {
             obligation.encrypt_for(reply.0, reply.1.clone());
@@ -1188,15 +1180,18 @@ fn promotion_event(local: &Local<'_>, was_source: bool, secret: &Secret) -> Opti
 mod tests {
     use crate::extensions::derec_result::DeRecResultExt as _;
     use crate::primitives::sharing::request;
+    use crate::protocol::DeRecChannelStore;
+    use crate::protocol::DeRecEvent;
     use crate::protocol::handlers::sharing::build_secret;
+    use crate::protocol::keychain::KeyRingChain;
     use crate::protocol::tests::{InMemChannelStore, LocalFixture, StoreRig, run_async};
     use crate::protocol::types::{
         ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, HelperInfo, ReplicaFilter,
         ReplicaInfo, ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret,
     };
     use crate::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
-    use crate::protocol::{DeRecChannelStore, DeRecEvent};
-    use crate::protocol_version::{CURRENT, ProtocolVersion};
+    use crate::protocol_version;
+    use crate::protocol_version::CURRENT;
     use crate::transport;
     use crate::types::{ChannelId, ReplicaId};
     use derec_proto::{
@@ -1257,7 +1252,7 @@ mod tests {
     fn hydrate_uses_each_stored_endpoint_verbatim() {
         run_async(async {
             let lf = LocalFixture::new(SECRET_ID);
-            use crate::protocol::traits::DeRecChannelStore;
+            use crate::protocol::DeRecChannelStore;
             use crate::protocol::types::{HelperInfo, ReplicaInfo, Replicas};
 
             const SECRET_ID: u64 = 0xD3_57;
@@ -1802,10 +1797,10 @@ mod tests {
                 &lf.local(),
                 &channel,
                 request(1),
-                &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (crate::types::SharedKey::new([0x11; 32])).clone(),
-                },
+                &crate::protocol::ChannelKey::new(
+                    0,
+                    (crate::types::SharedKey::new([0x11; 32])).clone(),
+                ),
                 7,
                 None,
             )
@@ -1823,10 +1818,10 @@ mod tests {
                 &lf.local(),
                 &channel,
                 request(2),
-                &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (crate::types::SharedKey::new([0x11; 32])).clone(),
-                },
+                &crate::protocol::ChannelKey::new(
+                    0,
+                    (crate::types::SharedKey::new([0x11; 32])).clone(),
+                ),
                 8,
                 None,
             )
@@ -1859,11 +1854,12 @@ mod tests {
         use super::*;
         use crate::derec_message::extract_inner_message;
         use crate::extensions::channel_store::ChannelStoreExt as _;
+        use crate::protocol::DeRecEvent;
+        use crate::protocol::DeRecUserSecretStore;
         use crate::protocol::handlers::sharing::{build_catch_up_payload, hydrate_catch_up};
         use crate::protocol::types::{
             ReplicaInfo, ReplicaSecretPayload, Replicas, Secret, UserSecret,
         };
-        use crate::protocol::{DeRecEvent, DeRecUserSecretStore};
         use derec_proto::{DeRecMessage, MessageBody, StatusEnum, StoreShareRequestMessage};
         use std::collections::HashMap;
 
@@ -1961,10 +1957,7 @@ mod tests {
                 &lf.local(),
                 &channel,
                 request,
-                &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (GROUP_KEY).clone(),
-                },
+                &crate::protocol::ChannelKey::new(0, (GROUP_KEY).clone()),
                 0,
                 None,
             )
@@ -2442,10 +2435,10 @@ mod tests {
                 &lf.local(),
                 &channel,
                 request,
-                &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (crate::types::SharedKey::new([0x11; 32])).clone(),
-                },
+                &crate::protocol::ChannelKey::new(
+                    0,
+                    (crate::types::SharedKey::new([0x11; 32])).clone(),
+                ),
                 7,
                 None,
             )
@@ -2573,10 +2566,10 @@ mod tests {
                     reply_to_transports: Vec::new(),
                     timestamp: None,
                 },
-                &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (crate::types::SharedKey::new([0x11; 32])).clone(),
-                },
+                &crate::protocol::ChannelKey::new(
+                    0,
+                    (crate::types::SharedKey::new([0x11; 32])).clone(),
+                ),
                 7,
                 None,
             )
@@ -2673,10 +2666,10 @@ mod tests {
                     reply_to_transports: Vec::new(),
                     timestamp: None,
                 },
-                &crate::protocol::ChannelKey {
-                    epoch: 0,
-                    key: (crate::types::SharedKey::new([0x11; 32])).clone(),
-                },
+                &crate::protocol::ChannelKey::new(
+                    0,
+                    (crate::types::SharedKey::new([0x11; 32])).clone(),
+                ),
                 7,
                 None,
             )
@@ -2704,6 +2697,7 @@ mod tests {
         use super::*;
         use crate::derec_message::{DeRecMessageBuilder, current_timestamp, extract_inner_message};
         use crate::primitives::sharing::request;
+        use crate::protocol::DeRecSecretStore as _;
         use crate::protocol::builder::DeRecProtocolBuilder;
         use crate::protocol::tests::{
             InMemSecretStore, InMemShareStore, InMemStateStore, InMemUserSecretStore,
@@ -2712,9 +2706,7 @@ mod tests {
         use crate::protocol::types::{
             ChannelShare, HelperInfo, ReplicaInfo, ReplicaSecretPayload, Replicas, Secret,
         };
-        use crate::protocol::{
-            DeRecEvent, DeRecFlow, DeRecProtocol, DeRecSecretStore as _, SecretKind, SecretValue,
-        };
+        use crate::protocol::{DeRecEvent, DeRecFlow, DeRecProtocol, SecretKind, SecretValue};
         use derec_proto::{
             CommittedDeRecShare, DeRecMessage, MessageBody, StatusEnum, StoreShareResponseMessage,
         };
@@ -3236,7 +3228,7 @@ mod tests {
                                 to,
                             },
                             DeRecEvent::ReplicaSecretInstalled { .. },
-                        ] if *from == ProtocolVersion::ZERO && *to == CURRENT
+                        ] if *from == protocol_version::ZERO && *to == CURRENT
                     ),
                     "{events:?}"
                 );
@@ -3245,7 +3237,7 @@ mod tests {
                     members[&(SECRET_ID, id)].communication_info[DEREC_PROTOCOL_VERSION_KEY].clone()
                 };
                 assert_eq!(stored(SOURCE), CURRENT.to_string());
-                assert_eq!(stored(SELF_ID), ProtocolVersion::ZERO.to_string());
+                assert_eq!(stored(SELF_ID), protocol_version::ZERO.to_string());
             });
         }
 
@@ -3652,10 +3644,7 @@ mod tests {
                 assert_eq!(refusal.sequence, GROUP_EPOCH);
 
                 let mut admitter = admitter().await;
-                let group_key = crate::protocol::ChannelKey {
-                    epoch: GROUP_EPOCH,
-                    key: GROUP_KEY,
-                };
+                let group_key = crate::protocol::ChannelKey::new(GROUP_EPOCH, GROUP_KEY);
                 admitter
                     .secrets
                     .save(
@@ -3813,10 +3802,10 @@ mod tests {
             &roster,
             Vec::new(),
             Some(GROUP_CHANNEL),
-            Some(&crate::protocol::ChannelKey {
-                epoch: 0,
-                key: crate::types::SharedKey::new([0x42; 32]),
-            }),
+            Some(&crate::protocol::ChannelKey::new(
+                0,
+                crate::types::SharedKey::new([0x42; 32]),
+            )),
             None,
         )
         .expect("build secret")

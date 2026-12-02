@@ -44,9 +44,8 @@
 //! response envelope is routed by channel id at the stores.transport layer.
 
 use super::super::{
-    ChannelRequest, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecShareStore,
-    DeRecStateStore, DeRecTransport, PendingAction, PendingActionKind, SecretKind, StateItem,
-    StateKey, events::UnpairAck,
+    ChannelRequest, DeRecEvent, PendingAction, PendingActionKind, SecretKind, StateItem, StateKey,
+    events::UnpairAck,
 };
 use super::replicas::unpairing as replica;
 use crate::derec_message::{apply_trace_id, current_timestamp};
@@ -56,9 +55,12 @@ use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::primitives::unpairing::UnpairingError;
 use crate::protocol::context::{Exchange, Local, Round};
-use crate::protocol::obligation;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelRecord, ChannelStatus, Share};
+use crate::protocol::{
+    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
+    obligation,
+};
 use crate::{
     Error, Result,
     primitives::unpairing::{
@@ -209,7 +211,11 @@ pub(in crate::protocol) async fn send_request<S: StoreSet>(
         .channels
         .peer_endpoints(secret_id, channel_id)
         .await?;
-    stores.transport.send(&endpoint, envelope).await
+    stores
+        .transport
+        .send(&endpoint, envelope)
+        .await
+        .map_err(Error::from)
 }
 
 #[cfg_attr(

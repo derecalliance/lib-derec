@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use super::super::{
-    ChannelKey, ChannelRequest, DeRecChannelStore, DeRecEvent, DeRecTransport, KeyRing,
-    MissingPolicy, PendingAction,
-};
+use super::super::{ChannelKey, ChannelRequest, DeRecEvent, KeyRing, MissingPolicy, PendingAction};
 use crate::derec_message::{DeRecMessageBuilder, current_timestamp};
 use crate::extensions::advertised_endpoints::AdvertisedEndpoints as _;
 use crate::extensions::channel_store::ChannelStoreExt as _;
@@ -14,11 +11,13 @@ use crate::extensions::message_body::MessageBodyExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::extensions::transport_protocol::TransportProtocolExt as _;
 use crate::protocol::context::{Exchange, Local};
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::obligation::{deliver, reported};
 use crate::protocol::peer_capabilities::announced_info;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelRecord};
 use crate::protocol::utils::reserved_keys::{is_reserved_key, strip_reserved};
+use crate::protocol::{DeRecChannelStore, DeRecTransport};
 use crate::{Error, Result, protocol::types::Target, types::ChannelId};
 use derec_proto::{
     CommunicationInfo, DeRecResult, MessageBody, StatusEnum, TransportProtocol,

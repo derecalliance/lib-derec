@@ -1,3 +1,4 @@
+use crate::protocol_version;
 use std::ptr;
 
 use super::*;
@@ -81,10 +82,13 @@ fn compare_orders() {
 #[test]
 fn the_range_accessors_report_the_rust_values() {
     let min = derec_protocol_min_supported_version();
-    assert_eq!(ProtocolVersion::from(min), ProtocolVersion::min_supported());
+    assert_eq!(
+        ProtocolVersion::from(min),
+        protocol_version::min_supported()
+    );
     let below = derec_protocol_deprecated_below();
     assert_eq!(
         ProtocolVersion::from(below),
-        ProtocolVersion::deprecated_below()
+        protocol_version::deprecated_below()
     );
 }

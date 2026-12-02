@@ -6,8 +6,8 @@ use derec_proto::CommittedDeRecShare;
 use crate::Error;
 
 /// Structural validation for a decoded [`CommittedDeRecShare`], attached as
-/// a method the same way [`ContactMessageExt`] attaches it to
-/// [`ContactMessage`].
+/// a method the same way [`ContactMessageExt`](super::contact_message::ContactMessageExt) attaches it to
+/// [`ContactMessage`](derec_proto::ContactMessage).
 ///
 /// [`CommittedDeRecShare`]: derec_proto::CommittedDeRecShare
 pub(crate) trait CommittedDeRecShareExt {

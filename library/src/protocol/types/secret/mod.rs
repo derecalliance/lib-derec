@@ -3,7 +3,8 @@
 
 //! The recoverable [`Secret`] and its versioned encoding.
 //!
-//! `model` holds the `Secret` data model; `codec` + `versions` implement the
+//! The `Secret` data model is defined in [`derec_types::models`] and
+//! re-exported here; [`encode_secret`] and [`decode_secret`] implement the
 //! **normative recoverable format** — the bytes placed in
 //! `DeRecSecret.secret_data`, which are encrypted and VSS-split to helpers and
 //! reconstructed from a threshold of shares on recovery. Because a secret
@@ -155,28 +156,7 @@
 //! is not byte-stable, so conformance is defined on the JSON (pre-gzip).
 
 mod codec;
-mod model;
 mod versions;
 
-pub use codec::SecretError;
-pub use model::{HelperInfo, ReplicaInfo, Replicas, Secret, UserSecret};
-
-impl Secret {
-    /// Encode this secret to its recoverable bytes (`[major] · payload`; see
-    /// the module documentation for the format).
-    ///
-    /// Note: this is **not** the `prost::Message` encoding (`encode_to_vec`),
-    /// which yields the protobuf form used only for the internal replica-sync
-    /// message. `Secret::encode` is the recoverable, cross-application format.
-    pub fn encode(&self) -> Vec<u8> {
-        codec::encode(self)
-    }
-
-    /// Decode a secret from its recoverable bytes (see the module documentation).
-    ///
-    /// Note: this shadows `prost::Message::decode`; it decodes the recoverable
-    /// versioned encoding, not the protobuf form.
-    pub fn decode(bytes: &[u8]) -> Result<Self, SecretError> {
-        codec::decode(bytes)
-    }
-}
+pub use codec::{SecretError, decode_secret, encode_secret};
+pub use derec_types::models::{HelperInfo, ReplicaInfo, Replicas, Secret, UserSecret};

@@ -216,7 +216,7 @@ pub const DEREC_CODE_FFI_INVALID_ENUM: i32 = 104;
 pub const DEREC_CODE_FFI_BAD_SHARED_KEY: i32 = 105;
 pub const DEREC_CODE_FFI_NUL_IN_STRING: i32 = 106;
 
-/// Transport URI/protocol pair failed [`crate::transport::validate`]:
+/// Transport URI/protocol pair failed [`TransportProtocol::validate`](crate::transport::TransportProtocol::validate):
 /// length cap, control character, unknown protocol discriminant, or
 /// URI scheme that doesn't match the declared `Protocol`. Surfaced
 /// as [`DEREC_CATEGORY_INVALID_INPUT`]. The
@@ -316,7 +316,7 @@ pub(crate) fn from_lib_error(err: Error) -> DeRecError {
 pub(crate) fn from_restore_error(err: RestoreError) -> DeRecError {
     let message = match &err {
         RestoreError::Conflict(ids) => {
-            let id_list: Vec<String> = ids.iter().map(|c| c.0.to_string()).collect();
+            let id_list: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
             format!("restore conflict: channel(s) [{}]", id_list.join(", "))
         }
         RestoreError::Invariant(msg) => msg.to_string(),

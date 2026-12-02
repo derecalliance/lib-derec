@@ -8,6 +8,7 @@
 //! itself: applications implement that trait, so a method added there would
 //! have to be written by every implementor and every SDK's store shim.
 
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::{
     ChannelKey, DeRecSecretStore, KeyRing, MissingPolicy, SecretKind, SecretValue,
 };
@@ -142,7 +143,7 @@ pub(crate) trait SecretStoreExt: DeRecSecretStore {
         self.save(
             secret_id,
             channel_id,
-            SecretValue::SharedKey(ring.current().key),
+            SecretValue::SharedKey(ring.current().into_key()),
         )
         .await?;
         Ok(())
@@ -169,7 +170,10 @@ pub(crate) trait SecretStoreExt: DeRecSecretStore {
         for (channel_id, ring) in rings {
             ring.counts()?;
             entries.push((*channel_id, SecretValue::KeyRing(ring.clone())));
-            entries.push((*channel_id, SecretValue::SharedKey(ring.current().key)));
+            entries.push((
+                *channel_id,
+                SecretValue::SharedKey(ring.current().into_key()),
+            ));
         }
         self.save_many(secret_id, entries).await?;
         Ok(())

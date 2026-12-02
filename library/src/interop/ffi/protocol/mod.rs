@@ -13,10 +13,12 @@
 //! ## Memory & ownership
 //!
 //! - Bytes returned to the caller via `DeRecBuffer` are freed with
-//!   [`crate::interop::ffi::derec_free_buffer`].
+//!   [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
 //! - Bytes passed in by the caller (e.g. callback return buffers) are
-//!   owned by the caller and freed via [`DeRecCallbacks::free_buffer`].
-//! - The handle itself is freed with [`derec_protocol_free`].
+//!   owned by the caller and freed via the `free_buffer` of the callbacks
+//!   that returned them, such as
+//!   [`stores::ChannelStoreCallbacks::free_buffer`].
+//! - The handle itself is freed with [`handle::derec_protocol_free`].
 //!
 //! ## Threading
 //!

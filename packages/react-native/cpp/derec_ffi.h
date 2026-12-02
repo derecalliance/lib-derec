@@ -27,32 +27,6 @@
 #define SHARE_ALGORITHM_REPLICA_SECRET 1
 
 /**
- * Schema version stamped onto every channel record this build writes.
- *
- * Applications persist [`HelperChannel`] and [`ReplicaMember`] as opaque
- * blobs whose shape the *library* owns, so a field change here is a
- * migration the application cannot write without knowing a schema it does
- * not define. The marker is what lets the library do that migration itself:
- * a reader can tell a record apart by the shape it was written in rather
- * than by guessing from which fields happen to be present.
- *
- * A record written before the marker existed deserializes as version 0 and
- * is upgraded on read. A record claiming a version *newer* than this build
- * understands is refused, because the alternative is silently dropping
- * fields this build cannot see and writing the truncated result back.
- *
- * The value tracks the release that last changed the shape, not the release
- * that is current: it moved to 3 when `transport` became `transports`, to 4
- * when [`ReplicaMember::handover_channel`] was added, and stays there until
- * the next shape change.
- *
- * Declared unconditionally, unlike the serde impls that stamp it: the SDK
- * bridges mirror this number in their own encoders, and a constant they must
- * agree with should not appear and disappear with a feature flag.
- */
-#define CHANNEL_RECORD_SCHEMA_VERSION 4
-
-/**
  * Latest encoding major version, used for all new encodes. Bump only on a
  * breaking format change, adding the matching `vN` module and match arm.
  */
@@ -330,7 +304,7 @@
 #define DEREC_CODE_FFI_NUL_IN_STRING 106
 
 /**
- * Transport URI/protocol pair failed [`crate::transport::validate`]:
+ * Transport URI/protocol pair failed [`TransportProtocol::validate`](crate::transport::TransportProtocol::validate):
  * length cap, control character, unknown protocol discriminant, or
  * URI scheme that doesn't match the declared `Protocol`. Surfaced
  * as [`DEREC_CATEGORY_INVALID_INPUT`]. The
@@ -474,57 +448,6 @@
  * invocations on the current-thread executor.
  */
 typedef struct DeRecProtocolHandle DeRecProtocolHandle;
-
-/**
- * DeRec protocol version supported by this SDK.
- *
- * This type represents the protocol-level version carried in the
- * [`DeRecMessage`](derec_proto::DeRecMessage) envelope:
- *
- * - `protocolVersionMajor`
- * - `protocolVersionMinor`
- *
- * This is **not** the same as the Rust crate version, npm package version,
- * or NuGet package version. Package versions identify SDK releases, while
- * `ProtocolVersion` identifies the DeRec wire protocol version expected by
- * protocol messages.
- *
- * # Fields
- *
- * * `major` - Protocol major version.
- * * `minor` - Protocol minor version.
- *
- * # Compatibility
- *
- * A peer is accepted when its major version is between [`MIN_SUPPORTED`]
- * and [`CURRENT`], both included; see [`ProtocolVersion::accepts`]. Peers on
- * any 0.x release are therefore accepted. The minor version is never a
- * reason to refuse: within one major it only adds. The range is protocol
- * identity, not an application setting.
- *
- * An application that wants to stop talking to older peers sets a floor with
- * [`with_min_protocol_version`](crate::protocol::DeRecProtocolBuilder::with_min_protocol_version);
- * messages below it are ignored unread. That floor is the opt-in cut-off.
- *
- * An authenticated request from a peer outside the range (a major above
- * [`CURRENT`]) is answered with `INCOMPATIBLE_PROTOCOL_VERSION` in a
- * response of the requested type and is not acted on; such a peer's response
- * is not answered and fails
- * [`process`](crate::protocol::DeRecProtocol::process) with
- * [`Error::IncompatibleProtocolVersion`].
- *
- * # Example
- *
- * ```rust
- * use derec_library::protocol_version::ProtocolVersion;
- *
- * let version = ProtocolVersion::current();
- *
- * assert!(version.major >= 0);
- * assert!(version.minor >= 0);
- * ```
- */
-typedef struct ProtocolVersion ProtocolVersion;
 
 typedef struct DeRecError {
   int32_t category;
@@ -1253,7 +1176,7 @@ typedef struct DeRecProtocolEventsResult {
   /**
    * UTF-8 JSON array of events. See [`crate::interop::ffi::protocol::events`]
    * for the per-variant shape. Caller releases via
-   * [`crate::interop::ffi::derec_free_buffer`].
+   * [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer events_json;
 } DeRecProtocolEventsResult;
@@ -1298,7 +1221,7 @@ typedef struct DeRecProtocolRestoreResult {
   /**
    * UTF-8 JSON array of decimal-string channel ids. Non-empty only when
    * `error.code` is `DEREC_CODE_RESTORE_CONFLICT`. Caller releases via
-   * [`crate::interop::ffi::derec_free_buffer`].
+   * [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer conflicting_channel_ids_json;
 } DeRecProtocolRestoreResult;
@@ -1322,7 +1245,7 @@ typedef struct DeRecProtocolCreateContactResult {
   struct DeRecError error;
   /**
    * prost-encoded [`derec_proto::ContactMessage`] on success.
-   * Caller releases via [`crate::interop::ffi::derec_free_buffer`].
+   * Caller releases via [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer contact_wire_bytes;
 } DeRecProtocolCreateContactResult;
@@ -1502,8 +1425,8 @@ extern "C" {
  * The channel key at `to_epoch`, derived forward from `key`, the key at
  * `epoch`.
  *
- * Mirrors [`crate::types::ChannelKey::derive`]: `to_epoch` below `epoch`, or
- * more than [`crate::types::ChannelKey::MAX_DERIVE_STEPS`] above it, is
+ * Mirrors [`ChannelKeyDerive::derive`]: `to_epoch` below `epoch`, or
+ * more than [`ChannelKeyDerive::MAX_DERIVE_STEPS`] above it, is
  * refused as invalid input.
  *
  * # Safety
@@ -2343,7 +2266,7 @@ struct DeRecError derec_protocol_reject(struct DeRecProtocolHandle *handle,
  * helper reported, both required; see
  * [`DeRecProtocol::restore`](crate::protocol::DeRecProtocol::restore).
  *
- * Field names mirror `SecretWire` in `protocol/events/wire.rs` — the
+ * Field names mirror `SecretWire` in `protocol/events/wire/mod.rs` — the
  * same shape `SecretRecovered` carries, so the `secret` of that event can
  * be passed back unchanged. `channel_id` and `replica_id` are required
  * decimal `u64` strings; an absent, empty, or malformed id is rejected.
@@ -2492,13 +2415,13 @@ struct DeRecProtocolVersion derec_protocol_version(void);
 
 /**
  * The oldest protocol version this SDK accepts from a peer. See
- * [`ProtocolVersion::min_supported`].
+ * [`protocol_version::min_supported`].
  */
 struct DeRecProtocolVersion derec_protocol_min_supported_version(void);
 
 /**
  * The version below which a peer is still accepted but is slated for
- * removal. See [`ProtocolVersion::deprecated_below`].
+ * removal. See [`protocol_version::deprecated_below`].
  */
 struct DeRecProtocolVersion derec_protocol_deprecated_below(void);
 

@@ -11,14 +11,14 @@ import { protocol_version } from "@derec-alliance/nodejs";
 
 function coreVersion(): { major: number; minor: number } {
   const source = readFileSync(
-    join(import.meta.dirname, "..", "..", "library", "src", "protocol_version", "mod.rs"),
+    join(import.meta.dirname, "..", "..", "library", "src", "protocol_version", "policy.rs"),
     "utf8",
   );
   const m = /pub const CURRENT: ProtocolVersion = ProtocolVersion \{ major: (\d+), minor: (\d+) \}/.exec(
     source,
   );
   if (!m) {
-    throw new Error("protocol_version.rs: could not find the CURRENT constant");
+    throw new Error("protocol_version/policy.rs: could not find the CURRENT constant");
   }
   return { major: Number(m[1]), minor: Number(m[2]) };
 }

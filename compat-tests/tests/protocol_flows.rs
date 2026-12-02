@@ -21,7 +21,9 @@ use derec_library::primitives::pairing::PairingError;
 use derec_library::protocol::types::{
     HelperInfo, ReplicaInfo, ReplicaRole, Replicas, Secret, SecretValue, UserSecret,
 };
-use derec_library::protocol::{DeRecFlow, KeyRotation, ProcessError, SecretKind};
+use derec_library::protocol::{
+    DeRecFlow, KeyRotation, ProcessError, SecretKind, decode_secret, encode_secret,
+};
 use derec_library::types::ChannelId;
 use derec_proto::{Protocol, StatusEnum, TransportProtocol};
 use prost::Message as _;
@@ -1086,16 +1088,17 @@ fn a_1_0_secret_without_epochs_decodes_in_the_release(
     decode_in_release: fn(&[u8]) -> Result<Vec<u8>, String>,
 ) {
     let secret = sample_secret(0);
-    let reencoded = decode_in_release(&secret.encode()).expect("the release decodes it");
+    let reencoded = decode_in_release(&encode_secret(&secret)).expect("the release decodes it");
     assert_eq!(
-        Secret::decode(&reencoded).expect("this build decodes the release's encoding"),
+        decode_secret(&reencoded).expect("this build decodes the release's encoding"),
         secret
     );
 
     let rotated = sample_secret(3);
-    let dropped = decode_in_release(&rotated.encode()).expect("an epoch is an unknown field");
+    let dropped =
+        decode_in_release(&encode_secret(&rotated)).expect("an epoch is an unknown field");
     assert_eq!(
-        Secret::decode(&dropped).expect("decodes"),
+        decode_secret(&dropped).expect("decodes"),
         secret,
         "the release drops the epochs and keeps the rest"
     );

@@ -6,14 +6,14 @@
 //! either confirmed or part of an open round.
 
 use crate::Result;
-use crate::protocol::DeRecProtocol;
 use crate::protocol::events::{DeRecEvent, ReplicaSyncFailureReason, ShareRejectReason};
-use crate::protocol::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::types::{
     MissingPolicy, ReplicaFilter, SharingRoundState, StateItem, StateKey, StateKind,
+};
+use crate::protocol::{
+    DeRecChannelStore, DeRecProtocol, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore,
 };
 use crate::types::{ChannelId, ReplicaId};
 use derec_proto::StatusEnum;

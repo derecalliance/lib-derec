@@ -13,7 +13,6 @@
 
 #![allow(dead_code)]
 
-use derec_library::Error;
 use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, HelperChannel, HelperFilter, MissingPolicy, ReplicaFilter,
     ReplicaMember, SecretKind, SecretValue, Share, UserSecrets,
@@ -22,7 +21,7 @@ use derec_library::protocol::{
     ChannelStoreError, ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore,
     DeRecStateStore, DeRecTransport, DeRecUserSecretStore, SecretStoreError, SecretStoreFuture,
     ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateKind, StateStoreFuture,
-    TransportFuture,
+    TransportError, TransportFuture,
 };
 use derec_library::types::ChannelId;
 use derec_proto::TransportProtocol;
@@ -840,9 +839,7 @@ impl DeRecTransport for RecordingTransport {
         );
         self.sent.lock().unwrap().push((endpoints.to_vec(), bytes));
         if *self.fail_after_record.lock().unwrap() {
-            return Box::pin(future::ready(Err(Error::InvalidInput(
-                "transport could not confirm delivery",
-            ))));
+            return Box::pin(future::ready(Err(TransportError::SendFailed)));
         }
         Box::pin(future::ready(Ok(())))
     }

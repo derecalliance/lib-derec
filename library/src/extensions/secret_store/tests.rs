@@ -2,6 +2,7 @@
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
 use super::SecretStoreExt as _;
+use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::tests::{InMemSecretStore, run_async};
 use crate::protocol::{
     DeRecSecretStore as _, KeyRing, MissingPolicy, PairingKeyMaterial, SecretKind, SecretValue,
@@ -150,7 +151,7 @@ fn save_then_load_round_trips_the_ring() {
         );
         assert_eq!(
             secrets.shared_key(SECRET_ID, CHANNEL).await.expect("read"),
-            Some(ring.current().key),
+            Some(ring.current().into_key()),
             "the SharedKey row mirrors the newest key"
         );
     });
@@ -176,7 +177,7 @@ fn a_stale_shared_key_mirror_is_ignored() {
             .expect("paired");
 
         assert_eq!(read.epoch(), 2);
-        assert_eq!(read.current().key, ring.current().key);
+        assert_eq!(read.current().key(), ring.current().key());
     });
 }
 
@@ -284,14 +285,15 @@ fn key_ring_with_a_wrong_kind_ring_row_is_an_error() {
 fn save_key_ring_refuses_a_ring_it_cannot_encode() {
     run_async(async {
         let mut secrets = InMemSecretStore::default();
-        let ring = KeyRing::unchecked(
+        let ring = KeyRing::from_parts(
             0,
             key(1),
             (0..=u32::from(u16::MAX))
                 .map(|version| (version, 0))
                 .collect(),
             Vec::new(),
-        );
+        )
+        .expect("a ring the encoding cannot count is still a valid ring");
 
         assert!(matches!(
             secrets.save_key_ring(SECRET_ID, CHANNEL, &ring).await,
@@ -393,7 +395,7 @@ fn save_key_rings_writes_every_ring_in_one_call() {
                     .shared_key(SECRET_ID, *channel_id)
                     .await
                     .expect("read"),
-                Some(ring.current().key)
+                Some(ring.current().into_key())
             );
         }
     });
@@ -405,14 +407,15 @@ fn save_key_rings_writes_every_ring_in_one_call() {
 fn save_key_rings_refuses_a_batch_with_a_ring_it_cannot_encode() {
     run_async(async {
         let mut secrets = InMemSecretStore::default();
-        let unencodable = KeyRing::unchecked(
+        let unencodable = KeyRing::from_parts(
             0,
             key(2),
             (0..=u32::from(u16::MAX))
                 .map(|version| (version, 0))
                 .collect(),
             Vec::new(),
-        );
+        )
+        .expect("a ring the encoding cannot count is still a valid ring");
         let rings = [
             (ChannelId(1), KeyRing::fresh(key(1))),
             (ChannelId(2), unencodable),

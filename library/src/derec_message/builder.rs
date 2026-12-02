@@ -39,8 +39,8 @@
 //!
 //! The builder supports two distinct modes:
 //!
-//! - [`PairingMode`] for pairing-envelope encryption using [`encrypt_pairing`](DeRecMessageBuilder::<NotEncrypted, PairingMode>::encrypt_pairing)
-//! - [`ChannelMode`] for channel-message encryption using [`encrypt`](DeRecMessageBuilder::<NotEncrypted, ChannelMode>::encrypt)
+//! - [`PairingMode`] for pairing-envelope encryption using [`encrypt_pairing`](DeRecMessageBuilder::encrypt_pairing)
+//! - [`ChannelMode`] for channel-message encryption using [`encrypt`](DeRecMessageBuilder::encrypt)
 //!
 //! The mode is part of the builder type, so the wrong encryption method cannot
 //! be called by mistake.
@@ -65,11 +65,11 @@
 //! - the `message` field is treated as opaque payload bytes by this module
 //! - envelope fields are used only for routing, sequencing, and protocol metadata
 
+use crate::protocol_version;
 use std::marker::PhantomData;
 
 use crate::{
     derec_message::DeRecMessageBuilderError,
-    protocol_version::ProtocolVersion,
     types::{ChannelId, ChannelKey},
     utils::{os_rng, random_u64},
 };
@@ -435,13 +435,13 @@ impl DeRecMessageBuilder<NotEncrypted, ChannelMode> {
         Rng::fill_bytes(&mut os_rng(), &mut nonce[..12]);
 
         let encoded = versioned(&message);
-        let encrypted = channel::encrypt_message(&encoded, channel_key.key.as_bytes(), &nonce)?;
+        let encrypted = channel::encrypt_message(&encoded, channel_key.key().as_bytes(), &nonce)?;
 
         Ok(DeRecMessageBuilder {
             message: None,
             encrypted,
             timestamp: self.timestamp,
-            sequence: channel_key.epoch,
+            sequence: channel_key.epoch(),
             channel_id: Some(channel_id),
             trace_id: self.trace_id,
             _state: PhantomData,
@@ -460,7 +460,7 @@ impl<Mode> DeRecMessageBuilder<Encrypted, Mode> {
     ///
     /// On success returns a [`DeRecMessage`] containing:
     ///
-    /// - protocol version from [`ProtocolVersion::current`]
+    /// - protocol version from [`protocol_version::current`]
     /// - `channel_id`
     /// - `sequence`: the channel key's epoch, or `0` for a pairing envelope
     /// - `timestamp`
@@ -556,7 +556,7 @@ impl DeRecMessageBuilder<NotEncrypted, PlaintextMode> {
 /// Encode `message` as the payload of an envelope at the current protocol
 /// version, carrying a copy of that version for the receiver to check.
 fn versioned(message: &MessageBody) -> Vec<u8> {
-    let version = ProtocolVersion::current();
+    let version = protocol_version::current();
     message.encode_versioned(version.major, version.minor)
 }
 
@@ -568,7 +568,7 @@ fn seal(
     trace_id: Option<u64>,
     message: Vec<u8>,
 ) -> Result<DeRecMessage, DeRecMessageBuilderError> {
-    let protocol_version = ProtocolVersion::current();
+    let protocol_version = protocol_version::current();
     let channel_id = channel_id.ok_or(DeRecMessageBuilderError::MissingChannelId)?;
     let timestamp = Some(timestamp.ok_or(DeRecMessageBuilderError::MissingTimestamp)?);
 

@@ -8,23 +8,19 @@
 //! owns the impl, so the only post-construction mutation path is through the
 //! trait), and inspect the persisted state afterwards.
 
-use crate::Error;
-use crate::protocol::KeyRotation;
-use crate::protocol::Refusal;
-use crate::protocol::SecretStoreError;
-use crate::protocol::ShareStoreError;
 use crate::protocol::context::Local;
 use crate::protocol::stores::Set;
 use crate::protocol::stores::Stores;
-use crate::protocol::traits::{
-    ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecTransport,
-    DeRecUserSecretStore, SecretStoreFuture, ShareStoreFuture, TransportFuture,
-};
 use crate::protocol::types::{
     ChannelQuery, ChannelRecord, HelperChannel, HelperFilter, MissingPolicy, ReplicaFilter,
     ReplicaMember, SecretKind, SecretValue, Share, UserSecrets,
 };
-use crate::protocol::{DeRecStateStore, StateItem, StateKey, StateKind, StateStoreFuture};
+use crate::protocol::{
+    ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
+    DeRecTransport, DeRecUserSecretStore, KeyRotation, Refusal, SecretStoreError,
+    SecretStoreFuture, ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateKind,
+    StateStoreFuture, TransportError, TransportFuture,
+};
 use crate::protocol_version::MIN_SUPPORTED;
 use crate::transport::TransportPolicy;
 use crate::types::ChannelId;
@@ -768,9 +764,7 @@ impl DeRecTransport for NoopTransport {
 pub(crate) struct FailingTransport;
 impl DeRecTransport for FailingTransport {
     fn send(&self, _: &[TransportProtocol], _: Vec<u8>) -> TransportFuture<'_> {
-        Box::pin(future::ready(Err(Error::InvalidInput(
-            "transport unreachable",
-        ))))
+        Box::pin(future::ready(Err(TransportError::SendFailed)))
     }
 }
 

@@ -3,7 +3,7 @@
 
 //! Starting a round.
 //!
-//! [`DeRecProtocol::start`] takes a [`DeRecFlow`](crate::protocol::DeRecFlow) and hands it to the one
+//! [`DeRecProtocol::start`] takes a [`DeRecFlow`] and hands it to the one
 //! private starter that owns it. Each starter does only what is specific to
 //! its flow — the shared work of resolving targets and dispatching lives in
 //! the handlers it calls.
@@ -12,13 +12,13 @@ use super::context::{Round, local, pairing_config};
 use super::events::{DeRecEvent, DeRecFlow, ReplicaSyncFailureReason};
 use super::peer_capabilities::PeerCapabilities;
 use super::stores::borrow_stores;
-use super::traits::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
-};
 use super::types::StateItem;
 use super::{DeRecProtocol, handlers};
 use crate::extensions::channel_store::ChannelStoreExt as _;
+use crate::protocol::{
+    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
+    DeRecUserSecretStore,
+};
 use crate::{Result, types::ChannelId};
 use std::collections::{HashMap, HashSet};
 
@@ -392,13 +392,13 @@ impl<
     /// `behind`.
     ///
     /// `weights` is the full assignment for an explicit
-    /// [`DeRecFlow::ProtectSecret`](crate::protocol::DeRecFlow::ProtectSecret):
+    /// [`DeRecFlow::ProtectSecret`]:
     /// every paired Helper it does not name gets `1`. Publishes the library
     /// starts on its own pass `None`, which reuses each Helper's stored
     /// weight. Each Helper's dispatch event reports the weight it was given.
     ///
     /// `threshold` is the explicit threshold of a
-    /// [`DeRecFlow::ProtectSecret`](crate::protocol::DeRecFlow::ProtectSecret).
+    /// [`DeRecFlow::ProtectSecret`].
     /// Publishes the library starts on its own pass `None`, which reuses the
     /// stored threshold, or the builder's when none is stored.
     pub(super) async fn start_protect_secret(

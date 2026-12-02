@@ -162,7 +162,9 @@ macro_rules! local {
             communication_info: &$protocol.communication_info,
             parameter_range: $protocol.parameter_range.as_ref(),
             key_rotation: $protocol.key_rotation,
-            min_protocol_version: $protocol.min_protocol_version.at_least_min_supported(),
+            min_protocol_version: $crate::protocol_version::at_least_min_supported(
+                $protocol.min_protocol_version,
+            ),
         }
     };
 }
