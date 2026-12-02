@@ -398,7 +398,7 @@ func (p *ProtocolInstance) SetCommunicationInfo(info map[string]string) error {
 // Process wraps derec_protocol_process: hands an inbound wire-encoded
 // DeRecMessage envelope to the protocol core and returns the resulting
 // events as a UTF-8 JSON array (see
-// library/src/protocol/events/wire.rs for the per-event shape). An empty
+// library/src/protocol/events/wire/mod.rs for the per-event shape). An empty
 // message is a valid call — the FFI treats message_len == 0 as a
 // zero-length body rather than a null-pointer error — but the protocol
 // core itself may still reject it (e.g. an unrecognized channel_id),

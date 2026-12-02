@@ -304,7 +304,7 @@
 #define DEREC_CODE_FFI_NUL_IN_STRING 106
 
 /**
- * Transport URI/protocol pair failed [`crate::transport::validate`]:
+ * Transport URI/protocol pair failed [`TransportProtocol::validate`](crate::transport::TransportProtocol::validate):
  * length cap, control character, unknown protocol discriminant, or
  * URI scheme that doesn't match the declared `Protocol`. Surfaced
  * as [`DEREC_CATEGORY_INVALID_INPUT`]. The
@@ -1176,7 +1176,7 @@ typedef struct DeRecProtocolEventsResult {
   /**
    * UTF-8 JSON array of events. See [`crate::interop::ffi::protocol::events`]
    * for the per-variant shape. Caller releases via
-   * [`crate::interop::ffi::derec_free_buffer`].
+   * [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer events_json;
 } DeRecProtocolEventsResult;
@@ -1221,7 +1221,7 @@ typedef struct DeRecProtocolRestoreResult {
   /**
    * UTF-8 JSON array of decimal-string channel ids. Non-empty only when
    * `error.code` is `DEREC_CODE_RESTORE_CONFLICT`. Caller releases via
-   * [`crate::interop::ffi::derec_free_buffer`].
+   * [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer conflicting_channel_ids_json;
 } DeRecProtocolRestoreResult;
@@ -1245,7 +1245,7 @@ typedef struct DeRecProtocolCreateContactResult {
   struct DeRecError error;
   /**
    * prost-encoded [`derec_proto::ContactMessage`] on success.
-   * Caller releases via [`crate::interop::ffi::derec_free_buffer`].
+   * Caller releases via [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer contact_wire_bytes;
 } DeRecProtocolCreateContactResult;
@@ -2266,7 +2266,7 @@ struct DeRecError derec_protocol_reject(struct DeRecProtocolHandle *handle,
  * helper reported, both required; see
  * [`DeRecProtocol::restore`](crate::protocol::DeRecProtocol::restore).
  *
- * Field names mirror `SecretWire` in `protocol/events/wire.rs` — the
+ * Field names mirror `SecretWire` in `protocol/events/wire/mod.rs` — the
  * same shape `SecretRecovered` carries, so the `secret` of that event can
  * be passed back unchanged. `channel_id` and `replica_id` are required
  * decimal `u64` strings; an absent, empty, or malformed id is rejected.

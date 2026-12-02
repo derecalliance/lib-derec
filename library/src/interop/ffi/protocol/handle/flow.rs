@@ -358,7 +358,7 @@ pub unsafe extern "C" fn derec_protocol_reject(
 /// helper reported, both required; see
 /// [`DeRecProtocol::restore`](crate::protocol::DeRecProtocol::restore).
 ///
-/// Field names mirror `SecretWire` in `protocol/events/wire.rs` — the
+/// Field names mirror `SecretWire` in `protocol/events/wire/mod.rs` — the
 /// same shape `SecretRecovered` carries, so the `secret` of that event can
 /// be passed back unchanged. `channel_id` and `replica_id` are required
 /// decimal `u64` strings; an absent, empty, or malformed id is rejected.

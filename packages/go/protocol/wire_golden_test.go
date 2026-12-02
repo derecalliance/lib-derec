@@ -203,7 +203,7 @@ func TestWireGolden_CoversEverySection(t *testing.T) {
 
 // TestWireGolden_Restore_NilReplicasOmitsField pins the other end of the
 // omitempty behavior: a Secret with no Replicas setup must omit the
-// "replicas" key entirely, matching wire.rs's
+// "replicas" key entirely, matching events/wire/mod.rs's
 // `#[serde(skip_serializing_if = "Option::is_none")]` on SecretWire.replicas
 // — not marshal it as a JSON null (which secret.MarshalJSON's plain
 // `*Replicas` field, without the custom method, would have produced).

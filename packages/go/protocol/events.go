@@ -13,7 +13,7 @@ import (
 )
 
 // Event-type discriminator values, one per wire::Event variant in
-// library/src/protocol/events/wire.rs. Compare against Event.Type instead
+// library/src/protocol/events/wire/mod.rs. Compare against Event.Type instead
 // of hand-typing the string literal.
 const (
 	EventTypePairingCompleted          = "PairingCompleted"
@@ -78,7 +78,7 @@ const (
 // Event is the decoded form of one member of the JSON event array
 // DeRecProtocol.Process (and the other flow entry points) receives from
 // derec_protocol_process. It mirrors wire::Event in
-// library/src/protocol/events/wire.rs field-for-field: wire::Event is
+// library/src/protocol/events/wire/mod.rs field-for-field: wire::Event is
 // `#[serde(tag = "type")]` (internally tagged, the Rust variant name as
 // the discriminator), so every JSON event object is `{"type": "...",
 // ...sibling fields...}` with no nested payload object — Type carries the
