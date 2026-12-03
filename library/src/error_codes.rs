@@ -16,9 +16,8 @@
 //! category.
 
 use crate::Error;
-use crate::primitives::{
-    discovery::DiscoveryError, pairing::PairingError, recovery::RecoveryError,
-    sharing::SharingError, unpairing::UnpairingError, verification::VerificationError,
+use crate::error::{
+    DiscoveryError, PairingError, RecoveryError, SharingError, UnpairingError, VerificationError,
 };
 use crate::protocol::{SecretKind, SecretStoreError};
 
@@ -290,6 +289,106 @@ mod tests {
     use crate::protocol::{KeyRing, TransportError};
     use derec_types::models::KeyRingError;
     use std::collections::HashSet;
+
+    /// A primitive's error converts to the library variant of the same name,
+    /// with the same message, category and code: one case per variant of
+    /// `derec_primitives::error::Error`, and one per flow-enum variant that
+    /// carries no payload worth building.
+    #[test]
+    fn primitives_error_maps_to_the_library_variant_of_the_same_name() {
+        use crate::derec_message::DeRecMessageBuilderError;
+        use crate::transport::TransportValidationError;
+        use derec_primitives::error::Error as P;
+        use derec_primitives::{
+            discovery::DiscoveryError as PDiscovery, pairing::PairingError as PPairing,
+            recovery::RecoveryError as PRecovery, sharing::SharingError as PSharing,
+            unpairing::UnpairingError as PUnpairing,
+            verification::VerificationError as PVerification,
+        };
+        use prost::Message as _;
+
+        let decode = || derec_proto::DeRecMessage::decode(&[0xff_u8][..]).unwrap_err();
+
+        let cases: Vec<(P, Error)> = vec![
+            (
+                P::Pairing(PPairing::PrePairHashMismatch),
+                Error::Pairing(PairingError::PrePairHashMismatch),
+            ),
+            (
+                P::Pairing(PPairing::NonOkStatus {
+                    status: 1,
+                    memo: "refused".to_owned(),
+                }),
+                Error::Pairing(PairingError::NonOkStatus {
+                    status: 1,
+                    memo: "refused".to_owned(),
+                }),
+            ),
+            (
+                P::Recovery(PRecovery::EmptyResponses),
+                Error::Recovery(RecoveryError::EmptyResponses),
+            ),
+            (
+                P::Discovery(PDiscovery::NonOkStatus {
+                    status: 1,
+                    memo: "refused".to_owned(),
+                }),
+                Error::Discovery(DiscoveryError::NonOkStatus {
+                    status: 1,
+                    memo: "refused".to_owned(),
+                }),
+            ),
+            (
+                P::Sharing(PSharing::EmptyChannels),
+                Error::Sharing(SharingError::EmptyChannels),
+            ),
+            (
+                P::Verification(PVerification::ResponseBindingMismatch {
+                    field: "nonce",
+                    expected: 1,
+                    got: 2,
+                }),
+                Error::Verification(VerificationError::ResponseBindingMismatch {
+                    field: "nonce",
+                    expected: 1,
+                    got: 2,
+                }),
+            ),
+            (
+                P::Unpairing(PUnpairing::NonOkStatus {
+                    status: 1,
+                    memo: "refused".to_owned(),
+                }),
+                Error::Unpairing(UnpairingError::NonOkStatus {
+                    status: 1,
+                    memo: "refused".to_owned(),
+                }),
+            ),
+            (
+                P::DeRecMessage(DeRecMessageBuilderError::MissingChannelId),
+                Error::DeRecMessage(DeRecMessageBuilderError::MissingChannelId),
+            ),
+            (
+                P::Transport(TransportValidationError::EmptyUri),
+                Error::Transport(TransportValidationError::EmptyUri),
+            ),
+            (P::InvalidInput("x"), Error::InvalidInput("x")),
+            (P::ProtobufDecode(decode()), Error::ProtobufDecode(decode())),
+            (P::Invariant("x"), Error::Invariant("x")),
+            (
+                P::NoUsableEndpoint { offered: 3 },
+                Error::NoUsableEndpoint { offered: 3 },
+            ),
+        ];
+        for (primitive, expected) in cases {
+            let label = format!("{primitive:?}");
+            let message = primitive.to_string();
+            let converted = Error::from(primitive);
+            assert_eq!(format!("{converted:?}"), format!("{expected:?}"), "{label}");
+            assert_eq!(converted.to_string(), message, "{label}");
+            assert_eq!(classify(&converted), classify(&expected), "{label}");
+        }
+    }
 
     #[test]
     fn every_member_round_trips_through_its_discriminant() {

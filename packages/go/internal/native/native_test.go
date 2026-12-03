@@ -14,10 +14,10 @@ func TestSymbolResolvesKnownExport(t *testing.T) {
 
 func TestProtocolVersionMatchesSourceOfTruth(t *testing.T) {
 	major, minor := ProtocolVersion()
-	// library/src/protocol_version/policy.rs defines CURRENT = { major: 1, minor: 0 }
+	// primitives/src/protocol_version/policy.rs defines CURRENT = { major: 1, minor: 0 }
 	// as the source of truth for the DeRec protocol version.
 	if major != 1 || minor != 0 {
-		t.Fatalf("expected protocol version 1.0 (per library/src/protocol_version/policy.rs CURRENT), got %d.%d", major, minor)
+		t.Fatalf("expected protocol version 1.0 (per primitives/src/protocol_version/policy.rs CURRENT), got %d.%d", major, minor)
 	}
 }
 

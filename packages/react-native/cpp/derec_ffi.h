@@ -14,19 +14,6 @@
 #include <stdlib.h>
 
 /**
- * `share` bytes carry a **full `Secret` payload** (`DeRecSecret` proto)
- * instead of a single VSS share fragment. Used on replica channels —
- * every replica holds an identical copy of the secret rather than a
- * reconstructable fragment of it.
- *
- * Disambiguates the payload semantics on the wire; the receiver's
- * `Channel.peer_role` is the authoritative source of truth, but a distinct
- * `share_algorithm` value lets wire dumps and middle-boxes tell the two
- * payload shapes apart without channel-state context.
- */
-#define SHARE_ALGORITHM_REPLICA_SECRET 1
-
-/**
  * Latest encoding major version, used for all new encodes. Bump only on a
  * breaking format change, adding the matching `vN` module and match arm.
  */
@@ -39,15 +26,6 @@
  * config's serde default both read it rather than each hardcoding `3`.
  */
 #define DEFAULT_THRESHOLD 3
-
-/**
- * Maximum accepted transport URI length, in bytes.
- *
- * Matches the de-facto 2048-byte limit most HTTP stacks enforce
- * for request URIs. Pairing payloads embed the URI verbatim, so
- * capping it also bounds the propagated blob size.
- */
-#define MAX_TRANSPORT_URI_LEN 2048
 
 #define DEREC_CATEGORY_OK 0
 
@@ -1410,12 +1388,6 @@ typedef struct VerifyShareResponseResult {
   struct DeRecError error;
   bool is_valid;
 } VerifyShareResponseResult;
-
-
-
-
-
-
 
 #ifdef __cplusplus
 extern "C" {

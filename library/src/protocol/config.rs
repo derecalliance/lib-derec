@@ -20,11 +20,11 @@ use crate::protocol::{
 use crate::protocol_version::{self, ProtocolVersion};
 use crate::transport;
 use crate::transport::IntoOwnTransport;
-use crate::utils;
 use crate::{
     Result, primitives::pairing::request::create_contact as create_contact_message,
     types::ChannelId,
 };
+use derec_primitives::utils;
 use derec_proto::{ContactMessage, ContactMode, TransportProtocol};
 use std::collections::HashMap;
 use std::result;

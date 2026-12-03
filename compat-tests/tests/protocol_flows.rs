@@ -17,7 +17,7 @@ mod protocol_doubles;
 use std::collections::{HashMap, VecDeque};
 
 use derec_library::Error;
-use derec_library::primitives::pairing::PairingError;
+use derec_library::PairingError;
 use derec_library::protocol::types::{
     HelperInfo, ReplicaInfo, ReplicaRole, Replicas, Secret, SecretValue, UserSecret,
 };

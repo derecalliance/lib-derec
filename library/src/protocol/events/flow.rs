@@ -109,7 +109,7 @@ pub enum DeRecFlow {
         /// version is consumed. Publishes the library starts on its own check
         /// the stored weights the same way: a weight stored under a higher
         /// threshold fails them with
-        /// [`SharingError::InvalidWeight`](crate::primitives::sharing::SharingError::InvalidWeight)
+        /// [`SharingError::InvalidWeight`](crate::SharingError::InvalidWeight)
         /// and nothing is sent, until a call here assigns valid weights.
         /// The failure surfaces where the publish ran:
         ///
@@ -131,7 +131,7 @@ pub enum DeRecFlow {
         /// quadratically with the total number of subshares. A cap set with
         /// [`crate::protocol::DeRecProtocolBuilder::with_max_subshares`]
         /// bounds the total; a round above it fails with
-        /// [`SharingError::TooManySubshares`](crate::primitives::sharing::SharingError::TooManySubshares)
+        /// [`SharingError::TooManySubshares`](crate::SharingError::TooManySubshares)
         /// under the same guarantees. Publishes the library starts on its own
         /// count the stored weights against the same cap.
         weights: HashMap<ChannelId, u32>,
@@ -158,9 +158,9 @@ pub enum DeRecFlow {
         /// starts on its own always use the stored `t`.
         ///
         /// The resolved `t` must be at least `2`
-        /// ([`SharingError::InvalidThreshold`](crate::primitives::sharing::SharingError::InvalidThreshold)),
+        /// ([`SharingError::InvalidThreshold`](crate::SharingError::InvalidThreshold)),
         /// above every resolved weight
-        /// ([`SharingError::InvalidWeight`](crate::primitives::sharing::SharingError::InvalidWeight)),
+        /// ([`SharingError::InvalidWeight`](crate::SharingError::InvalidWeight)),
         /// and no greater than a
         /// [`with_max_subshares`](crate::protocol::DeRecProtocolBuilder::with_max_subshares)
         /// cap ([`crate::Error::InvalidInput`]). Each check runs before a
@@ -278,7 +278,7 @@ pub enum DeRecFlow {
     /// and no version is consumed.
     ///
     /// The publish can fail like any other, for example with
-    /// [`SharingError::InvalidWeight`](crate::primitives::sharing::SharingError::InvalidWeight)
+    /// [`SharingError::InvalidWeight`](crate::SharingError::InvalidWeight)
     /// when a stored weight no longer fits the threshold. `start` then returns
     /// that error. A member removed by this device is already dropped here,
     /// and the next `ProtectSecret` publishes the roster without it; a device

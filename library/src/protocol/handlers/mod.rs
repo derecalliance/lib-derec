@@ -45,7 +45,6 @@ use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::protocol::types::ChannelQuery;
 use crate::protocol::{DeRecChannelStore as _, obligation};
 use crate::protocol_version::{self, ProtocolVersion};
-use crate::utils::{verify_protocol_version, verify_timestamps};
 use crate::{
     Error, Result,
     protocol::{
@@ -56,6 +55,7 @@ use crate::{
     types::{ChannelId, ReplicaId},
 };
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
+use derec_primitives::utils::{verify_protocol_version, verify_timestamps};
 use derec_proto::{DeRecMessage, MessageBody};
 
 /// The memo a helper sends with `UNKNOWN_SHARE_VERSION` when it is asked to

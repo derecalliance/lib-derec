@@ -43,12 +43,7 @@
 //! helper from the oldest key it holds on. A key does not heal the chain:
 //! the later keys stay derivable from it.
 
-mod chain;
 mod ring;
 
-pub use chain::ChannelKeyDerive;
+pub(crate) use derec_primitives::keychain::FORWARD_JUMP_LIMIT;
 pub(crate) use ring::{KeyRingChain, Lookup};
-
-/// How many chain steps a party will derive from a held key to open a
-/// message.
-pub(crate) const FORWARD_JUMP_LIMIT: u32 = 512;

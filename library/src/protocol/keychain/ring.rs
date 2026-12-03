@@ -2,9 +2,9 @@
 //! against them.
 
 use super::FORWARD_JUMP_LIMIT;
-use super::chain::derive;
 use crate::types::{ChannelKey, SharedKey};
 use crate::{Error, Result};
+use derec_primitives::keychain::derive;
 use derec_types::models::KeyRing;
 
 /// What a channel's key ring has to say about a message's epoch.
@@ -191,7 +191,7 @@ fn drop_unnamed(pins: &[(u32, u32)], old: &mut Vec<(u32, SharedKey)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::keychain::chain::next_key;
+    use derec_primitives::keychain::next_key;
 
     fn key(byte: u8) -> SharedKey {
         SharedKey::new([byte; 32])
