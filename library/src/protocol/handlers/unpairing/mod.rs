@@ -48,12 +48,12 @@ use super::super::{
     events::UnpairAck,
 };
 use super::replicas::unpairing as replica;
+use crate::UnpairingError;
 use crate::derec_message::{apply_trace_id, current_timestamp};
 use crate::extensions::advertised_endpoints::reply_to_owned;
 use crate::extensions::channel_store::{ChannelStoreExt as _, send_channel_message};
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::extensions::secret_store::SecretStoreExt as _;
-use crate::primitives::unpairing::UnpairingError;
 use crate::protocol::context::{Exchange, Local, Round};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelRecord, ChannelStatus, Share};
@@ -514,7 +514,7 @@ async fn on_response<S: StoreSet>(
         return Ok(vec![DeRecEvent::NoOp]);
     };
 
-    let events = match process_unpair_response(response) {
+    let events = match process_unpair_response(response).map_err(Error::from) {
         Ok(_) => {
             drop_channels_state(stores, local, &[unpaired]).await?;
             vec![DeRecEvent::Unpaired {

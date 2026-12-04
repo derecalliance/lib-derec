@@ -11,9 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use derec_cryptography::channel::{decrypt_message, encrypt_message};
 use derec_library::Error;
+use derec_library::PairingError;
+use derec_library::SharingError;
 use derec_library::derec_message::{DeRecMessageBuilder, current_timestamp, extract_inner_message};
-use derec_library::primitives::pairing::PairingError;
-use derec_library::primitives::sharing::SharingError;
 use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperFilter,
     KeepRecoveryChannel, ReplicaFilter, ReplicaInfo, ReplicaMember, ReplicaRole, Secret, Target,

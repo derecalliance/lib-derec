@@ -3,7 +3,7 @@
 use super::capabilities::PeerCapabilities;
 use super::key_rotation::PeerKeyRotation;
 use crate::Error;
-use crate::primitives::pairing::PairingError;
+use crate::PairingError;
 use crate::protocol::KeyRotation;
 use crate::protocol_version::CURRENT;
 

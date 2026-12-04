@@ -242,6 +242,60 @@ const UNEXPORTED: &[Allow] = &[
         "secret_id",
         "each FFI SDK keeps the secret_id it passed to derec_protocol_new; WASM exports it",
     ),
+    (
+        "rust",
+        "primitives",
+        "primitives::pairing::parameter_range::check_compatibility",
+        "a pairing primitive runs it on every received range; public for derec-primitives callers that open pairing messages themselves",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::pairing::parameter_range::validate",
+        "DeRecProtocolBuilder runs it on the configured range; SDKs reach it through the builder",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::pairing::request::check_parameter_range",
+        "the protocol's PairRequest handling runs it; SDKs reach it through DeRecProtocol",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::recovery::response::extract_share_from_response",
+        "recover runs it on every response; SDKs reach it through recover and DeRecProtocol",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::sharing::request::total_subshares",
+        "split and the protocol's sharing round check it; SDKs reach it through split and DeRecProtocol",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::sharing::request::validate_keep_version",
+        "produce runs it; SDKs reach it through produce and DeRecProtocol",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::sharing::request::validate_weight",
+        "split and the protocol's sharing round run it; SDKs reach it through split and DeRecProtocol",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::sharing::response::validate_committed_share",
+        "the protocol's replica handling runs it; SDKs reach it through DeRecProtocol",
+    ),
+    (
+        "rust",
+        "primitives",
+        "primitives::sharing::response::validate_share",
+        "the sharing response primitive runs it; SDKs reach it through produce and DeRecProtocol",
+    ),
 ];
 
 /// FFI and WASM exports that back no fixture entry.
@@ -476,15 +530,37 @@ fn rust_impl_methods(files: &[String], ty: &str) -> BTreeSet<String> {
     out
 }
 
+/// The `derec-primitives` modules a fixture path can start with, other than
+/// the flows under `primitives::`. The library re-exports `derec_message`,
+/// `protocol_version` and `transport` under the same names; `keychain` is
+/// reached as `protocol::ChannelKeyDerive`.
+const PRIMITIVES_MODULES: &[&str] = &["derec_message", "keychain", "protocol_version", "transport"];
+
+/// The source directory and in-crate path of library module `module`: the
+/// stateless message layer is the `derec-primitives` crate, re-exported at
+/// the same paths (`primitives::pairing` is its `pairing`).
+fn rust_module_root(module: &str) -> (&'static str, String) {
+    let path = module.replace("::", "/");
+    if let Some(rest) = path.strip_prefix("primitives/") {
+        return ("primitives/src", rest.to_owned());
+    }
+    let first = path.split('/').next().unwrap_or_default();
+    if PRIMITIVES_MODULES.contains(&first) {
+        ("primitives/src", path)
+    } else {
+        ("library/src", path)
+    }
+}
+
 /// The file that defines Rust module `module`: `module.rs`, or `module/mod.rs`
 /// for a module with its own directory.
 fn rust_module_file(module: &str) -> String {
-    let path = module.replace("::", "/");
-    let flat = format!("library/src/{path}.rs");
+    let (root, path) = rust_module_root(module);
+    let flat = format!("{root}/{path}.rs");
     if repo_root().join(&flat).exists() {
         flat
     } else {
-        format!("library/src/{path}/mod.rs")
+        format!("{root}/{path}/mod.rs")
     }
 }
 
@@ -1200,12 +1276,25 @@ fn fixture_matches_every_store_trait() {
 #[test]
 fn rust_primitives_are_named_and_exported() {
     let mut rust: BTreeSet<String> = BTreeSet::new();
-    for rel in files_under("library/src/primitives", "rs") {
-        let module = rel
-            .trim_start_matches("library/src/")
-            .trim_end_matches(".rs")
-            .trim_end_matches("/mod")
-            .replace('/', "::");
+    let flows = [
+        "discovery",
+        "pairing",
+        "recovery",
+        "sharing",
+        "unpairing",
+        "verification",
+    ];
+    for rel in flows
+        .iter()
+        .flat_map(|flow| files_under(&format!("primitives/src/{flow}"), "rs"))
+    {
+        let module = format!(
+            "primitives::{}",
+            rel.trim_start_matches("primitives/src/")
+                .trim_end_matches(".rs")
+                .trim_end_matches("/mod")
+                .replace('/', "::")
+        );
         for line in read(&rel).lines() {
             if let Some(rest) = line
                 .strip_prefix("pub fn ")
@@ -1253,7 +1342,7 @@ fn rust_primitives_are_named_and_exported() {
             }
         } else if !path.starts_with("primitives::") {
             let (module, name) = path.rsplit_once("::").expect("a module path");
-            let rel = format!("library/src/{}/mod.rs", module.replace("::", "/"));
+            let rel = rust_module_file(module);
             if !read(&rel)
                 .lines()
                 .any(|l| l.starts_with(&format!("pub fn {name}(")))
@@ -2145,19 +2234,19 @@ fn allow_lists_have_no_stale_entries() {
 /// check it serves.
 fn error_variants() -> BTreeMap<String, BTreeSet<String>> {
     const SOURCES: &[&str] = &[
-        "library/src/error.rs",
-        "library/src/derec_message/error.rs",
-        "library/src/transport/mod.rs",
+        "library/src/error/mod.rs",
+        "primitives/src/derec_message/error.rs",
+        "primitives/src/transport/mod.rs",
         "types/src/models/error.rs",
         "types/src/models/key_ring/mod.rs",
         "library/src/protocol/types/secret/codec.rs",
         "library/src/protocol/handlers/restore/error.rs",
-        "library/src/primitives/pairing/error.rs",
-        "library/src/primitives/recovery/error.rs",
-        "library/src/primitives/sharing/error.rs",
-        "library/src/primitives/verification/error.rs",
-        "library/src/primitives/discovery/error.rs",
-        "library/src/primitives/unpairing/error.rs",
+        "library/src/error/pairing.rs",
+        "library/src/error/recovery.rs",
+        "library/src/error/sharing.rs",
+        "library/src/error/verification.rs",
+        "library/src/error/discovery.rs",
+        "library/src/error/unpairing.rs",
     ];
 
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

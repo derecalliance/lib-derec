@@ -42,9 +42,18 @@
 //!
 //! ## Error handling
 //!
-//! All public APIs return [`Result<T>`], which wraps the crate-wide [`Error`] type.
-//! This type aggregates errors originating from the individual protocol flows
-//! while preserving their specific error semantics.
+//! The protocol's APIs return [`Result<T>`], which wraps the crate-wide
+//! [`Error`] type. This type aggregates errors originating from the
+//! individual protocol flows while preserving their specific error semantics.
+//!
+//! The stateless message layer — [`primitives`], [`derec_message`],
+//! [`transport`], [`protocol_version`] and
+//! [`protocol::ChannelKeyDerive`] — is the [`derec_primitives`] crate,
+//! re-exported here, and returns [`primitives::Error`]. It converts into
+//! [`Error`] with `?`, onto the variant of the same name. The per-flow types
+//! [`Error`] carries ([`PairingError`], [`SharingError`], …) are this
+//! crate's, exported at its root; the ones under [`primitives`] list only
+//! what a primitive raises.
 //!
 //! ## Target environments
 //!
@@ -56,18 +65,20 @@
 //! WebAssembly bindings are primarily intended for integration with TypeScript
 //! applications.
 
-pub mod derec_message;
 pub mod extensions;
 pub mod primitives;
 pub mod protocol;
-pub mod protocol_version;
-pub mod transport;
 pub mod types;
 mod utils;
 
+pub use derec_primitives::{derec_message, protocol_version, transport};
+
 mod error;
 mod error_codes;
-pub use error::Error;
+pub use error::{
+    DiscoveryError, Error, PairingError, RecoveryError, SharingError, UnpairingError,
+    VerificationError,
+};
 
 /// Generate a fresh **replica identity** using the OS CSPRNG.
 ///
@@ -88,7 +99,7 @@ pub use error::Error;
 /// Never returns `0`, which no replica id may be.
 pub fn generate_replica_id() -> u64 {
     loop {
-        let id = utils::random_u64();
+        let id = derec_primitives::utils::random_u64();
         if id != 0 {
             return id;
         }

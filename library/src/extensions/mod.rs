@@ -9,6 +9,9 @@
 //! reading what it advertises, converting it to the shape the core protocol
 //! uses — is attached through an extension trait instead.
 //!
+//! The extensions the message primitives use live in
+//! [`derec_primitives::extensions`]; the ones here serve the protocol layer.
+//!
 //! One file per trait, named for the type it extends. Bring a trait into scope
 //! at the call site (`use crate::extensions::contact_message::ContactMessageExt
 //! as _;`) and call the methods on the value itself.
@@ -27,18 +30,14 @@
 //! it is the same pattern for the same reason — behaviour that cannot be an
 //! inherent `impl`, since the implementing type belongs to the application.
 
-pub mod advertised_endpoints;
 pub(crate) mod channel_store;
-pub(crate) mod committed_derec_share;
 pub(crate) mod communication_info;
-pub(crate) mod contact_message;
 pub(crate) mod derec_message;
-pub(crate) mod derec_result;
-pub(crate) mod derec_share;
 pub(crate) mod message_body;
-pub(crate) mod pair_request;
-pub(crate) mod request_message;
 pub(crate) mod secret_store;
 pub(crate) mod sender_kind;
-pub mod transport_protocol;
-pub(crate) mod verify_share_response;
+
+pub use derec_primitives::extensions::{advertised_endpoints, transport_protocol};
+pub(crate) use derec_primitives::extensions::{
+    contact_message, derec_result, verify_share_response,
+};

@@ -1312,7 +1312,7 @@
       "ts": "envelope.read_sequence"
     },
     {
-      "rust": "protocol::keychain::chain::ChannelKeyDerive::derive",
+      "rust": "keychain::ChannelKeyDerive::derive",
       "ffi": "derive_channel_key",
       "wasm": "channel_key_derive",
       "dotnet": "ChannelKey.Derive",

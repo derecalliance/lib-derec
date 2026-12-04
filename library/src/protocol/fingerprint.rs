@@ -11,11 +11,12 @@
 use super::DeRecProtocol;
 use super::context::local;
 use super::stores::borrow_stores;
+use crate::PairingError;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
 #[cfg(target_arch = "wasm32")]
 use crate::interop::wasm::now_secs;
-use crate::primitives::pairing::{self, PairingError};
+use crate::primitives::pairing;
 use crate::protocol::handlers::pairing::claim_own_member;
 use crate::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, ExpiredChannelCleanup, ReplicaFilter, Target,
@@ -135,7 +136,7 @@ impl<
     /// That publish reuses every Helper's stored
     /// weight, and a newly promoted Helper is at `1`. A stored weight that is
     /// invalid under the round's threshold fails it with
-    /// [`SharingError::InvalidWeight`](crate::primitives::sharing::SharingError::InvalidWeight)
+    /// [`SharingError::InvalidWeight`](crate::SharingError::InvalidWeight)
     /// before anything is sent, and this returns that error. The promotion
     /// has already been saved and stands, so calling `verify_fingerprint`
     /// again returns `Ok(())` and publishes nothing: the promoted peer

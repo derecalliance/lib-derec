@@ -8,6 +8,7 @@ use super::super::{
 };
 use super::NO_SHARE_FOR_VERSION;
 use super::replicas::recovery as replica;
+use crate::RecoveryError;
 use crate::derec_message::apply_trace_id;
 use crate::extensions::advertised_endpoints::reply_to_owned;
 use crate::extensions::channel_store::{ChannelStoreExt as _, send_channel_message};
@@ -25,7 +26,7 @@ use crate::protocol::{
 use crate::{
     Error, Result,
     derec_message::current_timestamp,
-    primitives::recovery::{RecoveryError, request, response},
+    primitives::recovery::{request, response},
     protocol::types::{StateItem, StateKey},
     types::ChannelId,
 };

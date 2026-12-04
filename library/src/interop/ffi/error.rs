@@ -28,8 +28,8 @@ use std::{mem, ptr};
 
 use crate::Error;
 use crate::error_codes::classify;
-use crate::primitives::{recovery::RecoveryError, sharing::SharingError};
 use crate::protocol::RestoreError;
+use crate::{RecoveryError, SharingError};
 
 #[repr(C)]
 pub struct DeRecError {
@@ -274,9 +274,11 @@ pub(crate) fn ffi_error(code: i32, msg: impl AsRef<str>) -> DeRecError {
     }
 }
 
-/// Maps a [`crate::Error`] into a typed FFI error. Single source of truth for
-/// category/code mapping — extend the arms here when adding new variants.
-pub(crate) fn from_lib_error(err: Error) -> DeRecError {
+/// Maps a [`crate::Error`], or a primitive's error by way of it, into a typed
+/// FFI error. Single source of truth for category/code mapping — extend the
+/// arms here when adding new variants.
+pub(crate) fn from_lib_error(err: impl Into<Error>) -> DeRecError {
+    let err = err.into();
     // Restore errors carry richer per-variant messages (e.g. the
     // colliding channel-id list on `Conflict`); delegate so callers
     // see the formatted detail instead of the bare thiserror string.
