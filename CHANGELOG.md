@@ -8,7 +8,7 @@ Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
 
-### 1.0.0-alpha.3 (unreleased)
+### 1.0.0-alpha.3
 
 - **Added: the `derec-primitives` crate.** *(Rust only; breaking for Rust
   code that matches on the error a primitive, `ChannelKeyDerive::derive` or
