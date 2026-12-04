@@ -1427,8 +1427,8 @@ mod channel_in_use_tests {
 #[cfg(test)]
 mod pairing_expiry_tests {
     use crate::Error;
+    use crate::PairingError;
     use crate::extensions::channel_store::ChannelStoreExt as _;
-    use crate::primitives::pairing::PairingError;
     use crate::protocol::DeRecSecretStore;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::tests::{
@@ -2099,8 +2099,9 @@ mod capability_storage_tests {
 #[cfg(test)]
 mod refusal_tests {
     use crate::Error;
+    use crate::PairingError;
     use crate::extensions::channel_store::ChannelStoreExt as _;
-    use crate::primitives::pairing::{PairingError, request};
+    use crate::primitives::pairing::request;
     use crate::protocol::DeRecTransport;
     use crate::protocol::TransportError;
     use crate::protocol::TransportFuture;
@@ -2865,8 +2866,8 @@ mod refusal_tests {
 #[cfg(test)]
 mod fingerprint_expiry_tests {
     use crate::Error;
+    use crate::PairingError;
     use crate::extensions::channel_store::ChannelStoreExt as _;
-    use crate::primitives::pairing::PairingError;
     use crate::protocol::DeRecChannelStore as _;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::tests::{
@@ -3149,8 +3150,9 @@ mod fingerprint_expiry_tests {
 mod rotated_group_response_tests {
     use super::super::{build_communication_info, pair, start};
     use crate::Error;
+    use crate::PairingError;
     use crate::extensions::channel_store::ChannelStoreExt as _;
-    use crate::primitives::pairing::{PairingError, request, response};
+    use crate::primitives::pairing::{request, response};
     use crate::protocol::context::PairingConfig;
     use crate::protocol::keychain::KeyRingChain;
     use crate::protocol::tests::{LocalFixture, StoreRig, run_async};

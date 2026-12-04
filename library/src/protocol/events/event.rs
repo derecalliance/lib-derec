@@ -901,7 +901,7 @@ pub enum DeRecEvent {
     ///
     /// The scanner cannot proceed to a normal `PairRequest` because the
     /// public keys were never published. Distinct from
-    /// [`crate::primitives::pairing::PairingError::PrePairHashMismatch`],
+    /// [`crate::PairingError::PrePairHashMismatch`],
     /// which fires when keys *were* published but failed the binding-hash
     /// check — a cryptographic failure surfaced as `Err`, not an event.
     PrePairRejected {

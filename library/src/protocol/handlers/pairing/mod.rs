@@ -72,8 +72,7 @@ use crate::protocol::{DeRecChannelStore, DeRecSecretStore, PendingActionKind, ob
 use crate::protocol_version::{self, ProtocolVersion};
 use crate::types::ReplicaId;
 use crate::{
-    Error, Result,
-    primitives::pairing::PairingError,
+    Error, PairingError, Result,
     protocol::utils::reserved_keys::{self, is_reserved_key, strip_reserved},
     types::ChannelId,
 };
@@ -141,6 +140,7 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
                 .await;
             }
             if let Err(err) = check_parameter_range(request, pairing.parameter_range) {
+                let err = PairingError::from(err);
                 let memo = parameter_range_memo(&err);
                 return refuse(
                     stores,

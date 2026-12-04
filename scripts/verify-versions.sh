@@ -6,7 +6,7 @@
 # resolves from library/Cargo.toml.
 #
 # Every package takes its version from one place, but by different routes:
-# four crates read it directly, nodejs and web have it
+# five crates read it directly, nodejs and web have it
 # merged into a generated manifest, .NET receives it as a `dotnet pack`
 # argument, react-native has it written into a staged manifest, and Go carries
 # it only as a git tag. A bump that misses one of those is invisible until
@@ -16,7 +16,8 @@
 # Two things beyond the artifacts themselves:
 #
 #   * The version pins the crates use to depend on *each other*. These live
-#     in library/Cargo.toml and types/Cargo.toml and are easy to bump the
+#     in library/Cargo.toml, types/Cargo.toml and primitives/Cargo.toml and
+#     are easy to bump the
 #     packages without.
 #   * The Go module tag. Go has no manifest, so the tag is the version — and
 #     it is pushed after publishing, so during `make all` it is normally
@@ -54,6 +55,7 @@ echo "expected version: $EXPECTED"
 check "crate: derec-proto"        "$(crate_version protobufs)"
 check "crate: derec-cryptography" "$(crate_version cryptography)"
 check "crate: derec-types"        "$(crate_version types)"
+check "crate: derec-primitives"   "$(crate_version primitives)"
 check "crate: derec-library"      "$(crate_version library)"
 
 # The crates are also pinned to each other by version inside
@@ -67,7 +69,7 @@ check "crate: derec-library"      "$(crate_version library)"
 while read -r line dep actual; do
   check "  dep pin: $dep:$line" "$actual"
 done < <(
-  awk -F'"' '/^derec-(proto|cryptography|types) = \{ version = "/ {
+  awk -F'"' '/^derec-(proto|cryptography|types|primitives) = \{ version = "/ {
     split($0, name, " ");
     print NR, name[1], $2
   }' "$ROOT_DIR/library/Cargo.toml"
@@ -81,6 +83,17 @@ done < <(
     split($0, name, " ");
     print NR, name[1], $2
   }' "$ROOT_DIR/types/Cargo.toml"
+)
+
+# derec-primitives depends on derec-proto, derec-cryptography and derec-types,
+# so its pins go stale the same way.
+while read -r line dep actual; do
+  check "  primitives pin: $dep:$line" "$actual"
+done < <(
+  awk -F'"' '/^derec-(proto|cryptography|types) = \{ version = "/ {
+    split($0, name, " ");
+    print NR, name[1], $2
+  }' "$ROOT_DIR/primitives/Cargo.toml"
 )
 
 check "npm: nodejs"       "$(json_version "$ROOT_DIR/library/target/pkg-nodejs/package.json")"

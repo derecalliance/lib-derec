@@ -19,8 +19,8 @@ use std::collections::HashMap;
 /// auto-extracted on inbound (populating `Channel.replica_id`). Validated
 /// per-pairing-kind: replica pairings MUST carry it; non-replica pairings
 /// MUST NOT (see
-/// [`crate::primitives::pairing::PairingError::MissingReplicaId`] /
-/// [`crate::primitives::pairing::PairingError::UnexpectedReplicaId`]).
+/// [`crate::PairingError::MissingReplicaId`] /
+/// [`crate::PairingError::UnexpectedReplicaId`]).
 pub const DEREC_REPLICA_ID_KEY: &str = "derec.replica_id";
 
 /// Encode a `replica_id` for transmission inside `CommunicationInfo`.
