@@ -18,16 +18,19 @@ This order reflects the dependency hierarchy:
 ```text
 derec-cryptography   derec-proto ──► derec-types
          \                |               /
-          \               |              /
-           \              |             /
+          \               ▼              /
+           └─────► derec-primitives ◄───┘
+                          |
+                          ▼
                     derec-library
 ```
 
 `derec-proto` and `derec-cryptography` depend on none of the others and can be
 published independently. `derec-types` depends on `derec-proto`, so it is
-published after it.
+published after it. `derec-primitives` depends on `derec-proto`,
+`derec-cryptography` and `derec-types`.
 
-`derec-library` depends on all three and must be published only after the
+`derec-library` depends on all four and must be published only after the
 required versions of those crates are available on crates.io.
 
 ## Recommended Publish Sequence
@@ -36,10 +39,12 @@ A typical release sequence is:
 1. derec-proto
 2. derec-cryptography
 3. derec-types
-4. derec-library
+4. derec-primitives
+5. derec-library
 
 > [!INFO]
-> Step 2 may be performed at any point before step 4; step 3 needs step 1.
+> Step 2 may be performed at any point before step 4; step 3 needs step 1;
+> step 4 needs steps 1 to 3.
 
 ## Release checklist
 
@@ -127,6 +132,7 @@ After publishing, confirm the new versions are available:
 * https://crates.io/crates/derec-proto
 * https://crates.io/crates/derec-cryptography
 * https://crates.io/crates/derec-types
+* https://crates.io/crates/derec-primitives
 * https://crates.io/crates/derec-library
 
 You can also verify using:
@@ -619,9 +625,11 @@ Before publishing a release:
 - [ ] Version bumped in every manifest that carries a literal:
       `library/Cargo.toml` (the source `scripts/get-version.sh` reads),
       `protobufs/Cargo.toml`, `cryptography/Cargo.toml`, `types/Cargo.toml`,
-      the five `derec-proto` / `derec-cryptography` / `derec-types`
-      dependency entries inside
+      `primitives/Cargo.toml`, the six `derec-proto` / `derec-cryptography`
+      / `derec-types` / `derec-primitives` dependency entries inside
       `library/Cargo.toml`, the `derec-proto` entry inside `types/Cargo.toml`,
+      the three `derec-proto` / `derec-cryptography` / `derec-types` entries
+      inside `primitives/Cargo.toml`,
       and `packages/react-native/package.json` plus its
       lockfile. The .NET, Go, nodejs and web manifests are generated at build
       time and need no edit. `scripts/verify-versions.sh` (run by `make all`)

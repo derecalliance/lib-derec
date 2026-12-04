@@ -18,8 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use derec_cryptography::channel::encrypt_message;
 use derec_library::Error;
+use derec_library::PairingError;
 use derec_library::derec_message::{DeRecMessageBuilder, current_timestamp, extract_inner_message};
-use derec_library::primitives::pairing::PairingError;
 use derec_library::primitives::sharing::request;
 use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaInfo, ReplicaMember,

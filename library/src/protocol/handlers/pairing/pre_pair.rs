@@ -16,10 +16,10 @@
 //! in [`DeRecProtocol::process`](crate::protocol::DeRecProtocol::process)
 //! decodes the body before any key is available and calls them directly.
 
+use crate::PairingError;
 use crate::derec_message::{DeRecMessageBuilder, apply_trace_id, fresh_trace_id};
 use crate::extensions::advertised_endpoints::AdvertisedEndpoints as _;
 use crate::extensions::sender_kind::SenderKindExt as _;
-use crate::primitives::pairing::PairingError;
 use crate::protocol::context::{Local, PairingConfig};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::ChannelQuery;
@@ -270,7 +270,7 @@ pub(in crate::protocol) async fn reject<S: StoreSet>(
 /// next event the app sees is `PairingCompleted` once the PairResponse
 /// round-trip lands. Failure surfaces as either a [`PrePairRejected`](crate::protocol::DeRecEvent::PrePairRejected)
 /// event (non-Ok status on the response) or a
-/// [`crate::primitives::pairing::PairingError::PrePairHashMismatch`]
+/// [`crate::PairingError::PrePairHashMismatch`]
 /// error (binding-hash mismatch).
 ///
 /// The local sender kind is recovered from whichever record `start` wrote,
@@ -296,7 +296,7 @@ pub(in crate::protocol) async fn on_response<S: StoreSet>(
     } else {
         response::process_pre_pair(original_contact, response)
     };
-    let validated = match processed {
+    let validated = match processed.map_err(Error::from) {
         Ok(v) => v,
         Err(Error::Pairing(PairingError::NonOkStatus { status, memo })) => {
             #[cfg(feature = "logging")]

@@ -18,6 +18,7 @@ lib-derec/
 ├── protobufs      # Generated protobuf protocol types
 ├── cryptography   # Cryptographic primitives used by the protocol
 ├── types          # Data types and store/transport traits shared by every layer
+├── primitives     # Stateless producers and readers for every protocol message
 ├── library        # Main SDK used by applications
 ├── smoke-tests/      # Example bindings and integration samples
 ```
@@ -29,6 +30,7 @@ Crate responsibilities:
 | `derec-proto` | Generated protobuf message definitions |
 | `derec-cryptography` | Cryptographic primitives used by the protocol |
 | `derec-types` | Data types and store/transport traits shared by every layer, with no cryptographic dependencies |
+| `derec-primitives` | Stateless producers and readers for every protocol message, usable without `derec-library` |
 | `derec-library` | Main SDK implementing the DeRec protocol |
 
 Most application developers will interact only with **`derec-library`**.

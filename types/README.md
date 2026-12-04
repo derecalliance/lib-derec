@@ -26,6 +26,8 @@ Who depends on what:
   protocol.
 - **An application using a plugin** depends on `derec-library` and the
   plugin.
+- **A consumer of the stateless message layer** depends on
+  `derec-primitives`, which builds on this crate, without `derec-library`.
 
 A plugin and the library must resolve to the same release of this crate:
 two releases of `DeRecChannelStore` are two different traits, and a store
@@ -49,14 +51,16 @@ Identifiers, keys and the protocol version:
   in constant time, and printed without key material.
 - `ChannelKey`: a `SharedKey` together with its epoch in the channel's key
   chain. A channel that never rotates stays at epoch 0. Moving a key forward
-  along the chain is implemented by `derec-library`
-  (`derec_library::protocol::ChannelKeyDerive`).
+  along the chain is implemented by `derec-primitives`
+  (`derec_primitives::keychain::ChannelKeyDerive`, re-exported as
+  `derec_library::protocol::ChannelKeyDerive`).
 - `WeightedChannel`: a channel paired with the number of subshares it receives.
 - `ProtocolVersion`: the DeRec protocol version an envelope carries, ordered
   by major then minor, with the `"<major>.<minor>"` text form (`Display` /
   `FromStr`, refused with `ParseProtocolVersionError`). Which versions a
-  device speaks and accepts is implemented by `derec-library`
-  (`derec_library::protocol_version`).
+  device speaks and accepts is implemented by `derec-primitives`
+  (`derec_primitives::protocol_version`, re-exported as
+  `derec_library::protocol_version`).
 
 Store records and values:
 
@@ -67,7 +71,7 @@ Store records and values:
 - Secret store: `SecretKind`, `SecretValue`, `MissingPolicy`,
   `PairingKeyMaterial` and `KeyRing`, a channel's keys with their byte
   encoding (`as_bytes` / `from_bytes`). Moving along the key chain is
-  implemented by `derec-library`.
+  implemented by `derec-primitives`.
 - Share store: `Share`.
 - User secret store: `UserSecrets`.
 - State store: `StateItem`, `StateKey`, `StateKind`, `SharingRoundState` and

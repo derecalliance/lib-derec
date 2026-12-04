@@ -15,7 +15,7 @@ import (
 
 func TestCurrentProtocolVersionMatchesCore(t *testing.T) {
 	got := derec.CurrentProtocolVersion()
-	// library/src/protocol_version/policy.rs: CURRENT = { major: 1, minor: 0 }.
+	// primitives/src/protocol_version/policy.rs: CURRENT = { major: 1, minor: 0 }.
 	if want := (derec.ProtocolVersion{Major: 1, Minor: 0}); got != want {
 		t.Fatalf("want %+v got %+v", want, got)
 	}

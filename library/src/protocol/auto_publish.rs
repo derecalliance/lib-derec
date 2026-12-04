@@ -72,7 +72,7 @@ impl<
     /// The publish reuses every Helper's stored weight, and a new Helper
     /// starts at `1`. A stored weight that is invalid under the round's
     /// threshold fails the publish with
-    /// [`SharingError::InvalidWeight`](crate::primitives::sharing::SharingError::InvalidWeight)
+    /// [`SharingError::InvalidWeight`](crate::SharingError::InvalidWeight)
     /// before anything is sent; `process` returns it as a `ProcessError`
     /// carrying the message's events, and `accept` returns it as its error.
     pub(super) async fn maybe_auto_publish(

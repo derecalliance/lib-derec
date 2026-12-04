@@ -7,12 +7,12 @@ use super::super::{
 };
 use super::pairing::own_communication_info;
 use super::replicas::sharing as replica;
+use crate::SharingError;
 use crate::derec_message::{DeRecMessageBuilder, apply_trace_id};
 use crate::extensions::advertised_endpoints::reply_to_owned;
 use crate::extensions::channel_store::{ChannelStoreExt as _, send_channel_message};
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::extensions::secret_store::SecretStoreExt as _;
-use crate::primitives::sharing::SharingError;
 use crate::primitives::sharing::request::{
     SHARE_ALGORITHM_REPLICA_SECRET, SplitResult, validate_keep_version,
 };
@@ -613,7 +613,7 @@ async fn commit_and_send<S: StoreSet>(
 /// Checks the round's threshold before any weight is judged against it.
 ///
 /// A threshold below `2` admits no valid weight, so it is reported as
-/// [`crate::primitives::sharing::SharingError::InvalidThreshold`]. A threshold
+/// [`crate::SharingError::InvalidThreshold`]. A threshold
 /// above the `max_subshares` cap could never be met by a round that splits.
 fn validate_threshold(
     helpers: &[(HelperChannel, KeyRing)],
@@ -649,7 +649,7 @@ fn validate_threshold(
 /// Every resolved weight must be in `1..threshold`. Map entries are judged
 /// first, then the resolved weights, each in ascending channel-ID order, so
 /// the offending entry reported as
-/// [`crate::primitives::sharing::SharingError::InvalidWeight`] does not depend
+/// [`crate::SharingError::InvalidWeight`] does not depend
 /// on the map's iteration order.
 fn resolve_weights(
     helpers: &[(HelperChannel, KeyRing)],
@@ -1210,7 +1210,7 @@ fn on_response(
     response: &StoreShareResponseMessage,
 ) -> Result<Vec<DeRecEvent>> {
     let version = response.version;
-    match sharing_response::process(version, response) {
+    match sharing_response::process(version, response).map_err(Error::from) {
         Ok(()) => {
             #[cfg(feature = "logging")]
             tracing::info!(
@@ -3720,7 +3720,8 @@ mod refused_reply_to_tests {
 #[cfg(test)]
 mod owner_keep_version_tests {
     use super::SharingRoundResult;
-    use crate::primitives::sharing::{SharingError, request};
+    use crate::SharingError;
+    use crate::primitives::sharing::request;
     use crate::protocol::context::{Exchange, Round};
     use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
     use crate::protocol::types::{
@@ -5276,7 +5277,7 @@ pub(in crate::protocol) async fn hydrate_catch_up<S: StoreSet>(
 /// split, and the `weight` reported on each dispatch event.
 #[cfg(test)]
 mod weighted_round_tests {
-    use crate::primitives::sharing::SharingError;
+    use crate::SharingError;
     use crate::protocol::KeyRotation;
     use crate::protocol::builder::DeRecProtocolBuilder;
     use crate::protocol::context::Round;

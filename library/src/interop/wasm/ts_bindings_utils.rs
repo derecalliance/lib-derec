@@ -4,8 +4,8 @@
 use crate::Error;
 use crate::error_codes::classify;
 use crate::interop::integer_arg::{i32_from_f64, u32_from_f64, u64_from_i128};
-use crate::primitives::{recovery::RecoveryError, sharing::SharingError};
 use crate::protocol::RestoreError;
+use crate::{RecoveryError, SharingError};
 use js_sys::Reflect;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
@@ -69,7 +69,10 @@ pub(crate) fn u64_arg(value: i128, name: &str) -> Result<u64, JsValue> {
     u64_from_i128(value, name).map_err(|message| js_error("invalid_input", message))
 }
 
-pub(crate) fn js_error_from_lib(err: Error) -> JsValue {
+/// A [`crate::Error`], or a primitive's error by way of it, as the error
+/// object the TypeScript bindings throw.
+pub(crate) fn js_error_from_lib(err: impl Into<Error>) -> JsValue {
+    let err = err.into();
     let (category, code) = categorize(&err);
     let message = err.to_string();
     let (status, memo) = err

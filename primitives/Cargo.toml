@@ -1,0 +1,53 @@
+[package]
+name = "derec-primitives"
+version = "1.0.0-alpha.3"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Stateless producers and readers for every DeRec protocol message: pairing, sharing, verification, recovery, discovery and unpairing."
+repository = "https://github.com/derecalliance/lib-derec"
+documentation = "https://derec-alliance.gitbook.io/docs/sdk/rust"
+homepage = "https://derec.org"
+readme = "README.md"
+keywords = ["derec", "decentralized", "recovery", "secret-sharing", "protocol"]
+
+include = [
+  "/src/**",
+  "/Cargo.toml",
+  "/README.md",
+  "/LICENSE",
+]
+
+[dependencies]
+derec-cryptography = { version = "1.0.0-alpha.3", path = "../cryptography" }
+derec-proto = { version = "1.0.0-alpha.3", path = "../protobufs" }
+derec-types = { version = "1.0.0-alpha.3", path = "../types" }
+prost = "0.14.4"
+prost-types = "0.14.4"
+rand = { version = "0.10.2", default-features = false, features = ["sys_rng"] }
+sha2 = "0.11.0"
+hmac = { version = "0.13.0", features = ["zeroize"] }
+serde = { version = "1.0.229", features = ["derive"], optional = true }
+thiserror = "2.0.19"
+zeroize = { version = "1.9.0", features = ["derive"] }
+subtle = "2.6.1"
+tracing = { version = "0.1.44", default-features = false, features = ["attributes"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+js-sys = { version = "0.3.103" }
+getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"] }
+
+[features]
+logging = ["dep:tracing"]
+serde = ["dep:serde"]
+
+[package.metadata.docs.rs]
+features = ["serde"]
+
+[package.metadata.cargo-shear]
+ignored = ["getrandom_04"]
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tracing = { version = "0.1.44", features = ["std", "attributes"] }

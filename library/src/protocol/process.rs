@@ -32,8 +32,8 @@ use crate::protocol_version::{self, ProtocolVersion};
 use crate::types::{ChannelId, ChannelKey};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
-use crate::utils::verify_protocol_version;
 use crate::{Error, Result};
+use derec_primitives::utils::verify_protocol_version;
 use derec_proto::{DeRecMessage, PrePairRequestMessage, PrePairResponseMessage};
 use prost::Message;
 

@@ -1,14 +1,94 @@
 # Changelog
 
-Notable changes to `derec-library`, `derec-proto`, `derec-cryptography` and
-`derec-types`, and to the .NET, Go, Node, React Native and web SDKs built on
-them.
+Notable changes to `derec-library`, `derec-proto`, `derec-cryptography`,
+`derec-types` and `derec-primitives`, and to the .NET, Go, Node, React
+Native and web SDKs built on them.
 
 Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
 
-### 1.0.0-alpha.2 (unreleased)
+### 1.0.0-alpha.3
+
+- **Added: the `derec-primitives` crate.** *(Rust only; breaking for Rust
+  code that matches on the error a primitive, `ChannelKeyDerive::derive` or
+  a `derec_message` / `transport` / `protocol_version` function returns)*
+
+  The stateless message layer moves out of `derec-library` into a new
+  crate, `derec-primitives`: the six flows (`pairing`, `sharing`,
+  `verification`, `recovery`, `discovery`, `unpairing`), the envelope
+  (`derec_message`), `protocol_version`, `transport`, the key chain
+  (`keychain::ChannelKeyDerive`), the validation attached to `derec-proto`
+  messages that the flows use (`extensions`), and the randomness and
+  envelope-binding checks (`utils`). It depends on `derec-proto`,
+  `derec-types` and `derec-cryptography` only — no stores, no events, no
+  bindings — and is a supported dependency on its own, for a caller that
+  drives the protocol itself or works where `derec-library` does not fit.
+  Its README lists what such a caller supplies to interoperate with
+  `derec-library` peers.
+
+  `derec-library` re-exports every moved module at its old path
+  (`derec_library::primitives::pairing`, `derec_library::derec_message`,
+  `derec_library::transport`, `derec_library::protocol_version`,
+  `derec_library::protocol::ChannelKeyDerive`,
+  `derec_library::extensions::{advertised_endpoints, transport_protocol}`),
+  so existing imports keep working. Nothing the protocol produces or
+  accepts changes, and every FFI and WASM function is unchanged. The
+  generated React Native header `derec_ffi.h` loses two constants that
+  had leaked into it from Rust, `SHARE_ALGORITHM_REPLICA_SECRET` and
+  `MAX_TRANSPORT_URI_LEN`; no SDK uses them.
+
+  The moved code returns its own error, `derec_primitives::error::Error`,
+  re-exported as `derec_library::primitives::Error` with
+  `derec_library::primitives::Result`. Its enums list only what a primitive
+  raises, and they are exhaustive: a variant added or removed is a breaking
+  change the compiler reports. The failures `derec-library` detects itself
+  stay in `derec-library`'s own enums: a pairing that expired, a missing or
+  unexpected `derec.replica_id`, a peer that cannot follow key rotation, a
+  round over the subshare cap, a recovered secret that does not decode, and
+  a peer on an unsupported protocol version. The envelope builder's
+  `InvalidTimestamp`, which nothing raised, is removed.
+
+  `derec-library` keeps its own error types, now defined in the library:
+  `derec_library::Error` and the per-flow `PairingError`, `SharingError`,
+  `RecoveryError`, `VerificationError`, `DiscoveryError` and
+  `UnpairingError`, exported at the crate root. They hold every variant
+  they held before, under the same names, and a primitive's error converts
+  into them onto the variant of the same name, so `?` into a
+  `derec_library::Result` keeps compiling and an error reports the same
+  category and code in every SDK. **Migration:**
+  - Code that matches `derec_library::Error` imports the per-flow type from
+    the crate root (`use derec_library::PairingError;`) instead of
+    `derec_library::primitives::pairing::PairingError`, which is now the
+    primitives' type. The match arms stay as they are.
+  - Code that matches on the error a primitive returns names
+    `derec_library::primitives::Error` and the primitives' per-flow types,
+    or converts it into a `derec_library::Error` first
+    (`.map_err(Into::into)`).
+
+  Validators the protocol layer shares with the primitives are now public
+  and documented: `pairing::request::check_parameter_range`,
+  `pairing::parameter_range::{validate, check_compatibility}`,
+  `sharing::request::{validate_keep_version, validate_weight,
+  total_subshares, SHARE_ALGORITHM_VSS}`,
+  `sharing::response::{validate_share, validate_committed_share,
+  ShareFault}`, `recovery::response::extract_share_from_response`,
+  `derec_message::{open_channel_message, open_plaintext_message,
+  decrypt_inner_message, decode_pairing_payload, fresh_trace_id}`,
+  `extensions::advertised_endpoints::reply_to_owned`,
+  `protocol_version::{ZERO, at_least_min_supported}`, the extension traits
+  `ContactMessageExt`, `DeRecResultExt` and `VerifyShareResponseExt`, and
+  `keychain::{FORWARD_JUMP_LIMIT, next_key, derive}`, and
+  `utils::{random_u64, verify_timestamps, verify_protocol_version}`. Every
+  public item of the crate is documented. They have no FFI or
+  WASM export; the SDKs reach each through the primitive or the protocol
+  that runs it.
+
+  The publish order gains a step: `derec-proto`, `derec-cryptography`,
+  `derec-types`, `derec-primitives`, then `derec-library`. Every crate moves
+  to `1.0.0-alpha.3`.
+
+### 1.0.0-alpha.2
 
 This release includes every change in 0.1.0, listed in its own section below.
 

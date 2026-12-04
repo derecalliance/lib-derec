@@ -30,7 +30,7 @@ all: _preflight _lint _docs _test-rust _smoke-rust _build _packages _test-packag
 	$(call section,"Release build complete")
 	@printf 'Every package built and verified at version %s.\n' '$(VERSION)'
 	@printf 'Staged for publication:\n'
-	@printf '  crates      protobufs, cryptography, types, library (publish from source)\n'
+	@printf '  crates      protobufs, cryptography, types, primitives, library (publish from source)\n'
 	@printf '  npm         library/target/pkg-{nodejs,web,react-native}\n'
 	@printf '  nuget       packages/dotnet/DeRec.Library/bin/Release/DeRec.Library.%s.nupkg\n' '$(VERSION)'
 	@printf '  go          tag packages/go/v%s\n' '$(VERSION)'
@@ -66,7 +66,7 @@ _lint:
 	cd $(ROOT)/smoke-tests/postgres && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo shear
 	cd $(ROOT)/compat-tests && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings
 
-# Four crates publish to docs.rs, so a broken intra-doc link is as public as
+# Five crates publish to docs.rs, so a broken intra-doc link is as public as
 # a broken API. `-D warnings` makes rustdoc's lints fail the build the way
 # clippy's already do.
 #
@@ -90,6 +90,9 @@ _docs:
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 	RUSTDOCFLAGS="-D warnings" cargo doc -p derec-library --no-deps --features serde
 	RUSTDOCFLAGS="-D warnings" cargo doc -p derec-types --no-deps --features serde
+	RUSTDOCFLAGS="-D warnings" cargo doc -p derec-primitives --no-deps --features serde
+	RUSTDOCFLAGS="-D warnings" cargo doc -p derec-primitives --no-deps \
+	    --target wasm32-unknown-unknown
 	RUSTDOCFLAGS="-D warnings" cargo doc -p derec-library --no-deps \
 	    --target wasm32-unknown-unknown
 
@@ -98,6 +101,7 @@ _test-rust:
 	cargo test --workspace
 	cargo test -p derec-library --features ffi
 	cargo test -p derec-types --features serde
+	cargo test -p derec-primitives --features serde
 # `derec-proto`'s descriptor tests are gated behind a default-off feature, and
 # the only crate that enables it does so as a build-dependency. The feature
 # resolver keeps build-dependency features separate from normal ones, so

@@ -211,6 +211,7 @@ pub(crate) mod tests;
 pub(crate) use crate::types::ChannelKey;
 pub use builder::{DEFAULT_THRESHOLD, DeRecProtocolBuilder, DeRecStores};
 pub use config::KeyRotation;
+pub use derec_primitives::keychain::ChannelKeyDerive;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 pub use derec_types::traits::{
@@ -222,7 +223,6 @@ pub use error::{
     ChannelStoreError, ProcessError, Refusal, SecretStoreError, ShareStoreError, StateStoreError,
     TransportError,
 };
-pub use keychain::ChannelKeyDerive;
 pub use protocol_config::{DeRecProtocolConfig, ExpiredChannelsConfig, TimeoutsConfig};
 use std::collections::HashMap;
 pub use types::secret::{decode_secret, encode_secret};

@@ -67,7 +67,7 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
     /// cap is where an application bounds it.
     ///
     /// When set, a `ProtectSecret` round whose total exceeds `max` fails with
-    /// [`SharingError::TooManySubshares`](crate::primitives::sharing::SharingError::TooManySubshares)
+    /// [`SharingError::TooManySubshares`](crate::SharingError::TooManySubshares)
     /// before a version is chosen: nothing is sent and no version is
     /// consumed. Publishes the library starts on its own (after a pairing
     /// completes or a fingerprint is confirmed) total the stored weights,

@@ -11,7 +11,7 @@ import { protocol_version } from "@derec-alliance/nodejs";
 
 function coreVersion(): { major: number; minor: number } {
   const source = readFileSync(
-    join(import.meta.dirname, "..", "..", "library", "src", "protocol_version", "policy.rs"),
+    join(import.meta.dirname, "..", "..", "primitives", "src", "protocol_version", "policy.rs"),
     "utf8",
   );
   const m = /pub const CURRENT: ProtocolVersion = ProtocolVersion \{ major: (\d+), minor: (\d+) \}/.exec(

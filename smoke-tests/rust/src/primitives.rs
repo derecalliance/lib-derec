@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-use derec_library::Error;
 use derec_library::derec_message::{apply_trace_id, encrypted_payload, read_trace_id};
+use derec_library::primitives::Error;
 use derec_library::primitives::discovery::{
     request as disc_request,
     response::{self as disc_response, SecretVersionEntry, VersionEntry},
@@ -1020,11 +1020,11 @@ fn run_rotated_channel_primitives_test() {
     );
 
     assert!(
-        matches!(k3.derive(2), Err(derec_library::Error::InvalidInput(_))),
+        matches!(k3.derive(2), Err(Error::InvalidInput(_))),
         "a key must not derive backward"
     );
     assert!(
-        matches!(k0.derive(513), Err(derec_library::Error::InvalidInput(_))),
+        matches!(k0.derive(513), Err(Error::InvalidInput(_))),
         "a derivation past 512 epochs must be refused"
     );
     k0.derive(512).expect("a 512-epoch derivation must succeed");

@@ -1,6 +1,6 @@
 [package]
 name = "derec-library"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -22,12 +22,12 @@ include = [
 crate-type = ["cdylib", "rlib", "staticlib"]
 
 [dependencies]
-derec-cryptography = { version = "1.0.0-alpha.2", path = "../cryptography" }
-derec-proto = { version = "1.0.0-alpha.2", path = "../protobufs" }
-derec-types = { version = "1.0.0-alpha.2", path = "../types" }
+derec-cryptography = { version = "1.0.0-alpha.3", path = "../cryptography" }
+derec-proto = { version = "1.0.0-alpha.3", path = "../protobufs" }
+derec-types = { version = "1.0.0-alpha.3", path = "../types" }
+derec-primitives = { version = "1.0.0-alpha.3", path = "../primitives" }
 prost = "0.14.4"
 prost-types = "0.14.4"
-rand = { version = "0.10.2", default-features = false, features = ["sys_rng"] }
 sha2 = "0.11.0"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -38,15 +38,14 @@ flate2 = "1.0.35"
 ark-serialize = { version = "0.6.0", default-features = true }
 thiserror = "2.0.19"
 zeroize = { version = "1.9.0", features = ["derive"] }
-subtle = "2.6.1"
 tracing = { version = "0.1.44", default-features = false, features = ["attributes"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1.53.1", features = ["rt"], default-features = false, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-derec-proto = { version = "1.0.0-alpha.2", path = "../protobufs", features = ["serde"] }
-derec-types = { version = "1.0.0-alpha.2", path = "../types", features = ["serde"] }
+derec-proto = { version = "1.0.0-alpha.3", path = "../protobufs", features = ["serde"] }
+derec-types = { version = "1.0.0-alpha.3", path = "../types", features = ["serde"] }
 wasm-bindgen = { version = "0.2.126", features = ["serde-serialize"] }
 wasm-bindgen-futures = { version = "0.4.76" }
 serde-wasm-bindgen = { version = "0.6.5" }
@@ -57,9 +56,9 @@ console_error_panic_hook = "0.1.7"
 tokio = { version = "1.53.1", features = ["sync"], default-features = false }
 
 [features]
-logging = ["dep:tracing"]
+logging = ["dep:tracing", "derec-primitives/logging"]
 ffi = ["serde", "dep:tokio"]
-serde = ["derec-proto/serde", "derec-types/serde", "dep:serde_bytes"]
+serde = ["derec-proto/serde", "derec-types/serde", "derec-primitives/serde", "dep:serde_bytes"]
 
 # docs.rs builds default features only, which leaves two parts of the public
 # API undocumented: `interop::dto` and the state records in `protocol::types`,

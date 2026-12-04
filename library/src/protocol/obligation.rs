@@ -30,13 +30,13 @@
 //! response body, the pairing handshake, and a replica `UnpairRequest`, which
 //! is a one-way notice.
 
+use crate::PairingError;
 use crate::derec_message;
 use crate::derec_message::DeRecMessageBuilder;
 use crate::error_codes;
 use crate::extensions::channel_store;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
-use crate::primitives::pairing::PairingError;
 use crate::protocol::context::Local;
 use crate::protocol::events::{
     Action, DeRecEvent, FailedRequest, PendingAction, PendingActionKind, ReplyTarget,

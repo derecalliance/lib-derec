@@ -76,7 +76,7 @@ impl<
     /// That publish runs after the pairing is complete and its response has
     /// been sent. It reuses every Helper's stored weight, and a stored weight
     /// the round's threshold no longer allows fails it with
-    /// [`SharingError::InvalidWeight`](crate::primitives::sharing::SharingError::InvalidWeight)
+    /// [`SharingError::InvalidWeight`](crate::SharingError::InvalidWeight)
     /// before anything is sent. `accept` then returns that `Err`: the channel
     /// is `Paired` on both sides, but the [`DeRecEvent::PairingCompleted`]
     /// event is not returned. Call

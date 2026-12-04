@@ -23,12 +23,14 @@ This repository contains multiple crates forming the Rust implementation of DeRe
 lib-derec/
 ├── protobufs      # Generated protobuf message types
 ├── cryptography   # Cryptographic primitives used by the protocol
+├── types          # Data types and store/transport traits shared by every layer
+├── primitives     # Stateless producers and readers for every protocol message
 ├── library        # Main SDK exposed to application developers
 ├── smoke-tests/      # End-to-end tests for every SDK
 ├── packages/      # Package wrappers for each SDK supported
 ```
 
-Most developers should interact only with `derec-library` crate. Other crates are internal components used by the SDK.
+Most developers should interact only with `derec-library` crate. A store or transport plugin depends on `derec-types` alone, and a caller that drives the protocol messages itself can depend on `derec-primitives` without the library; the other crates are internal components used by the SDK.
 
 ---
 
