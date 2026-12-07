@@ -6,6 +6,7 @@ use crate::wasm::{
     protocol::parse_weighted_channels,
     ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
 };
+use derec_library::types::ChannelKey;
 use derec_library::{primitives::sharing::request, types::ChannelId};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -100,7 +101,7 @@ pub fn produce(
         &committed_share_proto,
         keep_version,
         description,
-        &derec_library::types::ChannelKey::new(epoch, shared_key),
+        &ChannelKey::new(epoch, shared_key),
         &reply_to_proto,
     )
     .map_err(js_error_from_lib)?;

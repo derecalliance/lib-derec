@@ -110,8 +110,8 @@ no logging, so a pure-Rust consumer pays for neither.
 derec-library = { version = "*", features = ["serde"] }
 ```
 
-A `wasm32` build needs the same feature for serde: the target no longer
-turns it on.
+A `wasm32` build needs the same feature for serde; the target does not turn
+it on.
 
 ---
 

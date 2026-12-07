@@ -6,6 +6,7 @@ use crate::wasm::{
     ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
 };
 use derec_library::primitives::recovery::request;
+use derec_library::types::ChannelKey;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -46,7 +47,7 @@ pub fn produce(
         channel_id.into(),
         secret_id,
         version,
-        &derec_library::types::ChannelKey::new(epoch, shared_key),
+        &ChannelKey::new(epoch, shared_key),
         &reply_to_proto,
     )
     .map_err(js_error_from_lib)?;

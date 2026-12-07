@@ -38,6 +38,7 @@ use crate::ffi::error::{
 use derec_library::primitives::discovery::request;
 use derec_library::primitives::discovery::response::{self, SecretVersionEntry, VersionEntry};
 use derec_library::types::ChannelId;
+use derec_library::types::{ChannelKey, SharedKey};
 use derec_proto::{DeRecMessage, GetSecretIdsVersionsResponseMessage};
 use prost::Message as _;
 
@@ -112,7 +113,7 @@ pub extern "C" fn produce_get_secret_ids_versions_request_message(
 
     match request::produce(
         channel_id.into(),
-        &derec_library::types::ChannelKey::new(epoch, shared_key),
+        &ChannelKey::new(epoch, shared_key),
         &reply_to,
     ) {
         Ok(r) => ProduceGetSecretIdsVersionsRequestMessageResult {
@@ -208,7 +209,7 @@ pub extern "C" fn produce_get_secret_ids_versions_response_message(
     match response::produce(
         channel_id.into(),
         &secret_list,
-        &derec_library::types::ChannelKey::new(epoch, shared_key),
+        &ChannelKey::new(epoch, shared_key),
     ) {
         Ok(r) => ProduceGetSecretIdsVersionsResponseMessageResult {
             error: success(),
@@ -319,12 +320,9 @@ fn parse_buffer<'a>(ptr: *const u8, len: usize, name: &str) -> Result<&'a [u8], 
     }
 }
 
-fn parse_shared_key(
-    ptr: *const u8,
-    len: usize,
-) -> Result<derec_library::types::SharedKey, DeRecError> {
+fn parse_shared_key(ptr: *const u8, len: usize) -> Result<SharedKey, DeRecError> {
     let bytes = parse_buffer(ptr, len, "shared_key_ptr")?;
-    derec_library::types::SharedKey::try_from(bytes).map_err(|_| {
+    SharedKey::try_from(bytes).map_err(|_| {
         ffi_error(
             DEREC_CODE_FFI_BAD_SHARED_KEY,
             "shared_key must be exactly 32 bytes",

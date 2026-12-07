@@ -2067,6 +2067,8 @@ mod user_secrets_record_tests {
 
 #[cfg(test)]
 mod record_validation_tests {
+    use derec_library::types::SharedKey;
+
     use super::*;
 
     /// Bindings forward stored secret values verbatim, so the per-kind
@@ -2090,7 +2092,7 @@ mod record_validation_tests {
             bytes: vec![7; 32],
         };
         assert!(
-            matches!(key.into_value(), Ok(SecretValue::SharedKey(k)) if k == derec_library::types::SharedKey::new([7; 32]))
+            matches!(key.into_value(), Ok(SecretValue::SharedKey(k)) if k == SharedKey::new([7; 32]))
         );
     }
 

@@ -22,7 +22,7 @@ them unless it names a specific binding.
   `derec-interop`. It is built into every SDK and is not published to
   crates.io: none of it is meant to be used from Rust. `derec-library` is
   now a plain Rust library: no `cdylib` or `staticlib` output, no `ffi`
-  feature, and no wasm-bindgen dependencies.
+  feature, and no direct wasm-bindgen dependencies.
 
   Nothing changes for the SDKs: the C ABI, the WebAssembly exports, the
   TypeScript types, the error codes, the event and token formats, and the

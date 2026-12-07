@@ -31,6 +31,7 @@ use derec_library::extensions::transport_protocol::TransportProtocolExt as _;
 use derec_library::primitives::pairing::{self, request, response};
 use derec_library::transport::TransportPolicy;
 use derec_library::types::ChannelId;
+use derec_library::types::SharedKey;
 use derec_proto::{
     CommunicationInfo, ContactMessage, ContactMode, DeRecMessage, PairRequestMessage,
     PairResponseMessage, ParameterRange, PrePairRequestMessage, PrePairResponseMessage, SenderKind,
@@ -1290,12 +1291,9 @@ fn decode_optional_parameter_range(
     })
 }
 
-fn parse_shared_key(
-    ptr: *const u8,
-    len: usize,
-) -> Result<derec_library::types::SharedKey, DeRecError> {
+fn parse_shared_key(ptr: *const u8, len: usize) -> Result<SharedKey, DeRecError> {
     let bytes = parse_buffer(ptr, len, "shared_key_ptr")?;
-    derec_library::types::SharedKey::try_from(bytes).map_err(|_| {
+    SharedKey::try_from(bytes).map_err(|_| {
         ffi_error(
             DEREC_CODE_FFI_BAD_SHARED_KEY,
             "shared_key must be exactly 32 bytes",
@@ -1716,7 +1714,7 @@ mod pairing_entry_point_tests {
     /// layers show the user the same value.
     #[test]
     fn the_fingerprint_matches_the_protocol_derivation() {
-        let key = derec_library::types::SharedKey::new([0x5A; 32]);
+        let key = SharedKey::new([0x5A; 32]);
         let result = pairing_fingerprint(key.as_bytes().as_ptr(), key.as_bytes().len());
         assert_eq!(result.error.category, DEREC_CATEGORY_OK);
         let text = unsafe { CStr::from_ptr(result.fingerprint) }

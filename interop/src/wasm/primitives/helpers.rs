@@ -3,16 +3,15 @@
 
 use crate::wasm::primitives::pairing;
 use crate::wasm::ts_bindings_utils::js_error;
+use derec_library::types::SharedKey;
 use derec_proto::TransportProtocol;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_wasm_bindgen::Serializer;
 use wasm_bindgen::JsValue;
 
-pub(crate) fn parse_shared_key(
-    shared_key: &[u8],
-) -> Result<derec_library::types::SharedKey, JsValue> {
-    derec_library::types::SharedKey::try_from(shared_key).map_err(|_| {
+pub(crate) fn parse_shared_key(shared_key: &[u8]) -> Result<SharedKey, JsValue> {
+    SharedKey::try_from(shared_key).map_err(|_| {
         js_error(
             "invalid_shared_key_length",
             "shared_key must be exactly 32 bytes".to_string(),

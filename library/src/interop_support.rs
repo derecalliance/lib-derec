@@ -3,6 +3,12 @@
 
 //! Items the `derec-interop` crate needs from inside the library. Not a
 //! supported API: anything here may change or disappear in any release.
+//!
+//! [`pending_action_request`], [`pending_action_failure`],
+//! [`pending_action_pre_pair`] and [`pending_action_seal_verifies`] exist for
+//! `derec-interop`'s tests, which build sealed actions to check the token
+//! codec against. Sealing one takes the channel key, which only its holder
+//! has, so they let no one forge an action the protocol accepts.
 
 pub use crate::error_codes::{Category, Code, classify};
 pub use crate::extensions::communication_info::CommunicationInfoExt;
@@ -13,7 +19,7 @@ pub use crate::protocol::names::{
     protocol_discriminant_to_name, protocol_from_name_or_discriminant,
     protocol_name_to_discriminant, unpair_ack_from_name, unpair_ack_to_name,
 };
-pub use crate::utils::{is_zero, now_secs};
+pub use crate::utils::is_zero;
 
 use derec_proto::PrePairRequestMessage;
 

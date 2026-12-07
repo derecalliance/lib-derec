@@ -8,13 +8,15 @@
 
 use prost::Message as _;
 
+use derec_library::protocol::KeyRing;
 use derec_library::protocol::{PairingKeyMaterial, SecretKind, SecretValue};
+use derec_library::types::SharedKey;
 
 /// Decodes `bytes` as a value of `kind`. Bytes that are not a valid value of
 /// that kind are refused rather than guessed at.
 pub(crate) fn decode(kind: SecretKind, bytes: &[u8]) -> Result<SecretValue, String> {
     match kind {
-        SecretKind::SharedKey => derec_library::types::SharedKey::try_from(bytes)
+        SecretKind::SharedKey => SharedKey::try_from(bytes)
             .map(SecretValue::SharedKey)
             .map_err(|_| format!("shared key must be 32 bytes, got {}", bytes.len())),
         SecretKind::PairingSecret => Ok(SecretValue::PairingSecret(
@@ -23,7 +25,7 @@ pub(crate) fn decode(kind: SecretKind, bytes: &[u8]) -> Result<SecretValue, Stri
         SecretKind::PairingContact => derec_proto::ContactMessage::decode(bytes)
             .map(SecretValue::PairingContact)
             .map_err(|e| format!("failed to decode ContactMessage: {e}")),
-        SecretKind::KeyRing => derec_library::protocol::KeyRing::from_bytes(bytes)
+        SecretKind::KeyRing => KeyRing::from_bytes(bytes)
             .map(SecretValue::KeyRing)
             .map_err(|e| format!("failed to decode KeyRing: {e}")),
     }

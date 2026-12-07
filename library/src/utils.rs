@@ -15,7 +15,7 @@ pub fn is_zero(value: &u32) -> bool {
 
 /// Seconds since the Unix epoch, from the system clock.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -24,6 +24,6 @@ pub fn now_secs() -> u64 {
 
 /// Seconds since the Unix epoch, from the JavaScript host's clock.
 #[cfg(target_arch = "wasm32")]
-pub fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     (Date::now() / 1000.0) as u64
 }

@@ -8,6 +8,7 @@ use derec_library::interop_support::{
 };
 use derec_library::protocol::{FailedRequest, ReplyTarget};
 use derec_library::types::ChannelKey;
+use derec_library::types::SharedKey;
 use derec_proto::{Protocol, StoreShareRequestMessage, TransportProtocol};
 
 fn reply() -> ReplyTarget {
@@ -76,10 +77,7 @@ fn respond_to_failure_round_trips_every_failed_request() {
             0xDEAD_BEEF,
             reply(),
             request.clone(),
-            &derec_library::types::ChannelKey::new(
-                0,
-                derec_library::types::SharedKey::new([0; 32]),
-            ),
+            &ChannelKey::new(0, SharedKey::new([0; 32])),
         ))
         .unwrap_or_else(|e| panic!("{request:?} serializes: {e}"));
 
@@ -112,7 +110,7 @@ fn respond_to_failure_round_trips_an_empty_endpoint_list() {
         1,
         target.clone(),
         FailedRequest::Undecodable,
-        &derec_library::types::ChannelKey::new(0, derec_library::types::SharedKey::new([0; 32])),
+        &ChannelKey::new(0, SharedKey::new([0; 32])),
     ))
     .expect("serializes");
     let decoded = deserialize(&bytes).expect("decodes");
@@ -146,7 +144,7 @@ fn a_v0_0_10_token_is_refused() {
 /// it is sealed under is not in it.
 #[test]
 fn a_channel_message_token_carries_no_key() {
-    let key = ChannelKey::new(3, derec_library::types::SharedKey::new([0x5A; 32]));
+    let key = ChannelKey::new(3, SharedKey::new([0x5A; 32]));
     let request = UnpairRequestMessage {
         memo: "moving devices".to_owned(),
         ..Default::default()
@@ -183,10 +181,7 @@ fn a_channel_message_token_carries_no_key() {
 /// answered, and its seal checked, under that epoch's key.
 #[test]
 fn sealed_tokens_round_trip_the_epoch() {
-    let key = ChannelKey::new(
-        0x0102_0304,
-        derec_library::types::SharedKey::new([0x5A; 32]),
-    );
+    let key = ChannelKey::new(0x0102_0304, SharedKey::new([0x5A; 32]));
     let request = ChannelRequest::Unpair(UnpairRequestMessage::default());
     for action in [
         pending_action_request(ChannelId(9), 11, request.clone(), &key),
@@ -228,7 +223,7 @@ fn truncated_respond_to_failure_bytes_are_refused() {
         2,
         reply(),
         FailedRequest::Unpair(UnpairRequestMessage::default()),
-        &derec_library::types::ChannelKey::new(0, derec_library::types::SharedKey::new([0; 32])),
+        &ChannelKey::new(0, SharedKey::new([0; 32])),
     ))
     .expect("serializes");
     for len in 1..bytes.len() - 1 {
@@ -249,7 +244,7 @@ mod tampered_tokens {
     const CHANNEL: ChannelId = ChannelId(61);
 
     fn key() -> ChannelKey {
-        ChannelKey::new(0, derec_library::types::SharedKey::new([7; 32]))
+        ChannelKey::new(0, SharedKey::new([7; 32]))
     }
 
     /// The token the protocol would issue for a share on `CHANNEL`.
@@ -329,7 +324,7 @@ mod tampered_tokens {
         match deserialize(&token) {
             Err(_) => {}
             Ok(action) => {
-                let next = ChannelKey::new(1, derec_library::types::SharedKey::new([7; 32]));
+                let next = ChannelKey::new(1, SharedKey::new([7; 32]));
                 assert!(!pending_action_seal_verifies(&action, &key()));
                 assert!(!pending_action_seal_verifies(&action, &next));
             }

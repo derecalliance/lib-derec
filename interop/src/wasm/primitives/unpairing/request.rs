@@ -6,6 +6,7 @@ use crate::wasm::{
     ts_bindings_utils::{js_error_from_lib, u32_arg, u64_arg},
 };
 use derec_library::primitives::unpairing::request;
+use derec_library::types::ChannelKey;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -48,7 +49,7 @@ pub fn produce(
     let result = request::produce(
         channel_id.into(),
         memo,
-        &derec_library::types::ChannelKey::new(epoch, shared_key),
+        &ChannelKey::new(epoch, shared_key),
         &reply_to_proto,
         None,
         unpair_channel_id.into(),

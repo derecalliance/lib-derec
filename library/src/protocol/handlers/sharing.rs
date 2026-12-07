@@ -3570,6 +3570,21 @@ mod sealed_action_tests {
         });
     }
 
+    /// A request action rebuilt with no seal is refused: only the pairing
+    /// actions go unsealed.
+    #[test]
+    fn an_unsealed_request_action_is_refused() {
+        run_async(async {
+            let (_, _, _, action) = issued_action().await;
+            let epoch = action.epoch();
+            let (channel_id, trace_id, action) = action.into_parts();
+            assert_refused(PendingAction::from_parts(
+                channel_id, trace_id, epoch, None, action,
+            ))
+            .await;
+        });
+    }
+
     /// An action moved to another paired channel is refused, though that
     /// channel would otherwise answer it.
     #[test]

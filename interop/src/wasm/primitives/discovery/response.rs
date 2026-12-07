@@ -8,6 +8,7 @@ use crate::wasm::{
 use derec_library::primitives::discovery::response::{
     self, SecretVersionEntry as DomainSecretVersionEntry,
 };
+use derec_library::types::ChannelKey;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -53,7 +54,7 @@ pub fn produce(
     let result = response::produce(
         channel_id.into(),
         &secret_list,
-        &derec_library::types::ChannelKey::new(epoch, shared_key),
+        &ChannelKey::new(epoch, shared_key),
     )
     .map_err(js_error_from_lib)?;
 

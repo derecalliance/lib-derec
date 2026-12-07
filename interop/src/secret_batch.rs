@@ -57,12 +57,12 @@ pub(crate) fn collect<T, E: fmt::Display>(
 
 #[cfg(test)]
 mod tests {
+    use derec_library::types::SharedKey;
+
     use super::*;
 
     fn key(byte: u8) -> Result<SecretValue, String> {
-        Ok(SecretValue::SharedKey(
-            derec_library::types::SharedKey::new([byte; 32]),
-        ))
+        Ok(SecretValue::SharedKey(SharedKey::new([byte; 32])))
     }
 
     #[test]
@@ -78,9 +78,7 @@ mod tests {
         .unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].0, ChannelId(7));
-        assert!(
-            matches!(&got[1].1, SecretValue::SharedKey(k) if *k == derec_library::types::SharedKey::new([2; 32]))
-        );
+        assert!(matches!(&got[1].1, SecretValue::SharedKey(k) if *k == SharedKey::new([2; 32])));
     }
 
     #[test]

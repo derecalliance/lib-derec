@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-//! Wire-shape mirror of [`super::DeRecEvent`] shared by the FFI and
+//! Wire-shape mirror of [`DeRecEvent`] shared by the FFI and
 //! WASM bridges. Internal — bridges import these types to drive
 //! `serde_json` / `serde_wasm_bindgen`. The shape is not part of the
 //! public Rust API and may change as the SDK wire formats evolve.
@@ -20,8 +20,7 @@
 //!   a `Uint8Array` over WASM.
 
 use crate::pending_action_wire;
-use derec_library::interop_support as names;
-use derec_library::interop_support::is_zero;
+use derec_library::interop_support::{is_zero, protocol_discriminant_to_name};
 use derec_library::protocol::RecoveryHelper;
 use derec_library::protocol::events::PendingActionKind;
 use derec_library::protocol::types::ReplicaRole;
@@ -38,7 +37,7 @@ use derec_proto::TransportProtocol;
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// Canonical wire-shape of [`super::DeRecEvent`]. Consumed by the FFI
+/// Canonical wire-shape of [`DeRecEvent`]. Consumed by the FFI
 /// and WASM bridges only. See module docs for the field conventions.
 #[derive(Serialize)]
 #[serde(tag = "type")]
@@ -548,7 +547,7 @@ impl From<TransportProtocol> for Endpoint {
     fn from(t: TransportProtocol) -> Self {
         Endpoint {
             uri: t.uri,
-            protocol: names::protocol_discriminant_to_name(t.protocol).unwrap_or("unknown"),
+            protocol: protocol_discriminant_to_name(t.protocol).unwrap_or("unknown"),
         }
     }
 }

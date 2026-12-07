@@ -7,7 +7,7 @@
 
 use derec_library::interop_support::{
     Category, Code, CommunicationInfoExt, KeyRingChain, SEAL_LEN, Seal, classify, layer_config,
-    now_secs, pending_action_epoch, pending_action_from_parts, pending_action_into_parts,
+    pending_action_epoch, pending_action_from_parts, pending_action_into_parts,
     pending_action_seal, pending_action_seal_verifies,
 };
 use derec_library::protocol::DeRecProtocolConfig;
@@ -36,11 +36,6 @@ fn layering_an_empty_config_keeps_the_held_one() {
     let mut layered = held.clone();
     layer_config(&mut layered, DeRecProtocolConfig::default());
     assert_eq!(layered, held);
-}
-
-#[test]
-fn the_clock_is_past_2026() {
-    assert!(now_secs() > 1_767_225_600);
 }
 
 /// The traits and the pending-action accessors are named so a change to
