@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "derec-cryptography"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 dependencies = [
  "aead",
  "aes",
@@ -586,19 +586,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "derec-library"
-version = "1.0.0-alpha.3"
+name = "derec-interop"
+version = "1.0.0-alpha.4"
 dependencies = [
  "ark-serialize",
- "base64 0.22.1",
  "console_error_panic_hook",
  "derec-cryptography",
- "derec-primitives",
+ "derec-library",
  "derec-proto",
  "derec-types",
- "flate2",
  "getrandom",
- "hmac",
  "js-sys",
  "prost",
  "prost-types",
@@ -606,19 +603,39 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_bytes",
  "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "derec-library"
+version = "1.0.0-alpha.4"
+dependencies = [
+ "ark-serialize",
+ "base64 0.22.1",
+ "derec-cryptography",
+ "derec-primitives",
+ "derec-proto",
+ "derec-types",
+ "flate2",
+ "hmac",
+ "js-sys",
+ "prost",
+ "prost-types",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "wasm-bindgen",
- "wasm-bindgen-futures",
  "zeroize",
 ]
 
 [[package]]
 name = "derec-primitives"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 dependencies = [
  "derec-cryptography",
  "derec-proto",
@@ -640,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "derec-proto"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 dependencies = [
  "prost",
  "prost-build",
@@ -662,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "derec-types"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 dependencies = [
  "derec-proto",
  "prost",

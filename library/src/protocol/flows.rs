@@ -24,8 +24,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::Error;
 use crate::derec_message;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::protocol::types::KeepRecoveryChannel;
 use crate::protocol::types::Secret;
 use crate::protocol::types::SharingRoundState;
@@ -33,7 +31,6 @@ use crate::protocol::types::StateKey;
 use crate::protocol::types::Target;
 use crate::protocol::types::UserSecret;
 use crate::types::ReplicaId;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 use derec_proto::ContactMessage;
 use derec_proto::SenderKind;

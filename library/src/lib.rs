@@ -57,13 +57,10 @@
 //!
 //! ## Target environments
 //!
-//! The library is designed to work in both:
-//!
-//! - native Rust environments
-//! - WebAssembly environments (via bindings exposed by individual modules)
-//!
-//! WebAssembly bindings are primarily intended for integration with TypeScript
-//! applications.
+//! The library builds for native targets and for `wasm32`. It carries no
+//! language bindings: the JavaScript/TypeScript packages and the C ABI the
+//! .NET, Go and React Native SDKs call are built from `derec-interop`, a crate
+//! in this repository that is not published.
 
 pub mod extensions;
 pub mod primitives;
@@ -106,6 +103,7 @@ pub fn generate_replica_id() -> u64 {
     }
 }
 
-pub mod interop;
+#[doc(hidden)]
+pub mod interop_support;
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -235,7 +235,7 @@ describe('enum parity with the shared fixture', () => {
     );
   });
 
-  // The C ABI emits exactly `library/src/interop/error_codes.rs`'s `Code`
+  // The C ABI emits exactly `interop/src/error_codes.rs`'s `Code`
   // table, the same table the fixture mirrors — unlike the WASM bindings,
   // this SDK has no marshalling-level codes of its own, so no extra entries
   // belong here.

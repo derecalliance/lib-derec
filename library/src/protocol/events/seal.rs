@@ -32,7 +32,7 @@ type HmacSha256 = Hmac<Sha256>;
 const SEAL_KEY_LABEL: &[u8] = b"derec pending action seal v1";
 
 /// The length of a seal, in bytes.
-pub(crate) const SEAL_LEN: usize = 32;
+pub const SEAL_LEN: usize = 32;
 
 /// What a seal covers beyond the channel, trace id and epoch: the request a
 /// channel answers, or the failed request a reply channel answers.
@@ -46,7 +46,7 @@ pub(crate) enum Sealed<'a> {
 
 /// An HMAC-SHA256 tag over a [`PendingAction`](super::PendingAction).
 #[derive(Clone)]
-pub(crate) struct Seal([u8; SEAL_LEN]);
+pub struct Seal([u8; SEAL_LEN]);
 
 impl Seal {
     /// Seal `sealed`, raised on `channel_id` with `trace_id`, under `key`.
@@ -78,14 +78,12 @@ impl Seal {
     }
 
     /// The tag's bytes, as a token carries them.
-    #[cfg_attr(not(any(feature = "ffi", target_arch = "wasm32")), allow(dead_code))]
-    pub(crate) fn as_bytes(&self) -> &[u8; SEAL_LEN] {
+    pub fn as_bytes(&self) -> &[u8; SEAL_LEN] {
         &self.0
     }
 
     /// A tag read back from a token.
-    #[cfg_attr(not(any(feature = "ffi", target_arch = "wasm32")), allow(dead_code))]
-    pub(crate) fn from_bytes(bytes: [u8; SEAL_LEN]) -> Self {
+    pub fn from_bytes(bytes: [u8; SEAL_LEN]) -> Self {
         Self(bytes)
     }
 }

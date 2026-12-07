@@ -488,7 +488,6 @@ impl PendingAction {
 
     /// An action read back from a token, with the epoch and seal the token
     /// carried.
-    #[cfg(any(feature = "ffi", target_arch = "wasm32"))]
     pub(crate) fn from_parts(
         channel_id: ChannelId,
         trace_id: u64,
@@ -506,7 +505,6 @@ impl PendingAction {
     }
 
     /// The seal this action carries, if it is one answered under a key.
-    #[cfg(any(feature = "ffi", target_arch = "wasm32"))]
     pub(crate) fn seal(&self) -> Option<&seal::Seal> {
         self.seal.as_ref()
     }

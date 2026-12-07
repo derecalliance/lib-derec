@@ -13,8 +13,6 @@ use crate::derec_message::{DeRecMessageBuilder, apply_trace_id};
 use crate::extensions::advertised_endpoints::reply_to_owned;
 use crate::extensions::channel_store::{ChannelStoreExt as _, filter_reply_to};
 use crate::extensions::secret_store::SecretStoreExt as _;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::primitives::sharing::response::validate_committed_share;
 use crate::protocol::context::{Exchange, Local};
 use crate::protocol::handlers::peer_version::with_higher_version;
@@ -32,7 +30,6 @@ use crate::protocol::{
     DeRecUserSecretStore, SecretKind,
 };
 use crate::types::ReplicaId;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 use crate::{
     Error, Result,

@@ -61,7 +61,7 @@ uint64_t parseSecretIdFromConfigJson(const std::string& json) {
 /// hands them to `derec_protocol_new` in the FFI's own declared parameter
 /// order — channel, secret, share, user_secret, state, transport, which is
 /// neither alphabetical nor the order the six `with*Store` builder methods
-/// appear in (see `library/src/interop/ffi/protocol/handle/mod.rs`'s
+/// appear in (see `interop/src/ffi/protocol/handle/mod.rs`'s
 /// `derec_protocol_new` declaration).
 jsi::Value protocolNew(jsi::Runtime& rt,
                        const std::shared_ptr<Invoker>& invoker,

@@ -1,10 +1,10 @@
 [package]
 name = "derec-library"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
-description = "Rust SDK for the DeRec protocol, including native and WebAssembly bindings."
+description = "Rust SDK for the DeRec protocol."
 readme = "README.md"
 repository = "https://github.com/derecalliance/lib-derec"
 documentation = "https://derec-alliance.gitbook.io/docs/sdk/rust"
@@ -18,20 +18,16 @@ include = [
   "/LICENSE",
 ]
 
-[lib]
-crate-type = ["cdylib", "rlib", "staticlib"]
-
 [dependencies]
-derec-cryptography = { version = "1.0.0-alpha.3", path = "../cryptography" }
-derec-proto = { version = "1.0.0-alpha.3", path = "../protobufs" }
-derec-types = { version = "1.0.0-alpha.3", path = "../types" }
-derec-primitives = { version = "1.0.0-alpha.3", path = "../primitives" }
+derec-cryptography = { version = "1.0.0-alpha.4", path = "../cryptography" }
+derec-proto = { version = "1.0.0-alpha.4", path = "../protobufs" }
+derec-types = { version = "1.0.0-alpha.4", path = "../types" }
+derec-primitives = { version = "1.0.0-alpha.4", path = "../primitives" }
 prost = "0.14.4"
 prost-types = "0.14.4"
 sha2 = "0.11.0"
 hmac = { version = "0.13.0", features = ["zeroize"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_bytes = { version = "0.11.19", optional = true }
 serde_json = "1.0.151"
 base64 = "0.22.1"
 flate2 = "1.0.35"
@@ -40,38 +36,21 @@ thiserror = "2.0.19"
 zeroize = { version = "1.9.0", features = ["derive"] }
 tracing = { version = "0.1.44", default-features = false, features = ["attributes"], optional = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tokio = { version = "1.53.1", features = ["rt"], default-features = false, optional = true }
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-derec-proto = { version = "1.0.0-alpha.3", path = "../protobufs", features = ["serde"] }
-derec-types = { version = "1.0.0-alpha.3", path = "../types", features = ["serde"] }
-wasm-bindgen = { version = "0.2.126", features = ["serde-serialize"] }
-wasm-bindgen-futures = { version = "0.4.76" }
-serde-wasm-bindgen = { version = "0.6.5" }
 js-sys = { version = "0.3.103" }
-serde_bytes = "0.11.19"
-getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"] }
-console_error_panic_hook = "0.1.7"
-tokio = { version = "1.53.1", features = ["sync"], default-features = false }
 
 [features]
 logging = ["dep:tracing", "derec-primitives/logging"]
-ffi = ["serde", "dep:tokio"]
-serde = ["derec-proto/serde", "derec-types/serde", "derec-primitives/serde", "dep:serde_bytes"]
+serde = ["derec-proto/serde", "derec-types/serde", "derec-primitives/serde"]
 
-# docs.rs builds default features only, which leaves two parts of the public
-# API undocumented: `interop::dto` and the state records in `protocol::types`,
-# both gated on `serde`. They are the serde shapes a store implementor needs,
-# so being absent from the published docs is the opposite of what they are for.
+# docs.rs builds default features only, which leaves the state records in
+# `protocol::types` undocumented: they are gated on `serde`. They are the serde
+# shapes a store implementor needs, so being absent from the published docs is
+# the opposite of what they are for.
 #
-# `serde` alone is enough. `ffi` adds no public Rust API (the C ABI module is
-# private) and `logging` only attaches tracing spans.
+# `serde` alone is enough. `logging` only attaches tracing spans.
 [package.metadata.docs.rs]
 features = ["serde"]
-
-[package.metadata.cargo-shear]
-ignored = ["getrandom_04"]
 
 [dev-dependencies]
 # Captures span/event output so a test can assert a log actually carries the

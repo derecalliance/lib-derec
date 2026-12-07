@@ -26,37 +26,30 @@ macro_rules! vocabulary {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(i32)]
-        pub(crate) enum $enum {
+        pub enum $enum {
             $($variant = $value,)*
         }
 
         impl $enum {
             /// Every member, in discriminant order.
-            #[cfg_attr(not(test), allow(dead_code))]
-            pub(crate) const ALL: &'static [$enum] = &[$($enum::$variant,)*];
+            pub const ALL: &'static [$enum] = &[$($enum::$variant,)*];
 
             /// The lowercase snake_case name every binding reports.
-            #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-            pub(crate) fn name(self) -> &'static str {
+            pub fn name(self) -> &'static str {
                 match self {
                     $($enum::$variant => $name,)*
                 }
             }
 
             /// [`Self::name`], NUL-terminated for the C ABI.
-            #[cfg_attr(any(target_arch = "wasm32", not(feature = "ffi")), allow(dead_code))]
-            pub(crate) fn c_name(self) -> &'static str {
+            pub fn c_name(self) -> &'static str {
                 match self {
                     $($enum::$variant => concat!($name, "\0"),)*
                 }
             }
 
             /// The member with this discriminant, if any.
-            #[cfg_attr(
-                any(target_arch = "wasm32", not(any(feature = "ffi", test))),
-                allow(dead_code)
-            )]
-            pub(crate) fn from_i32(value: i32) -> Option<Self> {
+            pub fn from_i32(value: i32) -> Option<Self> {
                 match value {
                     $($value => Some($enum::$variant),)*
                     _ => None,
@@ -158,7 +151,7 @@ vocabulary! {
 
 /// Classifies a library error into the category and code every binding
 /// reports for it.
-pub(crate) fn classify(err: &Error) -> (Category, Code) {
+pub fn classify(err: &Error) -> (Category, Code) {
     use crate::Error as E;
     match err {
         E::Pairing(e) => (Category::Pairing, pairing_code(e)),

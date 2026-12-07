@@ -5,15 +5,12 @@
 
 use super::RestoreError;
 use crate::Result;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::protocol::peer_capabilities::roster_communication_info;
 use crate::protocol::types::{
     ChannelStatus, HelperChannel, HelperInfo, KeepRecoveryChannel, ReplicaRole, Replicas, Secret,
 };
 use crate::protocol::{ChannelKey, DeRecEvent, NotRestoredReason};
 use crate::types::{ChannelId, ReplicaId, SharedKey};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 use derec_proto::SenderKind;
 use std::collections::HashSet;

@@ -16,9 +16,8 @@
 # Two things beyond the artifacts themselves:
 #
 #   * The version pins the crates use to depend on *each other*. These live
-#     in library/Cargo.toml, types/Cargo.toml and primitives/Cargo.toml and
-#     are easy to bump the
-#     packages without.
+#     in library/Cargo.toml, types/Cargo.toml, primitives/Cargo.toml and
+#     interop/Cargo.toml and are easy to bump the packages without.
 #   * The Go module tag. Go has no manifest, so the tag is the version — and
 #     it is pushed after publishing, so during `make all` it is normally
 #     absent. That one is a warning, never a failure.
@@ -57,15 +56,13 @@ check "crate: derec-cryptography" "$(crate_version cryptography)"
 check "crate: derec-types"        "$(crate_version types)"
 check "crate: derec-primitives"   "$(crate_version primitives)"
 check "crate: derec-library"      "$(crate_version library)"
+check "crate: derec-interop"      "$(crate_version interop)"
 
 # The crates are also pinned to each other by version inside
 # library/Cargo.toml. Bumping the package versions and forgetting these
 # publishes a derec-library that depends on the *previous* derec-proto — which
 # resolves, builds, and is wrong, with no way to correct it after the fact
 # because crates.io versions are immutable.
-# `derec-proto` and `derec-types` are pinned twice — once for the host build
-# and once under the wasm32 target table — so the line number is what tells
-# the two apart when only one of them is stale.
 while read -r line dep actual; do
   check "  dep pin: $dep:$line" "$actual"
 done < <(
@@ -94,6 +91,17 @@ done < <(
     split($0, name, " ");
     print NR, name[1], $2
   }' "$ROOT_DIR/primitives/Cargo.toml"
+)
+
+# derec-interop is never published, but it builds every SDK artifact from the
+# in-tree crates, so a stale pin there fails to resolve the same way.
+while read -r line dep actual; do
+  check "  interop pin: $dep:$line" "$actual"
+done < <(
+  awk -F'"' '/^derec-(proto|cryptography|types|library) = \{ version = "/ {
+    split($0, name, " ");
+    print NR, name[1], $2
+  }' "$ROOT_DIR/interop/Cargo.toml"
 )
 
 check "npm: nodejs"       "$(json_version "$ROOT_DIR/library/target/pkg-nodejs/package.json")"

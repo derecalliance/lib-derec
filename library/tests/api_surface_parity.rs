@@ -623,7 +623,7 @@ fn rust_trait(name: &str) -> BTreeMap<String, Vec<String>> {
 /// Every `extern "C" fn` the FFI layer exports.
 fn ffi_exports() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for rel in files_under("library/src/interop/ffi", "rs") {
+    for rel in files_under("interop/src/ffi", "rs") {
         let src = read(&rel);
         let masked = decl::mask(&src, Lang::Rust);
         for (at, _) in src.match_indices("extern \"C\" fn ") {
@@ -649,7 +649,7 @@ fn ffi_exports() -> BTreeSet<String> {
 /// Free functions the WASM layer exports, by their JavaScript name.
 fn wasm_exports() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for rel in files_under("library/src/interop/wasm", "rs") {
+    for rel in files_under("interop/src/wasm", "rs") {
         let src = read(&rel);
         let lines: Vec<&str> = src.lines().collect();
         for (i, line) in lines.iter().enumerate() {
@@ -702,7 +702,7 @@ fn wasm_exports() -> BTreeSet<String> {
 
 /// Methods of a WASM-exported Rust type, by their Rust name.
 fn wasm_methods(ty: &str) -> BTreeSet<String> {
-    rust_impl_methods(&files_under("library/src/interop/wasm", "rs"), ty)
+    rust_impl_methods(&files_under("interop/src/wasm", "rs"), ty)
 }
 
 // ── SDK source readers ─────────────────────────────────────────────────────
@@ -1191,7 +1191,7 @@ fn rust_builder_methods_are_named_and_exported() {
     }
     // The FFI builder takes options as DeRecProtocolConfig fields (checked
     // above) and stores as callback tables on derec_protocol_new.
-    let handle = read("library/src/interop/ffi/protocol/handle/mod.rs");
+    let handle = read("interop/src/ffi/protocol/handle/mod.rs");
     for w in &wiring {
         let cb = format!("{}_cb", w.trim_start_matches("with_"));
         if !handle.contains(&format!("{cb}: *const")) {
@@ -1493,7 +1493,7 @@ fn every_sdk_bridge_invokes_every_store_member() {
         .collect::<Vec<_>>()
         .join("\n");
     // WASM: each `impl DeRec<Trait> for Js<Type>` calls `&obj, "<member>"`.
-    let wasm = read("library/src/interop/wasm/protocol/stores.rs");
+    let wasm = read("interop/src/wasm/protocol/stores.rs");
     let wasm_masked = decl::mask(&wasm, Lang::Rust);
     // React Native: each `<store><Member>` callback calls
     // `getPropertyAsFunction(rt, "<member>")`.

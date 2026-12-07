@@ -10,9 +10,9 @@
  * without one. Each format is specified in the module header of the Rust file
  * that owns it, and the encoders below follow those specs exactly:
  *
- *   - the discovery secret list  (`library/src/interop/ffi/discovery.rs`)
- *   - the recovery response set  (`library/src/interop/ffi/recovery.rs`)
- *   - the committed-share map    (`library/src/interop/ffi/sharing.rs`)
+ *   - the discovery secret list  (`interop/src/ffi/discovery.rs`)
+ *   - the recovery response set  (`interop/src/ffi/recovery.rs`)
+ *   - the committed-share map    (`interop/src/ffi/sharing.rs`)
  *
  * Everything here is representation, not protocol: no field is defaulted,
  * reordered or interpreted.
@@ -106,7 +106,7 @@ function asBytes(buffer: Uint8Array | ArrayBuffer): Uint8Array {
   return buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
 }
 
-/** Discovery secret list — see `library/src/interop/ffi/discovery.rs`. */
+/** Discovery secret list — see `interop/src/ffi/discovery.rs`. */
 export function encodeSecretList(entries: SecretVersionEntry[]): Uint8Array {
   const writer = new Writer();
   writer.u32(entries.length);
@@ -144,7 +144,7 @@ export function decodeSecretList(buffer: Uint8Array | ArrayBuffer): SecretVersio
 }
 
 /**
- * Recovery response set — see `library/src/interop/ffi/recovery.rs`. Each
+ * Recovery response set — see `interop/src/ffi/recovery.rs`. Each
  * entry is a serialized `GetShareResponseMessage`, which the caller obtained
  * from `extract_get_share_response`.
  */
@@ -159,7 +159,7 @@ export function encodeShareResponses(responses: Uint8Array[]): Uint8Array {
 }
 
 /**
- * Committed-share map — see `library/src/interop/ffi/sharing.rs`. Entries
+ * Committed-share map — see `interop/src/ffi/sharing.rs`. Entries
  * arrive sorted by channel id; the `Map` preserves that insertion order, so
  * iterating the result is deterministic.
  */

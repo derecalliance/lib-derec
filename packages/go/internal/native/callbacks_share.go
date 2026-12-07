@@ -31,7 +31,7 @@ type shareStore interface {
 }
 
 // ShareStoreCallbacks mirrors #[repr(C)] struct ShareStoreCallbacks in
-// library/src/interop/ffi/protocol/stores.rs field-for-field. channel_ids[]/
+// interop/src/ffi/protocol/stores.rs field-for-field. channel_ids[]/
 // versions[] cross the FFI as JSON-array byte buffers, matching stores.rs's
 // doc comment on the struct. RecordVerification sits after KeepVersion and
 // before FreeBuffer, matching the Rust struct's field order exactly — a
@@ -93,7 +93,7 @@ func (r ShareStoreRefusal) String() string {
 // ffiCode maps r to the FFI return code documented on
 // ShareStoreCallbacks.Save/SaveMany/RecordVerification in stores.rs — the
 // StatusEnum numbers DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED/
-// _TOO_FREQUENT/_REJECTED name in library/src/interop/ffi/error.rs. The
+// _TOO_FREQUENT/_REJECTED name in interop/src/ffi/error.rs. The
 // library chooses the wire status from this code; the application only
 // chose the reason via Refusal.
 func (r ShareStoreRefusal) ffiCode() int32 {
