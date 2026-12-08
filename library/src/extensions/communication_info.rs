@@ -22,7 +22,7 @@ use derec_proto::{CommunicationInfo, CommunicationInfoKeyValue, communication_in
 /// [`handlers::pairing`](crate::protocol) keeps its own pair of functions
 /// rather than being expressed through these. This trait moves every entry it
 /// is given, in both directions, and interprets none of them.
-pub(crate) trait CommunicationInfoExt {
+pub trait CommunicationInfoExt {
     /// Every string-valued entry, as a map.
     ///
     /// Entries carrying `bytes` — or no value at all — are skipped: the core

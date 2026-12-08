@@ -61,10 +61,7 @@ use std::collections::HashSet;
 use super::unpairing::{self, drop_channels_state};
 use crate::derec_message::fresh_trace_id;
 use crate::extensions::channel_store::ChannelStoreExt as _;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::protocol::types::HelperFilter;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 use derec_proto::SenderKind;
 pub use error::RestoreError;

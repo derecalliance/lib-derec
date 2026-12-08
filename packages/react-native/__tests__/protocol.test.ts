@@ -119,7 +119,7 @@ describe('DeRecProtocolBuilder', () => {
     expect(lastConfig!.threshold).toBe(0);
   });
 
-  // F4: `ProtocolConfig` (library/src/interop/ffi/protocol/handle/mod.rs) now has a
+  // F4: `ProtocolConfig` (interop/src/ffi/protocol/handle/mod.rs) now has a
   // `#[serde(default = "...")]` on each of these eight fields, reading the same
   // constants `DeRecProtocolBuilder::new` does. This SDK must not reintroduce
   // its own copy of those defaults — omitting the key when the caller never

@@ -15,9 +15,6 @@ use crate::protocol::{
 use crate::{Result, types::ChannelId};
 
 use crate::extensions::channel_store::ChannelStoreExt as _;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 
 impl<

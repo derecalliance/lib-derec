@@ -13,7 +13,7 @@ import (
 )
 
 // DeRecProtocolNewResult mirrors #[repr(C)] struct DeRecProtocolNewResult
-// in library/src/interop/ffi/protocol/handle/mod.rs: the standard DeRecError
+// in interop/src/ffi/protocol/handle/mod.rs: the standard DeRecError
 // envelope plus the opaque protocol handle (null on error).
 type DeRecProtocolNewResult struct {
 	Error  DeRecError
@@ -22,7 +22,7 @@ type DeRecProtocolNewResult struct {
 
 // DeRecProtocolFingerprintResult mirrors #[repr(C)] struct
 // DeRecProtocolFingerprintResult in
-// library/src/interop/ffi/protocol/handle/pairing.rs: the standard DeRecError
+// interop/src/ffi/protocol/handle/pairing.rs: the standard DeRecError
 // envelope plus an owned C string (null on error), released via
 // stringFromCString.
 type DeRecProtocolFingerprintResult struct {
@@ -31,7 +31,7 @@ type DeRecProtocolFingerprintResult struct {
 }
 
 // DeRecProtocolEventsResult mirrors #[repr(C)] struct
-// DeRecProtocolEventsResult in library/src/interop/ffi/protocol/handle/flow.rs: the
+// DeRecProtocolEventsResult in interop/src/ffi/protocol/handle/flow.rs: the
 // standard DeRecError envelope plus a UTF-8 JSON array of events, released
 // via bytesFromBuffer.
 type DeRecProtocolEventsResult struct {
@@ -40,7 +40,7 @@ type DeRecProtocolEventsResult struct {
 }
 
 // DeRecProtocolProcessResult mirrors #[repr(C)] struct
-// DeRecProtocolProcessResult in library/src/interop/ffi/protocol/handle/flow.rs:
+// DeRecProtocolProcessResult in interop/src/ffi/protocol/handle/flow.rs:
 // the standard DeRecError envelope, a UTF-8 JSON array of events filled on
 // success and on failure, and the channel a failing message came from when
 // HasChannelID is set.
@@ -52,7 +52,7 @@ type DeRecProtocolProcessResult struct {
 }
 
 // DeRecProtocolRestoreResult mirrors #[repr(C)] struct
-// DeRecProtocolRestoreResult in library/src/interop/ffi/protocol/handle/flow.rs:
+// DeRecProtocolRestoreResult in interop/src/ffi/protocol/handle/flow.rs:
 // the standard DeRecError envelope, a UTF-8 JSON array of events, and a
 // UTF-8 JSON array of decimal-string conflicting channel ids (non-empty
 // only on CodeRestoreConflict). Both buffers are released via
@@ -65,7 +65,7 @@ type DeRecProtocolRestoreResult struct {
 
 // DeRecProtocolCreateContactResult mirrors #[repr(C)] struct
 // DeRecProtocolCreateContactResult in
-// library/src/interop/ffi/protocol/handle/pairing.rs: the standard DeRecError
+// interop/src/ffi/protocol/handle/pairing.rs: the standard DeRecError
 // envelope plus the prost-encoded ContactMessage bytes, released via
 // bytesFromBuffer.
 type DeRecProtocolCreateContactResult struct {
@@ -75,7 +75,7 @@ type DeRecProtocolCreateContactResult struct {
 
 // DeRecRemovedChannelsResult mirrors #[repr(C)] struct
 // DeRecRemovedChannelsResult in
-// library/src/interop/ffi/protocol/handle/config.rs: the standard DeRecError
+// interop/src/ffi/protocol/handle/config.rs: the standard DeRecError
 // envelope plus a UTF-8 JSON array of removed channel ids as decimal
 // strings, released via bytesFromBuffer.
 type DeRecRemovedChannelsResult struct {
@@ -398,7 +398,7 @@ func (p *ProtocolInstance) SetCommunicationInfo(info map[string]string) error {
 // Process wraps derec_protocol_process: hands an inbound wire-encoded
 // DeRecMessage envelope to the protocol core and returns the resulting
 // events as a UTF-8 JSON array (see
-// library/src/protocol/events/wire/mod.rs for the per-event shape). An empty
+// interop/src/events_wire/mod.rs for the per-event shape). An empty
 // message is a valid call — the FFI treats message_len == 0 as a
 // zero-length body rather than a null-pointer error — but the protocol
 // core itself may still reject it (e.g. an unrecognized channel_id),
@@ -438,7 +438,7 @@ func (p *ProtocolInstance) Tick() ([]byte, error) {
 // Start wraps derec_protocol_start: kicks off a new flow. flowKind matches
 // the FlowKind constants package protocol exposes; paramsJSON is a UTF-8
 // JSON blob shaped to the matching flow's params (see
-// library/src/interop/ffi/protocol/flow.rs for the per-variant decoder). Returns
+// interop/src/ffi/protocol/flow.rs for the per-variant decoder). Returns
 // the resulting events as a UTF-8 JSON array, same shape as Process.
 func (p *ProtocolInstance) Start(flowKind uint32, paramsJSON []byte) ([]byte, error) {
 	protocolStartOnce.Do(func() {
@@ -484,7 +484,7 @@ func (p *ProtocolInstance) Reject(action []byte, status int32, memo string) erro
 // Restore wraps derec_protocol_restore: rebuilds this protocol's secret_id
 // namespace from a recovered Secret. paramsJSON is a UTF-8 JSON blob of the
 // {version, recovered_secret} shape documented on
-// derec_protocol_restore in library/src/interop/ffi/protocol/handle/flow.rs.
+// derec_protocol_restore in interop/src/ffi/protocol/handle/flow.rs.
 // Returns the resulting events as a UTF-8 JSON array. On failure the
 // error is an *Error whose ConflictingChannelIDs carries the channel ids
 // the library reported for a CodeRestoreConflict refusal (empty otherwise).

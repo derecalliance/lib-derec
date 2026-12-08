@@ -59,6 +59,7 @@ _lint:
 	# ABI layer and every logging call site would never be linted.
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	cargo clippy -p derec-library --target wasm32-unknown-unknown -- -D warnings
+	cargo clippy -p derec-interop --target wasm32-unknown-unknown -- -D warnings
 	cargo shear
 	# The SQL smoke crates and the compatibility tests are their own Cargo
 	# projects, outside the workspace, so the runs above do not reach them.
@@ -77,11 +78,11 @@ _lint:
 #                    dependency. Strictest for links *into* gated items,
 #                    since those items are absent here.
 #   --features serde what docs.rs publishes, per `package.metadata.docs.rs`.
-#                    `interop::dto` and the state records exist only with
-#                    this feature, so their docs are unchecked without it.
-#   wasm32           the WASM binding's own docs. Nothing else in this file
-#                    reads them, and `cargo doc` never runs for that target
-#                    incidentally.
+#                    The state records exist only with this feature, so
+#                    their docs are unchecked without it.
+#   wasm32           the crates as the WASM bindings compile them. Nothing
+#                    else in this file reads those docs, and `cargo doc`
+#                    never runs for that target incidentally.
 #
 # Scoped to `-p derec-library` for wasm32: the workspace also holds a host-only
 # smoke-test binary that does not build for that target.
@@ -99,7 +100,8 @@ _docs:
 _test-rust:
 	$(call section,"Rust tests")
 	cargo test --workspace
-	cargo test -p derec-library --features ffi
+	cargo test -p derec-library --features serde
+	cargo test -p derec-interop --features ffi
 	cargo test -p derec-types --features serde
 	cargo test -p derec-primitives --features serde
 # `derec-proto`'s descriptor tests are gated behind a default-off feature, and
@@ -128,14 +130,12 @@ _smoke-rust:
 
 _build:
 	$(call section,"Native build")
-	cargo build --release
+	cargo build --release -p derec-interop --features ffi
 
 _packages: _build
 	$(call section,"Packaging: nodejs")
-	wasm-pack build --release --out-dir target/pkg-nodejs --target nodejs
 	node $(ROOT)/scripts/prepare-nodejs-package.mjs
 	$(call section,"Packaging: web")
-	wasm-pack build --release --out-dir target/pkg-web --target web
 	node $(ROOT)/scripts/prepare-web-package.mjs
 	$(call section,"Packaging: dotnet")
 	$(ROOT)/scripts/prepare-dotnet-package.sh

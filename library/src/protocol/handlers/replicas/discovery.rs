@@ -15,8 +15,6 @@ use crate::extensions::advertised_endpoints::reply_to_owned;
 use crate::extensions::channel_store::{ChannelStoreExt as _, filter_reply_to};
 use crate::extensions::derec_result::DeRecResultExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::protocol::context::{Exchange, Local};
 use crate::protocol::obligation::{Obligation, deliver};
 use crate::protocol::stores::{StoreSet, Stores};
@@ -26,7 +24,6 @@ use crate::protocol::{
     StateKey,
 };
 use crate::types::ReplicaId;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 use crate::{Error, Result};
 use derec_proto::{

@@ -8,7 +8,7 @@ use derec_primitives::keychain::derive;
 use derec_types::models::KeyRing;
 
 /// What a channel's key ring has to say about a message's epoch.
-pub(crate) enum Lookup {
+pub enum Lookup {
     /// The key is the newest one or an old one the ring holds.
     Held(ChannelKey),
     /// The epoch is below the newest and not held: the key was derived from
@@ -23,7 +23,7 @@ pub(crate) enum Lookup {
 
 /// The key chain over a channel's [`KeyRing`]: resolving a message's epoch,
 /// moving forward, and keeping the old keys the pins name.
-pub(crate) trait KeyRingChain: Sized {
+pub trait KeyRingChain: Sized {
     /// The ring of a channel that has just been paired: epoch 0 under `key`,
     /// no pins and no old keys.
     fn fresh(key: SharedKey) -> Self;

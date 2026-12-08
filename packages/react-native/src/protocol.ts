@@ -99,7 +99,7 @@ function encodeTarget(target: Target): unknown {
 }
 
 /**
- * `ProtectSecretParamsJson` (`library/src/interop/ffi/protocol/flow.rs`): every
+ * `ProtectSecretParamsJson` (`interop/src/ffi/protocol/flow.rs`): every
  * `UserSecret.id`/`.data` byte array travels as a bare JSON array of decimal
  * byte values, matching `UserSecretJson`'s plain `Vec<u8>` fields — no
  * base64, no wrapping.
@@ -146,7 +146,7 @@ interface RestoreReplicasParams {
 }
 
 /**
- * `RestoreParamsJson` (`library/src/interop/ffi/protocol/handle/flow.rs`). Mirrors
+ * `RestoreParamsJson` (`interop/src/ffi/protocol/handle/flow.rs`). Mirrors
  * `SecretWire`'s own shape: `channel_id`/`replica_id` are the decimal `u64`
  * strings the `SecretRecovered` event already carries, forwarded verbatim;
  * `communication_info` is omitted per-entry (not sent as `{}`) whenever a
@@ -230,7 +230,7 @@ export function buildRestoreParams(
 }
 
 /**
- * `PairingParamsJson.contact` (`library/src/interop/ffi/protocol/flow.rs`) is a
+ * `PairingParamsJson.contact` (`interop/src/ffi/protocol/flow.rs`) is a
  * `Vec<u8>` of proto-encoded `ContactMessage` bytes, so the typed contact the
  * caller holds is re-encoded through the library's own codec on the way in.
  * Encoding in Rust also means the contact is structurally validated before
@@ -329,7 +329,7 @@ function toBigInt(id: bigint | number): bigint {
 /**
  * Builder for {@link DeRecProtocol}, mirroring `@derec-alliance/nodejs`'s
  * `DeRecProtocolBuilder` method-for-method. The config JSON shape is dictated
- * by the Rust `ProtocolConfig` struct (`library/src/interop/ffi/protocol/handle/mod.rs`);
+ * by the Rust `ProtocolConfig` struct (`interop/src/ffi/protocol/handle/mod.rs`);
  * every field here writes exactly the `snake_case` key that struct expects.
  *
  * Every value the caller supplies is forwarded verbatim — defaults, clamping
@@ -398,7 +398,7 @@ export class DeRecProtocolBuilder {
   /**
    * Set every transport endpoint this application serves, in preference
    * order. Written to the config's `own_transports` array — see
-   * `ProtocolConfig` in `library/src/interop/ffi/protocol/handle/mod.rs`.
+   * `ProtocolConfig` in `interop/src/ffi/protocol/handle/mod.rs`.
    *
    * The order given is forwarded verbatim: it is not sorted, deduplicated,
    * or reordered here. It is this application's own preference and

@@ -87,7 +87,7 @@ use derec_proto::ParameterRange;
 /// `parameter_range`.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(
-    any(feature = "serde", target_arch = "wasm32"),
+    feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(try_from = "wire::ConfigWire", into = "wire::ConfigWire")
 )]
@@ -148,46 +148,28 @@ pub struct DeRecProtocolConfig {
 /// (an [`ExpiredChannelsConfig`] object).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
-    any(feature = "serde", target_arch = "wasm32"),
+    feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(default, deny_unknown_fields)
 )]
 pub struct TimeoutsConfig {
     /// [`Timeouts::inbound_message`], in seconds.
-    #[cfg_attr(
-        any(feature = "serde", target_arch = "wasm32"),
-        serde(skip_serializing_if = "Option::is_none")
-    )]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub inbound_message_secs: Option<u64>,
     /// [`Timeouts::sharing_round`], in seconds.
-    #[cfg_attr(
-        any(feature = "serde", target_arch = "wasm32"),
-        serde(skip_serializing_if = "Option::is_none")
-    )]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub sharing_round_secs: Option<u64>,
     /// [`Timeouts::unpair_ack`], in seconds.
-    #[cfg_attr(
-        any(feature = "serde", target_arch = "wasm32"),
-        serde(skip_serializing_if = "Option::is_none")
-    )]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub unpair_ack_secs: Option<u64>,
     /// [`Timeouts::get_share_response`], in seconds.
-    #[cfg_attr(
-        any(feature = "serde", target_arch = "wasm32"),
-        serde(skip_serializing_if = "Option::is_none")
-    )]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub get_share_response_secs: Option<u64>,
     /// [`Timeouts::pairing`], in seconds.
-    #[cfg_attr(
-        any(feature = "serde", target_arch = "wasm32"),
-        serde(skip_serializing_if = "Option::is_none")
-    )]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub pairing_secs: Option<u64>,
     /// [`Timeouts::expired_channels`].
-    #[cfg_attr(
-        any(feature = "serde", target_arch = "wasm32"),
-        serde(skip_serializing_if = "Option::is_none")
-    )]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub expired_channels: Option<ExpiredChannelsConfig>,
 }
 
@@ -198,7 +180,7 @@ pub struct TimeoutsConfig {
 /// Both fields are required in JSON: `{"enabled": true, "timeout_in_secs": 300}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    any(feature = "serde", target_arch = "wasm32"),
+    feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(deny_unknown_fields)
 )]
@@ -239,7 +221,6 @@ impl DeRecProtocolConfig {
     /// applies it to a builder: a set field replaces the held one, an unset
     /// field keeps it, and `timeouts` merges per field. A binding that holds
     /// its settings as one config until `build()` layers each call onto it.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn layer(&mut self, top: Self) {
         fn over<T>(held: &mut Option<T>, set: Option<T>) {
             if set.is_some() {
@@ -381,7 +362,7 @@ mod layer_tests {
 
 /// The serde form of [`DeRecProtocolConfig`]: the canonical JSON, field for
 /// field, converted to and from the public types.
-#[cfg(any(feature = "serde", target_arch = "wasm32"))]
+#[cfg(feature = "serde")]
 mod wire {
     use std::collections::HashMap;
 
@@ -392,7 +373,7 @@ mod wire {
     use serde::{Deserialize, Serialize};
 
     use super::{DeRecProtocolConfig, TimeoutsConfig};
-    use crate::interop::protocol_names;
+    use crate::protocol::names;
     use crate::protocol::{AutoAcceptPolicy, KeyRotation, UnpairAck};
     use crate::protocol_version::ProtocolVersion;
     use crate::transport::TransportProtocol;
@@ -588,7 +569,7 @@ mod wire {
                 Self::Code(0) => Ok(UnpairAck::Required),
                 Self::Code(1) => Ok(UnpairAck::NotRequired),
                 Self::Code(code) => Err(format!("invalid unpair_ack: {code}")),
-                Self::Name(name) => protocol_names::unpair_ack_from_name(&name)
+                Self::Name(name) => names::unpair_ack_from_name(&name)
                     .ok_or_else(|| format!("invalid unpair_ack: {name:?}")),
             }
         }
@@ -601,7 +582,7 @@ mod wire {
     struct OwnTransportWire {
         uri: String,
         #[serde(
-            deserialize_with = "protocol_names::protocol_from_name_or_discriminant",
+            deserialize_with = "names::protocol_from_name_or_discriminant",
             serialize_with = "protocol_as_name"
         )]
         protocol: i32,
@@ -611,7 +592,7 @@ mod wire {
         discriminant: &i32,
         ser: S,
     ) -> Result<S::Ok, S::Error> {
-        match protocol_names::protocol_discriminant_to_name(*discriminant) {
+        match names::protocol_discriminant_to_name(*discriminant) {
             Some(name) => ser.serialize_str(name),
             None => ser.serialize_i32(*discriminant),
         }
@@ -695,9 +676,9 @@ mod wire {
                 sharing_after_pairing: c.sharing_after_pairing,
                 discovery_after_pairing: c.discovery_after_pairing,
                 auto_reply_to: c.auto_reply_to,
-                unpair_ack: c.unpair_ack.map(|ack| {
-                    UnpairAckWire::Name(protocol_names::unpair_ack_to_name(ack).to_owned())
-                }),
+                unpair_ack: c
+                    .unpair_ack
+                    .map(|ack| UnpairAckWire::Name(names::unpair_ack_to_name(ack).to_owned())),
                 unsafe_connection: c.unsafe_connection,
                 communication_info: c.communication_info,
                 own_transports: c.own_transports.map(|entries| {
@@ -719,7 +700,7 @@ mod wire {
     }
 }
 
-#[cfg(all(test, any(feature = "serde", target_arch = "wasm32")))]
+#[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
     use crate::protocol::{AutoAcceptPolicy, KeyRotation, UnpairAck};

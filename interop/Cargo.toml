@@ -1,0 +1,50 @@
+[package]
+name = "derec-interop"
+version = "1.0.0-alpha.4"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "C ABI and WebAssembly bindings that the DeRec SDKs for other languages are built from."
+repository = "https://github.com/derecalliance/lib-derec"
+homepage = "https://derec.org"
+# Built into the Go, .NET, Node.js, Web and React Native SDKs, never consumed
+# as a Rust dependency.
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[dependencies]
+derec-library = { version = "1.0.0-alpha.4", path = "../library", features = ["serde"] }
+derec-cryptography = { version = "1.0.0-alpha.4", path = "../cryptography" }
+derec-proto = { version = "1.0.0-alpha.4", path = "../protobufs", features = ["serde"] }
+derec-types = { version = "1.0.0-alpha.4", path = "../types", features = ["serde"] }
+prost = "0.14.4"
+prost-types = "0.14.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_bytes = "0.11.19"
+serde_json = "1.0.151"
+ark-serialize = { version = "0.6.0", default-features = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1.53.1", features = ["rt"], default-features = false, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2.126", features = ["serde-serialize"] }
+wasm-bindgen-futures = { version = "0.4.76" }
+serde-wasm-bindgen = { version = "0.6.5" }
+js-sys = { version = "0.3.103" }
+getrandom_04 = { package = "getrandom", version = "0.4.3", features = ["wasm_js"] }
+console_error_panic_hook = "0.1.7"
+tokio = { version = "1.53.1", features = ["sync"], default-features = false }
+
+[features]
+# The C ABI. Off by default so `cargo build --workspace` does not compile it.
+ffi = ["dep:tokio"]
+logging = ["derec-library/logging"]
+
+[package.metadata.cargo-shear]
+ignored = ["getrandom_04"]
+
+[dev-dependencies]
+tokio = { version = "1.53.1", features = ["rt"], default-features = false }

@@ -412,7 +412,7 @@ CallResult toKeepVersionResult(jsi::Runtime&, const jsi::Value& value) {
 /// Reads the `refusal` property a `ShareStore.save`/`recordVerification`
 /// throws, or rejects its promise with, to refuse the call — see
 /// `shareStoreRefusal` in `src/types.ts`. Maps the wire string to the FFI
-/// return code `library/src/interop/ffi/error.rs` names
+/// return code `interop/src/ffi/error.rs` names
 /// `DEREC_SHARE_STORE_REFUSED_*`; a missing or unknown property is an
 /// ordinary backend failure, never any other interpretation.
 int32_t shareRefusalCode(jsi::Runtime& rt, const jsi::Value& value) {

@@ -2,11 +2,44 @@
 
 Notable changes to `derec-library`, `derec-proto`, `derec-cryptography`,
 `derec-types` and `derec-primitives`, and to the .NET, Go, Node, React
-Native and web SDKs built on them.
+Native and web SDKs built on them. The SDKs are built from `derec-interop`,
+a crate in this repository that is not published.
 
 Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
+
+### 1.0.0-alpha.4 (unreleased)
+
+- **Changed: the SDK bindings move out of `derec-library` into
+  `derec-interop`.** *(Rust only; breaking for Rust code that used
+  `derec_library::interop`, the `ffi` feature, or serde on `wasm32` without
+  the `serde` feature)*
+
+  The C ABI that the .NET, Go and React Native SDKs call, the WebAssembly
+  bindings behind the Node and web packages, the DTOs both share, and the
+  event and pending-action codecs only they use now live in a new crate,
+  `derec-interop`. It is built into every SDK and is not published to
+  crates.io: none of it is meant to be used from Rust. `derec-library` is
+  now a plain Rust library: no `cdylib` or `staticlib` output, no `ffi`
+  feature, and no direct wasm-bindgen dependencies.
+
+  Nothing changes for the SDKs: the C ABI, the WebAssembly exports, the
+  TypeScript types, the error codes, the event and token formats, and the
+  native library and `.wasm` file names are the same. The React Native
+  `derec_ffi.h` drops two constants, `LATEST` and `DEFAULT_THRESHOLD`, that
+  leaked from the library and that no SDK uses.
+
+  Migration, Rust only:
+
+  - Remove `features = ["ffi"]` from a `derec-library` dependency. A Rust
+    application never needed it.
+  - `derec_library::interop` is gone. Its DTOs were the shapes the SDK
+    bindings hand their host language; a Rust application uses the protocol
+    types directly.
+  - On `wasm32`, serde on the protocol types (the state records and the
+    canonical `DeRecProtocolConfig` JSON) now needs the `serde` feature, as
+    on every other target. The target no longer turns it on.
 
 ### 1.0.0-alpha.3
 

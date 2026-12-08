@@ -1288,7 +1288,7 @@ public sealed class DeRecProtocol : IDisposable
     /// <summary>
     /// Maps a <see cref="ShareStoreRefusal"/> to the FFI return code the
     /// Rust core reads as a <c>StatusEnum</c> number — see
-    /// <c>DEREC_SHARE_STORE_REFUSED_*</c> in <c>library/src/interop/ffi/error.rs</c>.
+    /// <c>DEREC_SHARE_STORE_REFUSED_*</c> in <c>interop/src/ffi/error.rs</c>.
     /// </summary>
     private static int RefusalCode(ShareStoreRefusal refusal) => refusal switch
     {

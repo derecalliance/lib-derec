@@ -193,6 +193,8 @@ pub(crate) mod fingerprint;
 pub(crate) mod flows;
 mod handlers;
 pub(crate) mod keychain;
+#[cfg(feature = "serde")]
+pub(crate) mod names;
 pub(crate) mod obligation;
 pub(crate) mod peer_capabilities;
 pub(crate) mod process;
@@ -242,11 +244,8 @@ pub use events::{
 };
 pub use handlers::restore::RestoreError;
 
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::protocol::types::Timeouts;
 use crate::protocol_version::ProtocolVersion;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 
 /// Internal state of the single secret container managed by the protocol.

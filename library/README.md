@@ -97,22 +97,21 @@ The badge above shows the latest published version.
 
 ## Cargo features
 
-Every feature is **off by default** — a default build compiles no serde, no
-FFI layer, and no logging, so a pure-Rust consumer pays for none of them.
+Every feature is **off by default** — a default build compiles no serde and
+no logging, so a pure-Rust consumer pays for neither.
 
 | Feature | Enables |
 | --- | --- |
 | `serde` | `serde::Serialize` / `Deserialize` on the public store and channel types (`SecretValue`, `PairingKeyMaterial`, `ChannelRecord`, `HelperChannel`, `ReplicaMember`, `ChannelStatus`, `TransportProtocol`), so a store implementation can persist them with any serde format. Without it, use the byte-level accessors (e.g. `PairingKeyMaterial::as_bytes` / `from_bytes`) or your own codec. Also pulls the matching `derec-proto/serde`. The serde wire format of those types is not part of the public API and may change. Also enables the canonical JSON of `DeRecProtocolConfig` (see [Configuration from a file or record](#configuration-from-a-file-or-record)), which **is** a stable, documented format. |
 | `logging` | `tracing` spans and events across the protocol and primitives layers. Adds no overhead when no subscriber is installed. |
-| `ffi` | The native C-ABI bridge for host languages that link the shared library. Implies `serde` + `serde_json`. Pure-Rust consumers do not need this. |
 
 ```toml
 [dependencies]
 derec-library = { version = "*", features = ["serde"] }
 ```
 
-The `wasm32` target pulls serde in automatically, so WebAssembly builds need
-no extra feature flags.
+A `wasm32` build needs the same feature for serde; the target does not turn
+it on.
 
 ---
 
@@ -2188,8 +2187,8 @@ and friends). No specific executor is prescribed:
 
 - **Native targets** — futures are `Send`, so they can be spawned on
   multi-threaded executors such as `tokio::spawn`.
-- **`ffi` feature or `wasm32` target** — the `Send` bound is dropped because
-  the host runs single-threaded or callbacks cross an FFI boundary.
+- **`wasm32` target** — the `Send` bound is dropped because the host runs
+  single-threaded.
 
 Sync backends can implement the trait methods with
 `Box::pin(std::future::ready(...))` at zero cost; async backends use
@@ -2200,7 +2199,10 @@ Sync backends can implement the trait methods with
 ## WebAssembly support
 
 The same protocol layer is exposed to JavaScript/TypeScript via
-[`wasm-bindgen`](https://crates.io/crates/wasm-bindgen). Packages:
+[`wasm-bindgen`](https://crates.io/crates/wasm-bindgen). The bindings, and the
+C ABI the .NET, Go and React Native SDKs use, are not part of this crate: they
+are built from `derec-interop` in this repository, which is not published.
+Packages:
 
 - [`@derec-alliance/nodejs`](https://www.npmjs.com/package/@derec-alliance/nodejs)
 - [`@derec-alliance/web`](https://www.npmjs.com/package/@derec-alliance/web)

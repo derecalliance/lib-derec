@@ -11,7 +11,7 @@ import type { DeRecEvent } from './types';
  * It deliberately differs from `@derec-alliance/nodejs`'s union, which was
  * the original source of this file: that union lists `"wasm"`, a category no
  * C-ABI binding can ever emit, and omits `"ok"`, `"ffi"` and `"state_store"`,
- * which are live arms of `library/src/interop/ffi/error_names.rs` and reachable here.
+ * which are live arms of `interop/src/ffi/error_names.rs` and reachable here.
  * The nodejs union is arguably wrong on its own terms too, but correcting it
  * is a change to that package, not this one.
  */
@@ -45,7 +45,7 @@ export type DeRecErrorCategory = (typeof DEREC_ERROR_CATEGORIES)[number];
  * own: an argument of the wrong type, or outside its C type's range, is
  * refused by the native layer as category `"ffi"` with code
  * `"invalid_input"`, both from the Rust tables, so this list is exactly the
- * Rust `Code` table in `library/src/interop/error_codes.rs`.
+ * Rust `Code` table in `interop/src/error_codes.rs`.
  */
 export const DEREC_ERROR_CODES = [
   "ok",

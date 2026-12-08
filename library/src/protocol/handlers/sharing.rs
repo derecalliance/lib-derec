@@ -3422,46 +3422,40 @@ mod action_key_tests {
     }
 }
 
-/// A token is refused unless it is the one `process` issued: edited,
-/// extended, or moved to another channel, its seal no longer verifies, and
-/// nothing is stored or sent.
-#[cfg(all(test, feature = "ffi"))]
-mod sealed_token_tests {
+/// An action is refused unless it is the one `process` raised and sealed:
+/// edited, carrying another action's seal, or moved to another channel or
+/// epoch, its seal no longer verifies, and nothing is stored or sent.
+#[cfg(test)]
+mod sealed_action_tests {
+    use std::collections::HashMap;
+
+    use derec_proto::{SenderKind, StatusEnum, StoreShareRequestMessage};
+
     use super::invalid_share_tests::{
-        CHANNEL, HELPER_SECRET_ID, INCOMING, envelope, helper, valid_request,
+        CHANNEL, HELPER_SECRET_ID, Helper, INCOMING, envelope, helper, owner_endpoint,
+        valid_request,
     };
-    use crate::protocol::events::seal::SEAL_LEN;
+    use crate::Error;
+    use crate::extensions::secret_store::SecretStoreExt as _;
+    use crate::protocol::events::{Action, ChannelRequest};
     use crate::protocol::keychain::KeyRingChain;
     use crate::protocol::tests::{InMemShareStore, RecordingTransport, run_async};
     use crate::protocol::types::{ChannelRecord, ChannelStatus, HelperChannel};
-    use crate::protocol::utils::pending_action_wire::{deserialize, serialize};
-    use crate::protocol::{AutoAcceptPolicy, DeRecEvent, SecretValue};
+    use crate::protocol::{AutoAcceptPolicy, DeRecEvent, PendingAction, SecretValue};
     use crate::protocol::{DeRecChannelStore as _, DeRecSecretStore as _, DeRecShareStore as _};
     use crate::types::{ChannelId, SharedKey};
-    use derec_proto::{StatusEnum, StoreShareRequestMessage};
-    use prost::Message as _;
+    use crate::utils::now_secs;
 
-    /// The error a token whose seal does not verify is refused with.
+    /// The error an action whose seal does not verify is refused with.
     const ALTERED: &str = "the action was altered, or was not raised on this channel";
 
-    /// Where a channel request's epoch starts: after tag, channel id and
-    /// trace id.
-    const EPOCH_AT: usize = 1 + 8 + 8;
-
-    /// Where a channel request's body starts: tag, channel id, trace id,
-    /// epoch, seal.
-    const BODY_AT: usize = EPOCH_AT + 4 + SEAL_LEN;
-
-    /// The token `process` issues for a valid share.
-    async fn issued_token() -> (
-        super::invalid_share_tests::Helper,
-        InMemShareStore,
-        RecordingTransport,
-        Vec<u8>,
-    ) {
+    /// The action `process` raises for `request`.
+    async fn issued(
+        request: StoreShareRequestMessage,
+    ) -> (Helper, InMemShareStore, RecordingTransport, PendingAction) {
         let (mut protocol, shares, transport) = helper(AutoAcceptPolicy::default(), false).await;
         let events = protocol
-            .process(&envelope(&valid_request(INCOMING, 0)))
+            .process(&envelope(&request))
             .await
             .expect("the share is handled");
         let action = events
@@ -3471,33 +3465,50 @@ mod sealed_token_tests {
                 _ => None,
             })
             .expect("a valid share raises ActionRequired");
-        let token = serialize(action).expect("the action serializes");
-        (protocol, shares, transport, token)
+        (protocol, shares, transport, action)
     }
 
-    /// The token with its request replaced by `edit` of it; the seal is kept.
-    fn edited(token: &[u8], edit: impl FnOnce(&mut StoreShareRequestMessage)) -> Vec<u8> {
-        let mut request =
-            StoreShareRequestMessage::decode(&token[BODY_AT..]).expect("the token's request");
+    /// The action `process` raises for a valid share.
+    async fn issued_action() -> (Helper, InMemShareStore, RecordingTransport, PendingAction) {
+        issued(valid_request(INCOMING, 0)).await
+    }
+
+    /// `action` rebuilt with `channel_id` and `epoch`, its request replaced by
+    /// `edit` of it, carrying `seal_from`'s seal.
+    fn rebuilt(
+        action: PendingAction,
+        seal_from: &PendingAction,
+        channel_id: ChannelId,
+        epoch: u32,
+        edit: impl FnOnce(&mut StoreShareRequestMessage),
+    ) -> PendingAction {
+        let seal = seal_from.seal().cloned();
+        let (_, trace_id, action) = action.into_parts();
+        let Action::Request(ChannelRequest::StoreShare(mut request)) = action else {
+            panic!("a share raises a StoreShare request");
+        };
         edit(&mut request);
-        let mut out = token[..BODY_AT].to_vec();
-        out.extend_from_slice(&request.encode_to_vec());
-        out
+        PendingAction::from_parts(
+            channel_id,
+            trace_id,
+            epoch,
+            seal,
+            Action::Request(ChannelRequest::StoreShare(request)),
+        )
     }
 
-    /// `accept` and `reject` refuse `token`, and nothing is stored or sent.
-    async fn assert_refused(token: &[u8]) {
-        let (mut protocol, shares, transport, _) = issued_token().await;
-        let action = deserialize(token).expect("the bytes decode");
+    /// `accept` and `reject` refuse `action`, and nothing is stored or sent.
+    async fn assert_refused(action: PendingAction) {
+        let (mut protocol, shares, transport, _) = issued_action().await;
 
         let accepted = protocol.accept(action.clone()).await;
         assert!(
-            matches!(accepted, Err(crate::Error::InvalidInput(ALTERED))),
+            matches!(accepted, Err(Error::InvalidInput(ALTERED))),
             "got {accepted:?}"
         );
         let rejected = protocol.reject(action, StatusEnum::Rejected, "no").await;
         assert!(
-            matches!(rejected, Err(crate::Error::InvalidInput(ALTERED))),
+            matches!(rejected, Err(Error::InvalidInput(ALTERED))),
             "got {rejected:?}"
         );
 
@@ -3512,16 +3523,15 @@ mod sealed_token_tests {
         );
     }
 
-    /// The token `process` issued is accepted after a round trip through its
-    /// bytes.
+    /// The action `process` raised is accepted.
     #[test]
-    fn an_issued_token_is_accepted() {
+    fn an_issued_action_is_accepted() {
         run_async(async {
-            let (mut protocol, _, transport, token) = issued_token().await;
+            let (mut protocol, _, transport, action) = issued_action().await;
             let events = protocol
-                .accept(deserialize(&token).expect("the token decodes"))
+                .accept(action)
                 .await
-                .expect("the issued token is accepted");
+                .expect("the issued action is accepted");
             assert!(
                 events
                     .iter()
@@ -3535,51 +3545,68 @@ mod sealed_token_tests {
     /// A request edited after `process`, here only its `keepVersion`, which
     /// decides what the helper deletes, is refused.
     #[test]
-    fn an_edited_token_is_refused() {
+    fn an_edited_action_is_refused() {
         run_async(async {
-            let (_, _, _, token) = issued_token().await;
-            assert_refused(&edited(&token, |request| request.keep_version = 1)).await;
-        });
-    }
-
-    /// Protobuf bytes appended to the request, which a decoder would read as
-    /// an overriding `keepVersion`, are refused.
-    #[test]
-    fn an_extended_token_is_refused() {
-        run_async(async {
-            let (_, _, _, mut token) = issued_token().await;
-            token.extend_from_slice(
-                &StoreShareRequestMessage {
-                    keep_version: 1,
-                    ..Default::default()
-                }
-                .encode_to_vec(),
+            let (_, _, _, action) = issued_action().await;
+            let edited = rebuilt(
+                action.clone(),
+                &action,
+                CHANNEL,
+                action.epoch(),
+                |request| request.keep_version = 1,
             );
-            assert_refused(&token).await;
+            assert_refused(edited).await;
         });
     }
 
-    /// A token moved to another paired channel is refused, though that
+    /// An action carrying the seal `process` gave another action is refused.
+    #[test]
+    fn an_action_with_a_foreign_seal_is_refused() {
+        run_async(async {
+            let (_, _, _, action) = issued_action().await;
+            let (_, _, _, other) = issued(valid_request(INCOMING, 1)).await;
+            let epoch = action.epoch();
+            assert_refused(rebuilt(action, &other, CHANNEL, epoch, |_| {})).await;
+        });
+    }
+
+    /// A request action rebuilt with no seal is refused: only the pairing
+    /// actions go unsealed.
+    #[test]
+    fn an_unsealed_request_action_is_refused() {
+        run_async(async {
+            let (_, _, _, action) = issued_action().await;
+            let epoch = action.epoch();
+            let (channel_id, trace_id, action) = action.into_parts();
+            assert_refused(PendingAction::from_parts(
+                channel_id, trace_id, epoch, None, action,
+            ))
+            .await;
+        });
+    }
+
+    /// An action moved to another paired channel is refused, though that
     /// channel would otherwise answer it.
     #[test]
-    fn a_token_moved_to_another_channel_is_refused() {
+    fn an_action_moved_to_another_channel_is_refused() {
         run_async(async {
-            let (_, _, _, mut token) = issued_token().await;
+            let (_, _, _, action) = issued_action().await;
             let other = ChannelId(62);
-            token[1..9].copy_from_slice(&other.0.to_be_bytes());
+            let epoch = action.epoch();
+            let moved = rebuilt(action.clone(), &action, other, epoch, |_| {});
 
-            let (mut protocol, _, transport, _) = issued_token().await;
+            let (mut protocol, _, transport, _) = issued_action().await;
             protocol
                 .channel_store
                 .save(
                     HELPER_SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: other,
-                        transports: vec![super::invalid_share_tests::owner_endpoint()],
-                        communication_info: std::collections::HashMap::new(),
+                        transports: vec![owner_endpoint()],
+                        communication_info: HashMap::new(),
                         status: ChannelStatus::Paired,
-                        created_at: crate::utils::now_secs(),
-                        peer_role: derec_proto::SenderKind::Owner,
+                        created_at: now_secs(),
+                        peer_role: SenderKind::Owner,
                         weight: 1,
                     }),
                 )
@@ -3594,28 +3621,25 @@ mod sealed_token_tests {
                 )
                 .await
                 .expect("seed the other channel's key");
-            let accepted = protocol
-                .accept(deserialize(&token).expect("the bytes decode"))
-                .await;
+            let accepted = protocol.accept(moved).await;
             assert!(
-                matches!(accepted, Err(crate::Error::InvalidInput(ALTERED))),
+                matches!(accepted, Err(Error::InvalidInput(ALTERED))),
                 "got {accepted:?}"
             );
             assert!(transport.sent_envelopes().is_empty(), "nothing is sent");
         });
     }
 
-    /// A token moved to another epoch of its channel is refused, though the
-    /// helper holds that epoch's key.
+    /// An action moved to another epoch of its channel is refused, though
+    /// the helper holds that epoch's key.
     #[test]
-    fn a_token_moved_to_another_epoch_is_refused() {
-        use crate::extensions::secret_store::SecretStoreExt as _;
+    fn an_action_moved_to_another_epoch_is_refused() {
         run_async(async {
-            let (_, _, _, mut token) = issued_token().await;
-            assert_eq!(token[EPOCH_AT..EPOCH_AT + 4], 0u32.to_be_bytes());
-            token[EPOCH_AT..EPOCH_AT + 4].copy_from_slice(&1u32.to_be_bytes());
+            let (_, _, _, action) = issued_action().await;
+            assert_eq!(action.epoch(), 0);
+            let moved = rebuilt(action.clone(), &action, CHANNEL, 1, |_| {});
 
-            let (mut protocol, _, transport, _) = issued_token().await;
+            let (mut protocol, _, transport, _) = issued_action().await;
             let ring = protocol
                 .secret_store
                 .key_ring(HELPER_SECRET_ID, CHANNEL)
@@ -3632,11 +3656,9 @@ mod sealed_token_tests {
                 .await
                 .expect("seed the ring");
 
-            let accepted = protocol
-                .accept(deserialize(&token).expect("the bytes decode"))
-                .await;
+            let accepted = protocol.accept(moved).await;
             assert!(
-                matches!(accepted, Err(crate::Error::InvalidInput(ALTERED))),
+                matches!(accepted, Err(Error::InvalidInput(ALTERED))),
                 "got {accepted:?}"
             );
             assert!(transport.sent_envelopes().is_empty(), "nothing is sent");
