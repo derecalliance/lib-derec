@@ -14,8 +14,6 @@ use super::stores::borrow_stores;
 use crate::PairingError;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::primitives::pairing;
 use crate::protocol::handlers::pairing::claim_own_member;
 use crate::protocol::types::{
@@ -26,7 +24,6 @@ use crate::protocol::{
     DeRecUserSecretStore,
 };
 use crate::transport::TransportPolicy;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 use crate::{Error, Result, types::ChannelId};
 

@@ -5,6 +5,7 @@ members = [
     "types",
     "primitives",
     "library",
+    "interop",
     "protobufs",
     "smoke-tests/rust",
     "smoke-tests/grpc",

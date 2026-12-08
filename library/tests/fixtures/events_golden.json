@@ -1,5 +1,5 @@
 {
-  "$schema_note": "One sample of every event the core emits, as the FFI delivers it (JSON) and the WASM bridge mirrors it (byte fields become Uint8Array, a null id stays null). Every optional field is present and every value differs from its type's default, except where a sample shows the null form of an optional id. Rust generates this file (library/src/protocol/events/wire/tests.rs); every SDK decodes each entry into its own event type and checks every field survives. Do not edit by hand.",
+  "$schema_note": "One sample of every event the core emits, as the FFI delivers it (JSON) and the WASM bridge mirrors it (byte fields become Uint8Array, a null id stays null). Every optional field is present and every value differs from its type's default, except where a sample shows the null form of an optional id. Rust generates this file (interop/src/events_wire/tests.rs); every SDK decodes each entry into its own event type and checks every field survives. Do not edit by hand.",
   "events": [
     {
       "channel_id": "1001",

@@ -3,7 +3,7 @@
 //
 // Exercises the message JSON codec across the real C ABI.
 //
-// The Rust unit tests in `library/src/interop/ffi/message_json.rs` already cover the
+// The Rust unit tests in `interop/src/ffi/message_json.rs` already cover the
 // conversions themselves. What this adds is the boundary: that the checked-in
 // `derec_ffi.h` declares the two entry points and the result struct the way
 // the crate actually exports them, and that the buffers they hand back are

@@ -4,7 +4,7 @@
 //! How long the protocol waits, and what it does with channels that
 //! waited too long.
 
-#[cfg(any(feature = "serde", target_arch = "wasm32"))]
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -146,10 +146,7 @@ impl Default for Timeouts {
 /// Configured via
 /// [`crate::protocol::types::Timeouts::expired_channels`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    any(feature = "serde", target_arch = "wasm32"),
-    derive(Serialize, Deserialize)
-)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum ExpiredChannelCleanup {
     /// No automatic sweep during `process()`. The application drives
     /// cleanup itself via

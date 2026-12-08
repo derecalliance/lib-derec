@@ -23,6 +23,9 @@ derec-cryptography   derec-proto ──► derec-types
                           |
                           ▼
                     derec-library
+                          |
+                          ▼
+                    derec-interop   (not published)
 ```
 
 `derec-proto` and `derec-cryptography` depend on none of the others and can be
@@ -32,6 +35,11 @@ published after it. `derec-primitives` depends on `derec-proto`,
 
 `derec-library` depends on all four and must be published only after the
 required versions of those crates are available on crates.io.
+
+`derec-interop` holds the C ABI and the WebAssembly bindings, and every SDK
+package (Node.js, Web, .NET, Go, React Native) is built from it. It sets
+`publish = false`, so `cargo publish --workspace` skips it. It still carries
+the shared version, because the SDKs ship at that version.
 
 ## Recommended Publish Sequence
 
@@ -114,13 +122,13 @@ repository has hit came from a step that was available to skip.
 
 ## Publishing Rust SDK
 
-Publish all three crates in dependency order:
+Publish the five crates in dependency order:
 
 ```bash
 cargo publish --workspace
 ```
 
-`derec-rust-binding-smoke-test` is marked `publish = false` and is skipped.
+`derec-interop` and the smoke-test crates are marked `publish = false` and are skipped.
 
 > [!INFO]
 > Each publish may take a few seconds before the crate becomes available for dependency resolution.
@@ -439,7 +447,7 @@ whose native artifacts are built at pack time).
 > verifies every package in a single pass, and has already produced this one.
 
 `make go` runs `scripts/prepare-go-package.sh`, which cross-compiles the native
-library (with `--features ffi`) for all four supported platforms and stages
+library from `derec-interop` (with `--features ffi`) for all four supported platforms and stages
 each into the Go embed tree:
 
 ```
@@ -625,11 +633,13 @@ Before publishing a release:
 - [ ] Version bumped in every manifest that carries a literal:
       `library/Cargo.toml` (the source `scripts/get-version.sh` reads),
       `protobufs/Cargo.toml`, `cryptography/Cargo.toml`, `types/Cargo.toml`,
-      `primitives/Cargo.toml`, the six `derec-proto` / `derec-cryptography`
-      / `derec-types` / `derec-primitives` dependency entries inside
-      `library/Cargo.toml`, the `derec-proto` entry inside `types/Cargo.toml`,
-      the three `derec-proto` / `derec-cryptography` / `derec-types` entries
-      inside `primitives/Cargo.toml`,
+      `primitives/Cargo.toml`, `interop/Cargo.toml`, the four
+      `derec-proto` / `derec-cryptography` / `derec-types` /
+      `derec-primitives` dependency entries inside `library/Cargo.toml`, the
+      `derec-proto` entry inside `types/Cargo.toml`, the three `derec-proto`
+      / `derec-cryptography` / `derec-types` entries inside
+      `primitives/Cargo.toml`, the four `derec-library` / `derec-cryptography`
+      / `derec-proto` / `derec-types` entries inside `interop/Cargo.toml`,
       and `packages/react-native/package.json` plus its
       lockfile. The .NET, Go, nodejs and web manifests are generated at build
       time and need no edit. `scripts/verify-versions.sh` (run by `make all`)

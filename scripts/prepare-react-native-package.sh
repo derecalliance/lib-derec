@@ -9,6 +9,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/build-env.sh"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIBRARY_DIR="$ROOT_DIR/library"
+INTEROP_DIR="$ROOT_DIR/interop"
 WORKSPACE_TARGET_DIR="$ROOT_DIR/target"
 PKG_DIR="$ROOT_DIR/packages/react-native"
 # Beside pkg-nodejs and pkg-web, so every publishable package stages in one
@@ -18,6 +19,8 @@ STAGE_DIR="$LIBRARY_DIR/target/pkg-react-native"
 
 IOS_DIR="$PKG_DIR/ios"
 ANDROID_JNI_DIR="$PKG_DIR/android/src/main/jniLibs"
+# The crate builds as `derec_interop`; the package ships it as `derec_library`.
+CRATE_STATICLIB_NAME="libderec_interop.a"
 STATICLIB_NAME="libderec_library.a"
 XCFRAMEWORK_NAME="DeRecFFI.xcframework"
 
@@ -65,13 +68,13 @@ build_android_target() {
 
 staticlib_path() {
   local rust_target="$1"
-  echo "$WORKSPACE_TARGET_DIR/$rust_target/release/$STATICLIB_NAME"
+  echo "$WORKSPACE_TARGET_DIR/$rust_target/release/$CRATE_STATICLIB_NAME"
 }
 
 # Generates the FFI header to a scratch path and fails the build if it
 # differs from the checked-in `cpp/derec_ffi.h`, rather than overwriting it.
 # The whole point of checking in a cbindgen-generated header is that FFI
-# signature drift between `library/src/interop/ffi/` and this SDK becomes a *compile
+# signature drift between `interop/src/ffi/` and this SDK becomes a *compile
 # error* here — a guarantee neither the Go binding (purego, resolved at
 # runtime) nor the .NET binding (P/Invoke) has. Silently repairing the file
 # on every packaging run would throw that guarantee away and let drift
@@ -89,10 +92,10 @@ check_ffi_header_is_current() {
   # are dropped; any other output, and a failure, still surface.
   local cbindgen_log
   cbindgen_log="$(mktemp)"
-  if ! cbindgen --config "$LIBRARY_DIR/cbindgen.toml" \
-                --crate derec-library \
+  if ! cbindgen --config "$INTEROP_DIR/cbindgen.toml" \
+                --crate derec-interop \
                 --output "$generated" \
-                "$LIBRARY_DIR" 2>"$cbindgen_log"; then
+                "$INTEROP_DIR" 2>"$cbindgen_log"; then
     cat "$cbindgen_log" >&2
     rm -f "$cbindgen_log" "$generated"
     exit 1
@@ -105,11 +108,11 @@ check_ffi_header_is_current() {
     echo "$header_diff" >&2
     echo "" >&2
     echo "DeRec: packages/react-native/cpp/derec_ffi.h is stale relative to" >&2
-    echo "the Rust FFI surface (library/src/interop/ffi/). Regenerate it and commit" >&2
+    echo "the Rust FFI surface (interop/src/ffi/). Regenerate it and commit" >&2
     echo "the update:" >&2
     echo "" >&2
-    echo "  cbindgen --config library/cbindgen.toml --crate derec-library \\" >&2
-    echo "           --output packages/react-native/cpp/derec_ffi.h library" >&2
+    echo "  cbindgen --config interop/cbindgen.toml --crate derec-interop \\" >&2
+    echo "           --output packages/react-native/cpp/derec_ffi.h interop" >&2
     rm -f "$generated"
     exit 1
   fi
@@ -181,8 +184,10 @@ build_ios_xcframework() {
     build_rust_target "$target"
   done
 
-  local device_lib
-  device_lib="$(staticlib_path "$IOS_DEVICE_TARGET")"
+  local device_dir="$WORKSPACE_TARGET_DIR/ios-device"
+  mkdir -p "$device_dir"
+  local device_lib="$device_dir/$STATICLIB_NAME"
+  cp "$(staticlib_path "$IOS_DEVICE_TARGET")" "$device_lib"
 
   local sim_fat_dir="$WORKSPACE_TARGET_DIR/ios-sim-fat"
   mkdir -p "$sim_fat_dir"
@@ -228,7 +233,7 @@ build_android_libs() {
 
     local dest_dir="$ANDROID_JNI_DIR/$abi"
     mkdir -p "$dest_dir"
-    cp "$(staticlib_path "$rust_target")" "$dest_dir/"
+    cp "$(staticlib_path "$rust_target")" "$dest_dir/$STATICLIB_NAME"
     strip_static_archive "$dest_dir/$STATICLIB_NAME"
     echo "Staged $STATICLIB_NAME -> android/src/main/jniLibs/$abi/"
   done
@@ -249,7 +254,7 @@ main() {
     exit 1
   fi
 
-  cd "$LIBRARY_DIR"
+  cd "$INTEROP_DIR"
 
   check_ffi_header_is_current
   build_ios_xcframework

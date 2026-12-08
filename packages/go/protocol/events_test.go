@@ -12,7 +12,7 @@ import (
 )
 
 // The JSON literals below are hand-built to match wire::Event in
-// library/src/protocol/events/wire/mod.rs exactly: `#[serde(tag = "type")]`
+// interop/src/events_wire/mod.rs exactly: `#[serde(tag = "type")]`
 // (internally tagged — the discriminator and every payload field are
 // siblings in one flat object) with the Rust field names verbatim.
 // skip_serializing_if fields are exercised both present and (where the
@@ -1028,7 +1028,7 @@ func TestDecodeEvents_UpdateChannelInfoFailed(t *testing.T) {
 
 // TestDecodeEvents_Array proves the top-level shape: a JSON array of mixed
 // event objects (as encode_events actually emits — see
-// library/src/interop/ffi/protocol/events.rs) decodes into a slice preserving
+// interop/src/ffi/protocol/events.rs) decodes into a slice preserving
 // order, without any per-event cross-talk.
 func TestDecodeEvents_Array(t *testing.T) {
 	raw := `[

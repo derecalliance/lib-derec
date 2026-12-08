@@ -13,20 +13,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-/**
- * Latest encoding major version, used for all new encodes. Bump only on a
- * breaking format change, adding the matching `vN` module and match arm.
- */
-#define LATEST 3
-
-/**
- * Minimum number of shares required to reconstruct the secret, absent an
- * explicit [`DeRecProtocolBuilder::with_threshold`](crate::protocol::DeRecProtocolBuilder::with_threshold) call. This is the sole
- * definition of the value — [`DeRecProtocolBuilder::new`](crate::protocol::DeRecProtocolBuilder::new) and the FFI
- * config's serde default both read it rather than each hardcoding `3`.
- */
-#define DEFAULT_THRESHOLD 3
-
 #define DEREC_CATEGORY_OK 0
 
 #define DEREC_CATEGORY_FFI 1
@@ -282,7 +268,7 @@
 #define DEREC_CODE_FFI_NUL_IN_STRING 106
 
 /**
- * Transport URI/protocol pair failed [`TransportProtocol::validate`](crate::transport::TransportProtocol::validate):
+ * Transport URI/protocol pair failed [`TransportProtocol::validate`](derec_library::transport::TransportProtocol::validate):
  * length cap, control character, unknown protocol discriminant, or
  * URI scheme that doesn't match the declared `Protocol`. Surfaced
  * as [`DEREC_CATEGORY_INVALID_INPUT`]. The
@@ -306,10 +292,10 @@
 #define DEREC_CODE_TRANSPORT_SEND_FAILED 123
 
 /**
- * Return codes for [`crate::interop::ffi::protocol::stores::ShareStoreCallbacks::save`]
+ * Return codes for [`crate::ffi::protocol::stores::ShareStoreCallbacks::save`]
  * and `ShareStoreCallbacks::record_verification`: `0` is success, each of
  * these three refuses the write/verification with the matching
- * [`crate::protocol::Refusal`] variant, and any other non-zero value is an
+ * [`derec_library::protocol::Refusal`] variant, and any other non-zero value is an
  * ordinary backend failure. The values are the `StatusEnum` numbers the
  * helper answers the owner with, not FFI-local codes.
  */
@@ -626,7 +612,7 @@ typedef struct ExtractPairResponseResult {
 
 /**
  * `shared_key` is populated only on success; empty on peer rejection (see
- * [`crate::interop::ffi::error`]).
+ * [`crate::ffi::error`]).
  */
 typedef struct ProcessPairResponseMessageResult {
   struct DeRecError error;
@@ -723,7 +709,7 @@ typedef struct PairingFingerprintResult {
   struct DeRecError error;
   /**
    * NUL-terminated UTF-8 fingerprint. Free with
-   * [`crate::interop::ffi::common::derec_free_string`]. Null on failure.
+   * [`crate::ffi::common::derec_free_string`]. Null on failure.
    */
   char *fingerprint;
 } PairingFingerprintResult;
@@ -757,7 +743,7 @@ typedef struct DeRecProtocolNewResult {
  * # Addressing a record
  *
  * `load`, `save` and `remove` take a `(channel_id, replica_id)` pair. A
- * `replica_id` of `0` — the value [`crate::types::ReplicaId`] reserves as
+ * `replica_id` of `0` — the value [`derec_library::types::ReplicaId`] reserves as
  * "absent" — addresses the helper channel at `channel_id`.
  *
  * Any other value addresses that member of the replica group, and the member
@@ -769,18 +755,18 @@ typedef struct DeRecProtocolNewResult {
  * members by `replica_id` — not one keyed by the pair.
  *
  * The `bytes` payload of `save`, and the buffer `load` returns, are a
- * JSON-encoded [`crate::protocol::types::ChannelRecord`]. `list_helpers` and
+ * JSON-encoded [`derec_library::protocol::types::ChannelRecord`]. `list_helpers` and
  * `list_replicas` return a JSON array of
- * [`crate::protocol::types::HelperChannel`] and
- * [`crate::protocol::types::ReplicaMember`] respectively.
+ * [`derec_library::protocol::types::HelperChannel`] and
+ * [`derec_library::protocol::types::ReplicaMember`] respectively.
  *
  * Both listing callbacks receive a `filter` buffer holding a JSON-encoded
- * [`crate::protocol::types::HelperFilter`] or
- * [`crate::protocol::types::ReplicaFilter`] — an object with `ids`, `status`,
+ * [`derec_library::protocol::types::HelperFilter`] or
+ * [`derec_library::protocol::types::ReplicaFilter`] — an object with `ids`, `status`,
  * `role` and `exclude`, where an empty array or a null `role` restricts
  * nothing. A backend should apply it in its query rather than by listing
  * everything and discarding rows; see
- * [`crate::protocol::types::ChannelFilter`]. The library re-applies it to
+ * [`derec_library::protocol::types::ChannelFilter`]. The library re-applies it to
  * whatever comes back, so ignoring it is slow rather than wrong — but
  * returning fewer rows than it selects is wrong, and undetectable. The buffer is owned
  * by the caller and valid only for the duration of the call.
@@ -799,7 +785,7 @@ typedef struct DeRecProtocolNewResult {
  *
  * The order `list_replicas` returns is significant in exactly one situation —
  * it selects the successor when the group's source is removed. See
- * [`crate::protocol::DeRecChannelStore::replicas`] for the full contract.
+ * [`derec_library::protocol::DeRecChannelStore::replicas`] for the full contract.
  */
 typedef struct ChannelStoreCallbacks {
   void *user_data;
@@ -912,9 +898,9 @@ typedef struct SecretStoreCallbacks {
  * A share crosses as the JSON object
  * `{ "secret_id": "<u64>", "version": <u32>, "bytes": [..], "subshares": <u32>, "threshold": <u32> }`.
  * `subshares` is the owner-side subshare count
- * ([`crate::protocol::types::Share::subshares`]) and `threshold` the
+ * ([`derec_library::protocol::types::Share::subshares`]) and `threshold` the
  * owner-side threshold the version was split with
- * ([`crate::protocol::types::Share::threshold`]). Each is omitted when there
+ * ([`derec_library::protocol::types::Share::threshold`]). Each is omitted when there
  * is none, and absent or `null` reads as none. Store them as given and return
  * them unchanged.
  *
@@ -940,15 +926,15 @@ typedef struct SecretStoreCallbacks {
  *
  * `save`, `save_many` and `record_verification` share a return-code
  * convention: `0` is success; `3`/`4`/`10` (the
- * [`DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED`](crate::interop::ffi::error::DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED) /
- * [`DEREC_SHARE_STORE_REFUSED_TOO_FREQUENT`](crate::interop::ffi::error::DEREC_SHARE_STORE_REFUSED_TOO_FREQUENT) /
- * [`DEREC_SHARE_STORE_REFUSED_REJECTED`](crate::interop::ffi::error::DEREC_SHARE_STORE_REFUSED_REJECTED)
+ * [`DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED`](crate::ffi::error::DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED) /
+ * [`DEREC_SHARE_STORE_REFUSED_TOO_FREQUENT`](crate::ffi::error::DEREC_SHARE_STORE_REFUSED_TOO_FREQUENT) /
+ * [`DEREC_SHARE_STORE_REFUSED_REJECTED`](crate::ffi::error::DEREC_SHARE_STORE_REFUSED_REJECTED)
  * constants) refuse the call with the matching
- * [`crate::protocol::Refusal`] variant; any other non-zero value is an
+ * [`derec_library::protocol::Refusal`] variant; any other non-zero value is an
  * ordinary backend failure. `record_verification` is called once per
  * accepted verification challenge, after the challenged share is found and
  * before the helper answers — see
- * [`crate::protocol::DeRecShareStore::record_verification`].
+ * [`derec_library::protocol::DeRecShareStore::record_verification`].
  */
 typedef struct ShareStoreCallbacks {
   void *user_data;
@@ -1011,7 +997,7 @@ typedef struct ShareStoreCallbacks {
  * Caller-supplied callbacks for the user-secret store. Methods cross
  * the FFI keyed by `secret_id`; the `UserSecrets` payload travels as a
  * JSON buffer matching [`UserSecretsRecord`]. Its `threshold` is the
- * recorded threshold ([`crate::protocol::types::UserSecrets::threshold`]),
+ * recorded threshold ([`derec_library::protocol::types::UserSecrets::threshold`]),
  * omitted when there is none; store the buffer as given.
  */
 typedef struct UserSecretStoreCallbacks {
@@ -1141,7 +1127,7 @@ typedef struct DeRecRemovedChannelsResult {
    * decimal strings — e.g. `["12","4096"]`. Decimal strings rather than
    * JSON numbers because `u64` ids exceed `Number.MAX_SAFE_INTEGER`;
    * this matches every other id crossing this boundary. Caller releases
-   * via [`crate::interop::ffi::common::derec_free_buffer`].
+   * via [`crate::ffi::common::derec_free_buffer`].
    */
   struct DeRecBuffer channels;
 } DeRecRemovedChannelsResult;
@@ -1152,9 +1138,9 @@ typedef struct DeRecRemovedChannelsResult {
 typedef struct DeRecProtocolEventsResult {
   struct DeRecError error;
   /**
-   * UTF-8 JSON array of events. See [`crate::interop::ffi::protocol::events`]
+   * UTF-8 JSON array of events. See [`crate::ffi::protocol::events`]
    * for the per-variant shape. Caller releases via
-   * [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
+   * [`derec_free_buffer`](crate::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer events_json;
 } DeRecProtocolEventsResult;
@@ -1199,7 +1185,7 @@ typedef struct DeRecProtocolRestoreResult {
   /**
    * UTF-8 JSON array of decimal-string channel ids. Non-empty only when
    * `error.code` is `DEREC_CODE_RESTORE_CONFLICT`. Caller releases via
-   * [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
+   * [`derec_free_buffer`](crate::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer conflicting_channel_ids_json;
 } DeRecProtocolRestoreResult;
@@ -1211,7 +1197,7 @@ typedef struct DeRecProtocolFingerprintResult {
   struct DeRecError error;
   /**
    * On success, owned C string (heap-allocated). Caller releases via
-   * [`crate::interop::ffi::common::derec_free_string`].
+   * [`crate::ffi::common::derec_free_string`].
    */
   char *fingerprint;
 } DeRecProtocolFingerprintResult;
@@ -1223,7 +1209,7 @@ typedef struct DeRecProtocolCreateContactResult {
   struct DeRecError error;
   /**
    * prost-encoded [`derec_proto::ContactMessage`] on success.
-   * Caller releases via [`derec_free_buffer`](crate::interop::ffi::common::derec_free_buffer).
+   * Caller releases via [`derec_free_buffer`](crate::ffi::common::derec_free_buffer).
    */
   struct DeRecBuffer contact_wire_bytes;
 } DeRecProtocolCreateContactResult;
@@ -1382,7 +1368,7 @@ typedef struct ExtractVerifyShareResponseResult {
 
 /**
  * `is_valid` is meaningful only on success. Peer rejection surfaces on
- * `error` (see [`crate::interop::ffi::error`]).
+ * `error` (see [`crate::ffi::error`]).
  */
 typedef struct VerifyShareResponseResult {
   struct DeRecError error;
@@ -1425,8 +1411,8 @@ void derec_free_buffer(uint8_t *ptr, size_t len);
 /**
  * Releases a standalone C string previously returned by the SDK.
  *
- * For strings owned by a [`crate::interop::ffi::error::DeRecError`], use
- * [`crate::interop::ffi::error::derec_free_error`] which releases both owned strings
+ * For strings owned by a [`crate::ffi::error::DeRecError`], use
+ * [`crate::ffi::error::derec_free_error`] which releases both owned strings
  * in one call. Safe to call with a null pointer.
  *
  * # Safety
@@ -1498,7 +1484,7 @@ struct ProcessGetSecretIdsVersionsResponseMessageResult process_get_secret_ids_v
  * Overwrite `trace_id` on an already-produced envelope and return the
  * re-encoded bytes.
  *
- * Mirrors [`crate::derec_message::apply_trace_id`]. Useful for FFI consumers
+ * Mirrors [`derec_library::derec_message::apply_trace_id`]. Useful for FFI consumers
  * using primitives directly: the `produce_*_request_message` family emits
  * envelopes with `trace_id = 0`, so callers who want correlation produce +
  * then call this. The orchestrator does this automatically end-to-end.
@@ -1527,7 +1513,7 @@ struct ReadTraceIdResult read_trace_id_from_envelope(const uint8_t *envelope_ptr
  * Read `sequence` off an envelope without touching the encrypted inner
  * payload: the epoch of the channel key that encrypted it.
  *
- * Mirrors [`crate::derec_message::read_sequence`]. A caller using primitives
+ * Mirrors [`derec_library::derec_message::read_sequence`]. A caller using primitives
  * directly reads it to pick the key to pass to an `extract_*` call, deriving
  * it forward with `derive_channel_key` when the epoch is newer than the key
  * it holds.
@@ -1544,7 +1530,7 @@ struct ReadSequenceResult read_sequence_from_envelope(const uint8_t *envelope_pt
  * key: the part of an envelope the application's duplicate detection can
  * key on.
  *
- * Mirrors [`crate::derec_message::encrypted_payload`].
+ * Mirrors [`derec_library::derec_message::encrypted_payload`].
  *
  * # Safety
  *
@@ -1643,12 +1629,12 @@ struct CreateContactMessageResult create_contact_message(uint64_t channel_id,
 
 /**
  * Encodes a JSON [`ContactMessageDto`] to `ContactMessage` proto wire bytes.
- * See [`crate::primitives::pairing::request::encode_contact`].
+ * See [`derec_library::primitives::pairing::request::encode_contact`].
  *
  * The JSON shape is [`ContactMessageDto`]'s serde representation with one
  * adjustment applied at this seam: `channel_id` and `nonce` are decimal
  * strings, matching the `u64`-as-decimal-string convention every other FFI
- * JSON payload uses (see [`crate::interop::ffi::protocol::flow`]) because a host
+ * JSON payload uses (see [`crate::ffi::protocol::flow`]) because a host
  * whose numbers are IEEE-754 doubles cannot round-trip a full-width `u64`.
  * A plain JSON number is also accepted for either field.
  *
@@ -1663,7 +1649,7 @@ struct EncodeContactMessageResult encode_contact_message(const uint8_t *contact_
 /**
  * Decodes proto-encoded `ContactMessage` wire bytes into the JSON
  * [`ContactMessageDto`] shape described on [`encode_contact_message`].
- * See [`crate::primitives::pairing::request::decode_contact`].
+ * See [`derec_library::primitives::pairing::request::decode_contact`].
  *
  * # Safety
  *
@@ -1696,7 +1682,7 @@ struct ProducePairRequestMessageResult produce_pair_request_message(int32_t send
 /**
  * `parameter_range_ptr` may be null / zero-length to declare no parameter
  * range; otherwise it must be serialized [`derec_proto::ParameterRange`]
- * proto bytes. See [`crate::primitives::pairing::request::extract`].
+ * proto bytes. See [`derec_library::primitives::pairing::request::extract`].
  *
  * # Safety
  *
@@ -1749,7 +1735,7 @@ struct ExtractPairResponseResult extract_pair_response(const uint8_t *response_p
  *
  * `parameter_range_ptr` may be null / zero-length to declare no parameter
  * range; otherwise it must be serialized [`derec_proto::ParameterRange`]
- * proto bytes. See [`crate::primitives::pairing::response::process`].
+ * proto bytes. See [`derec_library::primitives::pairing::response::process`].
  *
  * # Safety
  *
@@ -1857,7 +1843,7 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_no_keys_response_mes
 
 /**
  * The human-readable fingerprint of a pairing's shared key. See
- * [`crate::primitives::pairing::fingerprint`].
+ * [`derec_library::primitives::pairing::fingerprint`].
  *
  * # Safety
  *
@@ -1886,7 +1872,7 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
                                                                              size_t response_proto_len);
 
 /**
- * Constructs a [`crate::protocol::DeRecProtocol`] with scalar config
+ * Constructs a [`derec_library::protocol::DeRecProtocol`] with scalar config
  * bundled as JSON, for FFI callers that cannot pass many native
  * arguments in a single call — e.g. Go via `purego` (no cgo), which
  * panics with "too many stack arguments" past a handful of
@@ -1900,8 +1886,8 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  * [`DeRecProtocolConfig`] JSON, all field names `snake_case`. `secret_id`
  * is the only required field. The rest is parsed as a
  * [`DeRecProtocolConfig`] and applied with
- * [`crate::protocol::DeRecProtocolBuilder::with_config`]: an omitted field
- * keeps [`crate::protocol::DeRecProtocolBuilder::new`]'s own default for
+ * [`derec_library::protocol::DeRecProtocolBuilder::with_config`]: an omitted field
+ * keeps [`derec_library::protocol::DeRecProtocolBuilder::new`]'s own default for
  * that setting, and a field that is present is used as given, including
  * `0`, and validated by the builder. A key the config does not define is
  * rejected with `DEREC_CODE_FFI_BAD_PROTO` rather than ignored.
@@ -1962,7 +1948,7 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  *   or an invalid URI is rejected with `DEREC_CODE_TRANSPORT_INVALID`.
  *   Required: an absent or empty list is refused, since a node with no
  *   endpoint cannot be reached by any peer.
- * - `threshold`: omitted means [`crate::protocol::DEFAULT_THRESHOLD`]. A
+ * - `threshold`: omitted means [`derec_library::protocol::DEFAULT_THRESHOLD`]. A
  *   `threshold` below `2` is rejected with `DEREC_CODE_INVALID_INPUT`.
  * - `unpair_ack`: `0` / `"required"` = Required, `1` / `"not_required"` =
  *   NotRequired; omitted means Required.
@@ -1979,7 +1965,7 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  * - `discovery_after_pairing`: whether a completed pairing with a helper
  *   sends it a Discovery request on its own; omitted means `false`.
  * - `timeouts`: the four waiting periods, in whole seconds. Each field is
- *   optional and omitted means the [`crate::protocol::types::Timeouts`]
+ *   optional and omitted means the [`derec_library::protocol::types::Timeouts`]
  *   default. `expired_channels` is the automatic removal of `Pending`
  *   channels; both of its fields are always sent, and when `enabled` is
  *   `false` the timeout is ignored by the library.
@@ -1988,7 +1974,7 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  * - `replica_id`: decimal-string `u64`, or absent/`null` for "no
  *   replica id".
  * - `auto_accept`: each flow is individually optional; an omitted flow
- *   takes [`crate::protocol::AutoAcceptPolicy::default()`]'s value.
+ *   takes [`derec_library::protocol::AutoAcceptPolicy::default()`]'s value.
  * - `parameter_range`: the bounds advertised during pair negotiation,
  *   mirroring [`derec_proto::ParameterRange`]. Optional object; every bound
  *   is optional, omitted means `0` ("no constraint"), and each may be a JSON
@@ -2096,7 +2082,7 @@ struct DeRecError derec_protocol_set_own_transports(struct DeRecProtocolHandle *
 
 /**
  * The lowest protocol version this device advertises as its minimum. See
- * [`crate::protocol::DeRecProtocol::effective_min_protocol_version`].
+ * [`derec_library::protocol::DeRecProtocol::effective_min_protocol_version`].
  *
  * # Safety
  *
@@ -2109,7 +2095,7 @@ struct DeRecProtocolVersionResult derec_protocol_effective_min_protocol_version(
 
 /**
  * Remove `Pending` channels older than `older_than_secs`. See
- * [`crate::protocol::DeRecProtocol::remove_expired_channels`] for the
+ * [`derec_library::protocol::DeRecProtocol::remove_expired_channels`] for the
  * semantics, including the strict `>` age boundary.
  *
  * # Safety
@@ -2124,7 +2110,7 @@ struct DeRecRemovedChannelsResult derec_protocol_remove_expired_channels(struct 
 
 /**
  * Start a new flow. `flow_kind` matches the constants in
- * [`crate::interop::ffi::protocol::flow`]. `params_json_*` is a UTF-8 JSON blob
+ * [`crate::ffi::protocol::flow`]. `params_json_*` is a UTF-8 JSON blob
  * shaped to the matching `*ParamsJson` struct in that module.
  *
  * # Safety
@@ -2140,7 +2126,7 @@ struct DeRecProtocolEventsResult derec_protocol_start(struct DeRecProtocolHandle
 
 /**
  * Process an inbound `DeRecMessage` envelope. See
- * [`crate::protocol::DeRecProtocol::process`]. On failure the result still
+ * [`derec_library::protocol::DeRecProtocol::process`]. On failure the result still
  * carries the events produced before it and the failing channel.
  *
  * # Safety
@@ -2155,7 +2141,7 @@ struct DeRecProtocolProcessResult derec_protocol_process(struct DeRecProtocolHan
 
 /**
  * Advance time-driven state without an inbound message. See
- * [`crate::protocol::DeRecProtocol::tick`].
+ * [`derec_library::protocol::DeRecProtocol::tick`].
  *
  * Intended for a scheduler — a timer, a cron job, a queue heartbeat —
  * in deployments where nothing else would ever evaluate timeouts. Safe
@@ -2170,10 +2156,10 @@ struct DeRecProtocolEventsResult derec_protocol_tick(struct DeRecProtocolHandle 
 
 /**
  * Accept a pending action from an `ActionRequired` event. See
- * [`crate::protocol::DeRecProtocol::accept`]. The `action_bytes` blob
+ * [`derec_library::protocol::DeRecProtocol::accept`]. The `action_bytes` blob
  * is the exact payload the caller received in the event — the FFI
  * wire format is the encoding produced by
- * [`crate::protocol::utils::pending_action_wire::serialize`].
+ * [`crate::pending_action_wire::serialize`].
  *
  * # Safety
  *
@@ -2187,7 +2173,7 @@ struct DeRecProtocolEventsResult derec_protocol_accept(struct DeRecProtocolHandl
 
 /**
  * Reject a pending action from an `ActionRequired` event. See
- * [`crate::protocol::DeRecProtocol::reject`]. `status` matches
+ * [`derec_library::protocol::DeRecProtocol::reject`]. `status` matches
  * `derec_proto::StatusEnum` and `memo_ptr`/`memo_len` is an optional
  * UTF-8 string body (`memo_len == 0` for absent); a memo that is not UTF-8
  * is `DEREC_CODE_FFI_BAD_UTF8`.
@@ -2207,7 +2193,7 @@ struct DeRecError derec_protocol_reject(struct DeRecProtocolHandle *handle,
 
 /**
  * Rebuild this protocol's `secret_id` namespace from a recovered
- * `Secret`. See [`crate::protocol::DeRecProtocol::restore`] for the
+ * `Secret`. See [`derec_library::protocol::DeRecProtocol::restore`] for the
  * full contract and error semantics.
  *
  * `params_json_*` is a UTF-8 JSON blob of the shape:
@@ -2236,9 +2222,9 @@ struct DeRecError derec_protocol_reject(struct DeRecProtocolHandle *handle,
  *
  * `version` is the recovered version and `newest_version` the newest one any
  * helper reported, both required; see
- * [`DeRecProtocol::restore`](crate::protocol::DeRecProtocol::restore).
+ * [`DeRecProtocol::restore`](derec_library::protocol::DeRecProtocol::restore).
  *
- * Field names mirror `SecretWire` in `protocol/events/wire/mod.rs` — the
+ * Field names mirror `SecretWire` in `interop/src/events_wire/mod.rs` — the
  * same shape `SecretRecovered` carries, so the `secret` of that event can
  * be passed back unchanged. `channel_id` and `replica_id` are required
  * decimal `u64` strings; an absent, empty, or malformed id is rejected.
@@ -2278,7 +2264,7 @@ struct DeRecProtocolRestoreResult derec_protocol_restore(struct DeRecProtocolHan
 
 /**
  * Derive the human-readable fingerprint for a paired channel. See
- * [`crate::protocol::DeRecProtocol::get_fingerprint`].
+ * [`derec_library::protocol::DeRecProtocol::get_fingerprint`].
  *
  * # Safety
  *
@@ -2292,11 +2278,11 @@ struct DeRecProtocolFingerprintResult derec_protocol_get_fingerprint(struct DeRe
 
 /**
  * Verify a fingerprint against the channel's locally-derived one. See
- * [`crate::protocol::DeRecProtocol::verify_fingerprint`].
+ * [`derec_library::protocol::DeRecProtocol::verify_fingerprint`].
  *
  * Success means the comparison matched and the channel is confirmed. Every
  * other outcome is an error envelope; a mismatch is
- * [`DEREC_CODE_FINGERPRINT_MISMATCH`](crate::interop::ffi::error::DEREC_CODE_FINGERPRINT_MISMATCH),
+ * [`DEREC_CODE_FINGERPRINT_MISMATCH`](crate::ffi::error::DEREC_CODE_FINGERPRINT_MISMATCH),
  * after which a `Pending` pairing has been revoked. There is no verdict to
  * read apart from the envelope, so a caller cannot mistake a failure for a
  * match.
@@ -2322,7 +2308,7 @@ struct DeRecError derec_protocol_verify_fingerprint(struct DeRecProtocolHandle *
 
 /**
  * Generate an out-of-band contact message used to bootstrap pairing.
- * See [`crate::protocol::DeRecProtocol::create_contact`].
+ * See [`derec_library::protocol::DeRecProtocol::create_contact`].
  *
  * `has_channel_id == 0` lets the library mint the channel id; `1`
  * supplies it via `channel_id`.
@@ -2345,12 +2331,12 @@ struct DeRecProtocolCreateContactResult derec_protocol_create_contact(struct DeR
  * Decode the `endpoints` buffer a [`TransportCallbacks::send`] call
  * receives into a UTF-8 JSON array of `{"protocol": "...", "uri": "..."}`
  * objects, order preserved. `protocol` is the name
- * [`crate::interop::ffi::protocol_names::derec_transport_protocol_name`] gives the
+ * [`crate::ffi::protocol_names::derec_transport_protocol_name`] gives the
  * discriminant, the same endpoint shape the WASM SDKs hand to their
  * transport's `send`. An entry with an unknown protocol discriminant, or a
  * malformed buffer, is an error rather than a guessed name.
  *
- * Release `bytes` with [`crate::interop::ffi::common::derec_free_buffer`].
+ * Release `bytes` with [`crate::ffi::common::derec_free_buffer`].
  *
  * # Safety
  *
@@ -2491,7 +2477,7 @@ struct RecoverFromShareResponsesResult recover_from_share_responses(const uint8_
                                                                     uint32_t version);
 
 /**
- * A fresh replica identity. See [`crate::generate_replica_id`]: the caller
+ * A fresh replica identity. See [`derec_library::generate_replica_id`]: the caller
  * persists it once per device and passes the same value on every protocol
  * init. Never `0`.
  */
@@ -2503,13 +2489,13 @@ uint64_t derec_generate_replica_id(void);
  * `deprecated_below`, `key_rotation`, `replica_id`) to its key string.
  *
  * Returns an owned, NUL-terminated string; the caller releases it with
- * [`derec_free_string`](crate::interop::ffi::common::derec_free_string).
+ * [`derec_free_string`](crate::ffi::common::derec_free_string).
  */
 char *derec_reserved_keys(void);
 
 /**
  * Splits `secret_data` into one committed share per weighted channel; see
- * [`crate::primitives::sharing::request::split`] for the weight and threshold
+ * [`derec_library::primitives::sharing::request::split`] for the weight and threshold
  * rules. Channels are given as the aligned `channels_ptr` / `weights_ptr`
  * arrays described in the module-level "Weighted channels" section; the
  * result does not depend on the order they are listed in.

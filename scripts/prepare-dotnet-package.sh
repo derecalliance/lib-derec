@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/build-env.sh"
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-LIBRARY_DIR="$ROOT_DIR/library"
+INTEROP_DIR="$ROOT_DIR/interop"
 WORKSPACE_TARGET_DIR="$ROOT_DIR/target"
 VERSION="$("$ROOT_DIR/scripts/get-version.sh")"
 
@@ -64,7 +64,8 @@ stage_target() {
 
   # Every target is built with `--target`, so its artifact always lands in the
   # target-triple subdirectory (never the host default `target/release`).
-  local source_lib="$WORKSPACE_TARGET_DIR/$rust_target/release/$libname"
+  # The crate builds as `derec_interop`; the SDK loads it as `derec_library`.
+  local source_lib="$WORKSPACE_TARGET_DIR/$rust_target/release/${libname/derec_library/derec_interop}"
 
   local runtime_dir="$RUNTIMES_DIR/$rid/native"
 
@@ -74,7 +75,7 @@ stage_target() {
   fi
 
   mkdir -p "$runtime_dir"
-  cp "$source_lib" "$runtime_dir/"
+  cp "$source_lib" "$runtime_dir/$libname"
 
   echo "Staged $libname -> runtimes/$rid/native/"
 }
@@ -99,7 +100,7 @@ main() {
   rm -f "$DOTNET_PKG_DIR"/bin/Release/*.nupkg
   rm -f "$DOTNET_PKG_DIR"/bin/Release/*.snupkg
 
-  cd "$LIBRARY_DIR"
+  cd "$INTEROP_DIR"
 
   for entry in "${TARGETS[@]}"; do
     IFS="|" read -r rust_target rid libname <<< "$entry"

@@ -1,6 +1,6 @@
 [package]
 name = "derec-types"
-version = "1.0.0-alpha.3"
+version = "1.0.0-alpha.4"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -19,7 +19,7 @@ include = [
 ]
 
 [dependencies]
-derec-proto = { version = "1.0.0-alpha.3", path = "../protobufs" }
+derec-proto = { version = "1.0.0-alpha.4", path = "../protobufs" }
 prost = "0.14.4"
 serde = { version = "1.0.229", features = ["derive"] }
 subtle = "2.6.1"

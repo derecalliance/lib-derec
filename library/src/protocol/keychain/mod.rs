@@ -46,4 +46,5 @@
 mod ring;
 
 pub(crate) use derec_primitives::keychain::FORWARD_JUMP_LIMIT;
-pub(crate) use ring::{KeyRingChain, Lookup};
+pub use ring::KeyRingChain;
+pub(crate) use ring::Lookup;

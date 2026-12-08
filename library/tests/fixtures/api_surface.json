@@ -1355,7 +1355,7 @@
     },
     {
       "what": "PairingParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "PairingParamsJson",
       "dotnet": "PairingParams",
       "go": "PairingParams",
@@ -1363,7 +1363,7 @@
     },
     {
       "what": "DiscoveryParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "DiscoveryParamsJson",
       "dotnet": "DiscoveryParams",
       "go": "DiscoveryParams",
@@ -1371,7 +1371,7 @@
     },
     {
       "what": "ProtectSecretParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "ProtectSecretParamsJson",
       "dotnet": "ProtectSecretParams",
       "go": "ProtectSecretParams",
@@ -1379,7 +1379,7 @@
     },
     {
       "what": "UserSecret",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "UserSecretJson",
       "dotnet": "UserSecret",
       "go": "UserSecret",
@@ -1387,7 +1387,7 @@
     },
     {
       "what": "VerifySharesParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "VerifySharesParamsJson",
       "dotnet": "VerifySharesParams",
       "go": "VerifySharesParams",
@@ -1395,7 +1395,7 @@
     },
     {
       "what": "RecoverSecretParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "RecoverSecretParamsJson",
       "dotnet": "RecoverSecretParams",
       "go": "RecoverSecretParams",
@@ -1403,7 +1403,7 @@
     },
     {
       "what": "UnpairParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "UnpairParamsJson",
       "dotnet": "UnpairParams",
       "go": "UnpairParams",
@@ -1411,7 +1411,7 @@
     },
     {
       "what": "UpdateChannelInfoParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "UpdateChannelInfoParamsJson",
       "dotnet": "UpdateChannelInfoParams",
       "go": "UpdateChannelInfoParams",
@@ -1419,7 +1419,7 @@
     },
     {
       "what": "TransportProtocolParam",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "TransportProtocolJson",
       "dotnet": "TransportProtocolDto",
       "go": "TransportProtocolParam",
@@ -1435,7 +1435,7 @@
     },
     {
       "what": "UnpairReplicaParams",
-      "rust_file": "library/src/interop/ffi/protocol/flow.rs",
+      "rust_file": "interop/src/ffi/protocol/flow.rs",
       "rust": "Params",
       "dotnet": "UnpairReplicaParams",
       "go": "UnpairReplicaParams",

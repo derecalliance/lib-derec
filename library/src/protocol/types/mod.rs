@@ -24,7 +24,7 @@ mod pairing_key_material;
 mod replica_payload;
 mod restore;
 pub mod secret;
-#[cfg(any(feature = "serde", target_arch = "wasm32"))]
+#[cfg(feature = "serde")]
 #[deprecated(
     since = "1.0.0-alpha.2",
     note = "import `StateItemRecord`, `StateKeyRecord` and `ReplicaDiscoveryReport` from \
@@ -41,7 +41,7 @@ pub use derec_types::models::{
     ReplicaFilter, ReplicaMember, ReplicaRole, SecretKind, SecretValue, Share, SharingRoundState,
     StateItem, StateKey, StateKind, UserSecrets,
 };
-#[cfg(any(feature = "serde", target_arch = "wasm32"))]
+#[cfg(feature = "serde")]
 pub use derec_types::models::{ReplicaDiscoveryReport, StateItemRecord, StateKeyRecord};
 pub(crate) use pairing_key_material::PairingKeyMaterialExt;
 pub use replica_payload::{ChannelShare, ReplicaSecretPayload};

@@ -96,7 +96,7 @@ func u32Ptr(s []uint32) *uint32 {
 
 // ProtectSecret splits secretData across channelIDs at the given threshold,
 // returning the committed shares in the wire format documented at
-// library/src/interop/ffi/sharing.rs: a length-prefixed sequence of (channel_id,
+// interop/src/ffi/sharing.rs: a length-prefixed sequence of (channel_id,
 // serialized CommittedDeRecShare) entries sorted by channel id.
 //
 // channelIDs and weights are two aligned slices: weights[i] is the number of

@@ -8,7 +8,7 @@
  * and every `produce_*` / `process_*` that takes a message takes the same.
  * Go and .NET decode those with generated protobuf bindings; this SDK has
  * none, so it goes through `derec_decode_message_json` /
- * `derec_encode_message_json` instead (`library/src/interop/ffi/message_json.rs`),
+ * `derec_encode_message_json` instead (`interop/src/ffi/message_json.rs`),
  * which re-emits each message as the JSON mirror the WASM SDKs already
  * surface. The wire format therefore stays a single Rust-side decision — this
  * file only changes representation.

@@ -13,9 +13,6 @@ use crate::protocol::{
 };
 use crate::types::ChannelId;
 
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 
 impl<

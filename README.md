@@ -26,6 +26,7 @@ lib-derec/
 ├── types          # Data types and store/transport traits shared by every layer
 ├── primitives     # Stateless producers and readers for every protocol message
 ├── library        # Main SDK exposed to application developers
+├── interop        # C ABI and WebAssembly bindings every other SDK is built from (not published)
 ├── smoke-tests/      # End-to-end tests for every SDK
 ├── packages/      # Package wrappers for each SDK supported
 ```

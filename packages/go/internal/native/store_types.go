@@ -626,7 +626,7 @@ func containsStatus(haystack []ChannelStatus, needle ChannelStatus) bool {
 // payload reaches the React Native bridge, where JavaScript's JSON.parse
 // cannot hold a u64: an id above 2^53 is silently rounded, and a by-id filter
 // then matches nothing. See `encode_filter` in
-// `library/src/interop/ffi/protocol/stores.rs`.
+// `interop/src/ffi/protocol/stores.rs`.
 type filterWire struct {
 	IDs     []string        `json:"ids"`
 	Status  []ChannelStatus `json:"status"`

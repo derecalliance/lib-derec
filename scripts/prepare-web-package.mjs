@@ -10,6 +10,7 @@ const __dirname = path.dirname(__filename);
 // repo-root/scripts -> repo-root
 const repoRoot = path.resolve(__dirname, "..");
 const libraryRoot = path.join(repoRoot, "library");
+const interopRoot = path.join(repoRoot, "interop");
 
 const pkgDir = path.join(libraryRoot, "target", "pkg-web");
 const generatedPackageJsonPath = path.join(pkgDir, "package.json");
@@ -78,8 +79,17 @@ function buildWasm(target, outDir) {
   console.log(`Building wasm with wasm-pack --target ${target}`);
   execFileSync(
     "wasm-pack",
-    ["build", "--release", "--out-dir", path.join("target", outDir), "--target", target],
-    { cwd: libraryRoot, stdio: "inherit", env: { ...process.env, RUSTFLAGS: buildRustFlags() } }
+    [
+      "build",
+      "--release",
+      "--out-dir",
+      path.join(libraryRoot, "target", outDir),
+      "--out-name",
+      "derec_library",
+      "--target",
+      target,
+    ],
+    { cwd: interopRoot, stdio: "inherit", env: { ...process.env, RUSTFLAGS: buildRustFlags() } }
   );
 }
 

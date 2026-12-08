@@ -28,7 +28,7 @@ type transportSender interface {
 type Endpoint = TransportEndpoint
 
 // TransportCallbacks mirrors #[repr(C)] struct TransportCallbacks in
-// library/src/interop/ffi/protocol/stores.rs field-for-field. Unlike the five
+// interop/src/ffi/protocol/stores.rs field-for-field. Unlike the five
 // store callbacks, there is no FreeBuffer field — send has no out buffer.
 type TransportCallbacks struct {
 	UserData uintptr

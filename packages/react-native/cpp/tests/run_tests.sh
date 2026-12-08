@@ -18,9 +18,9 @@ if [[ "$(uname -s)" == "Darwin" && -z "${SDKROOT:-}" ]] && command -v xcrun >/de
 fi
 
 # Host build of the Rust staticlib so the C++ tests can link the real ABI.
-(cd "$ROOT" && cargo build --release --features ffi)
+(cd "$ROOT" && cargo build --release -p derec-interop --features ffi)
 
-LIB="$ROOT/target/release/libderec_library.a"
+LIB="$ROOT/target/release/libderec_interop.a"
 
 status=0
 for src in "$HERE"/*Test.cpp; do

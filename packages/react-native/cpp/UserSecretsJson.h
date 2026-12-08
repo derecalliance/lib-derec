@@ -15,7 +15,7 @@ namespace derec {
 facebook::jsi::Value jsonParseUtf8(facebook::jsi::Runtime& rt, const uint8_t* bytes, size_t len);
 
 /// A JS `UserSecrets` object as the `UserSecretsRecord` wire JSON
-/// (`library/src/interop/ffi/protocol/stores.rs`).
+/// (`interop/src/ffi/protocol/stores.rs`).
 std::vector<uint8_t> userSecretsToWire(facebook::jsi::Runtime& rt,
                                        const facebook::jsi::Object& src);
 

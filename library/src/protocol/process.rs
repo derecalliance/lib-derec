@@ -20,8 +20,6 @@ use crate::derec_message;
 use crate::extensions::channel_store::ChannelStoreExt as _;
 use crate::extensions::derec_message::DeRecMessageExt as _;
 use crate::extensions::secret_store::SecretStoreExt as _;
-#[cfg(target_arch = "wasm32")]
-use crate::interop::wasm::now_secs;
 use crate::protocol::types::PairingKeyMaterialExt;
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
 use crate::protocol::{
@@ -30,7 +28,6 @@ use crate::protocol::{
 };
 use crate::protocol_version::{self, ProtocolVersion};
 use crate::types::{ChannelId, ChannelKey};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::utils::now_secs;
 use crate::{Error, Result};
 use derec_primitives::utils::verify_protocol_version;

@@ -2940,7 +2940,7 @@ export type DeRecErrorCategory =
 /**
  * Every code `derec_error_code_name` can return, plus the WASM-marshalling
  * codes this binding raises itself before a value reaches the library (see
- * `library/src/interop/wasm/**\/*.rs`'s `js_error` call sites) — rejecting a
+ * `interop/src/wasm/**\/*.rs`'s `js_error` call sites) — rejecting a
  * malformed argument shape, a bad flow kind, or a value that will not fit a
  * `u64`.
  */
