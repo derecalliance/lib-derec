@@ -9,7 +9,7 @@ Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
 
-### 1.0.0-alpha.4 (unreleased)
+### 1.0.0-alpha.4
 
 - **Changed: the SDK bindings move out of `derec-library` into
   `derec-interop`.** *(Rust only; breaking for Rust code that used
