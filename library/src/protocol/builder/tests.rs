@@ -12,6 +12,7 @@ use crate::protocol::tests::{
     NoopTransport,
 };
 use crate::protocol::types::SecretValue;
+use crate::protocol::{DeRecStores, IntoDeRecStores};
 use derec_proto::Protocol;
 use std::future;
 use std::time::Duration;
@@ -1476,6 +1477,41 @@ fn with_stores_builds_like_the_five_setters() {
             assert!(matches!(pairing_contact, SecretValue::PairingContact(_)));
         }
     });
+}
+
+/// A type other than [`DeRecStores`] that implements [`IntoDeRecStores`]
+/// is accepted by `with_stores` with no other store setter.
+#[test]
+fn with_stores_accepts_a_custom_into_derec_stores() {
+    struct Bundle;
+
+    impl IntoDeRecStores for Bundle {
+        type Channels = InMemChannelStore;
+        type Shares = InMemShareStore;
+        type Secrets = InMemSecretStore;
+        type UserSecrets = InMemUserSecretStore;
+        type State = InMemStateStore;
+
+        fn into_stores(
+            self,
+        ) -> DeRecStores<Self::Channels, Self::Shares, Self::Secrets, Self::UserSecrets, Self::State>
+        {
+            DeRecStores {
+                channels: InMemChannelStore::default(),
+                shares: InMemShareStore::default(),
+                secrets: InMemSecretStore::default(),
+                user_secrets: InMemUserSecretStore::default(),
+                state: InMemStateStore,
+            }
+        }
+    }
+
+    DeRecProtocolBuilder::new(0)
+        .with_stores(Bundle)
+        .with_transport(NoopTransport)
+        .with_own_transports(["https://owner.example/derec"])
+        .build()
+        .expect("build from a custom bundle");
 }
 
 /// Calling `with_stores` and then an individual setter replaces only

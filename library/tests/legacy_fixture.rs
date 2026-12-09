@@ -3,7 +3,7 @@
 
 //! `fixtures/legacy_messages.json` holds a message the 0.0.11 release
 //! produced. It is accepted while the minimum protocol version admits 0.0,
-//! and ignored unread once the minimum is 0.1. Every SDK smoke suite runs the
+//! and ignored unread once the minimum is 0.1. Every SDK e2e suite runs the
 //! same two cases through its own binding.
 
 #[path = "support/protocol_doubles.rs"]

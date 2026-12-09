@@ -6,7 +6,8 @@ members = [
     "primitives",
     "library",
     "interop",
+    "plugins/postgres-sqlx",
     "protobufs",
-    "smoke-tests/rust",
-    "smoke-tests/grpc",
+    "e2e-tests/rust",
+    "e2e-tests/grpc",
 ]

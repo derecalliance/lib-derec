@@ -926,7 +926,7 @@ func TestSetCommunicationInfo_EmptyMap(t *testing.T) {
 // *derec.Error rather than crashing. The full get→verify round trip
 // needs a genuinely paired channel, which this unit test cannot set up
 // without driving the pairing flow end to end — that's covered by the
-// Task 9 smoke test.
+// Task 9 e2e test.
 func TestGetFingerprint_UnpairedChannel(t *testing.T) {
 	p := newTestProtocol(t)
 	_, err := p.GetFingerprint(42)

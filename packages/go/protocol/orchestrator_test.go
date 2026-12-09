@@ -383,10 +383,10 @@ func TestOrchestrator_PairingAndProtectSecret_EndToEnd(t *testing.T) {
 
 	// Now distribute a secret to both paired Helpers.
 	secretData := []byte("super-secret-value")
-	description := "smoke-test distribution"
+	description := "e2e-test distribution"
 	protectEvents, err := owner.protocol.Start(FlowKindProtectSecret, ProtectSecretParams{
 		Secrets: []UserSecret{
-			{ID: []byte{1, 2, 3}, Name: "smoke-test secret", Data: secretData},
+			{ID: []byte{1, 2, 3}, Name: "e2e-test secret", Data: secretData},
 		},
 		Description: &description,
 	})

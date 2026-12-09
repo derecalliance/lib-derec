@@ -56,23 +56,6 @@ pub struct BuilderSlotMissingMarker;
 
 pub struct BuilderSlotSetMarker<T>(T);
 
-/// The five stores [`DeRecProtocolBuilder::build`] requires, bundled for
-/// [`DeRecProtocolBuilder::with_stores`].
-///
-/// Each field matches the store its corresponding `with_*_store` setter
-/// takes: `channels` is [`with_channel_store`](DeRecProtocolBuilder::with_channel_store),
-/// `shares` is [`with_share_store`](DeRecProtocolBuilder::with_share_store),
-/// `secrets` is [`with_secret_store`](DeRecProtocolBuilder::with_secret_store),
-/// `user_secrets` is [`with_user_secret_store`](DeRecProtocolBuilder::with_user_secret_store),
-/// and `state` is [`with_state_store`](DeRecProtocolBuilder::with_state_store).
-pub struct DeRecStores<Cs, Sh, Ss, Us, St> {
-    pub channels: Cs,
-    pub shares: Sh,
-    pub secrets: Ss,
-    pub user_secrets: Us,
-    pub state: St,
-}
-
 /// Typestate builder for [`DeRecProtocol`].
 ///
 /// Call each store/transport setter, then [`build`](DeRecProtocolBuilder::build).
@@ -103,7 +86,8 @@ pub struct DeRecStores<Cs, Sh, Ss, Us, St> {
 ///
 /// The five store setters can be replaced by one
 /// [`with_stores`](DeRecProtocolBuilder::with_stores) call taking a
-/// [`DeRecStores`] bundle.
+/// [`DeRecStores`](crate::protocol::DeRecStores) bundle, or any other
+/// [`IntoDeRecStores`](crate::protocol::IntoDeRecStores) implementor.
 pub struct DeRecProtocolBuilder<
     ChannelStore,
     ShareStore,

@@ -2241,7 +2241,7 @@ queue, custom relay, …).
 > on a build-dependency and pass `descriptor::transport_descriptor()` to
 > `compile_fds`; the [`derec-proto`
 > README](https://docs.rs/crate/derec-proto/latest) has the full recipe and
-> `smoke-tests/grpc` is a complete worked reference. No `.proto` file or
+> `e2e-tests/grpc` is a complete worked reference. No `.proto` file or
 > include path is involved. New transports can be added by extending the
 > protobuf enum.
 

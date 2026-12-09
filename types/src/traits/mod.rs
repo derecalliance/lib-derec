@@ -12,6 +12,7 @@ mod channel_store;
 mod secret_store;
 mod share_store;
 mod state_store;
+mod stores;
 mod transport;
 mod user_secret_store;
 
@@ -22,5 +23,6 @@ pub use channel_store::{ChannelStoreFuture, DeRecChannelStore};
 pub use secret_store::{DeRecSecretStore, SecretStoreFuture};
 pub use share_store::{DeRecShareStore, ShareStoreFuture};
 pub use state_store::{DeRecStateStore, StateStoreFuture};
+pub use stores::{DeRecStores, IntoDeRecStores};
 pub use transport::{DeRecTransport, TransportFuture};
 pub use user_secret_store::DeRecUserSecretStore;

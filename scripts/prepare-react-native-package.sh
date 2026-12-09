@@ -286,7 +286,7 @@ stage_package() {
   mkdir -p "$STAGE_DIR"
 
   # `cpp/tests` is a host-only harness and `android/build` / `android/.cxx`
-  # are Gradle output that the smoke app refills on every run; excluding them
+  # are Gradle output that the e2e app refills on every run; excluding them
   # here is what keeps the tarball at ~50 MB instead of ~720 MB.
   rsync -a "$PKG_DIR/lib/" "$STAGE_DIR/lib/"
   rsync -a "$PKG_DIR/src/" "$STAGE_DIR/src/"

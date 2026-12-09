@@ -234,7 +234,7 @@ func (m *mockTransport) Send(endpoints []Endpoint, message []byte) error {
 
 var _ Transport = (*mockTransport)(nil)
 
-// --- Behavioral smoke tests through the interface values (not the
+// --- Behavioral e2e tests through the interface values (not the
 // concrete mock types) — proves the interfaces are usable end to end, not
 // just structurally satisfiable.
 

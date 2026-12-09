@@ -731,7 +731,7 @@ using DeRec.Library;
 using DeRec.Library.Orchestrator;
 using DeRec.Library.Primitives;
 
-// Your store implementations; smoke-tests/dotnet/InMemoryStores.cs has
+// Your store implementations; e2e-tests/dotnet/InMemoryStores.cs has
 // in-memory ones to copy.
 var channelStore = new InMemoryChannelStore();
 var shareStore   = new InMemoryShareStore();
@@ -1075,7 +1075,7 @@ App-side responsibilities (mirrors the other SDKs):
 
 - Implement the five stores and `ITransport` (see
   [Store interfaces](#store-interfaces)) with persistent backends. The library ships none: the in-memory stores
-  in `smoke-tests/dotnet/InMemoryStores.cs` are a starting point to copy.
+  in `e2e-tests/dotnet/InMemoryStores.cs` are a starting point to copy.
 - Run a reachable endpoint. Delivery is push-only: a reply produced by
   `ProcessAsync` goes out through `ITransport`, addressed to the peer, and
   is never returned to the caller. Recommended HTTP conventions (not

@@ -1,13 +1,44 @@
 # Changelog
 
 Notable changes to `derec-library`, `derec-proto`, `derec-cryptography`,
-`derec-types` and `derec-primitives`, and to the .NET, Go, Node, React
+`derec-types`, `derec-primitives` and `derec-postgres-sqlx`, and to the .NET, Go, Node, React
 Native and web SDKs built on them. The SDKs are built from `derec-interop`,
 a crate in this repository that is not published.
 
 Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
+
+### 1.0.0-alpha.5
+
+- **Added: `derec-postgres-sqlx`, Postgres implementations of the five
+  stores.** *(Rust only)*
+
+  `PostgresStores` connects to Postgres through sqlx, applies the schema
+  with `run_migrations` (or from the shipped `.sql` files at deploy time),
+  and implements `IntoDeRecStores`, so it goes straight to
+  `DeRecProtocolBuilder::with_stores`. Key material is stored unencrypted;
+  protection at rest is the application's responsibility.
+
+- **Added: `IntoDeRecStores`, and `with_stores` accepts any implementor.**
+  *(Rust only)*
+
+  `DeRecProtocolBuilder::with_stores` now takes any type that implements
+  the new `IntoDeRecStores` trait, so a storage backend that owns all five
+  stores can be passed as one value. `DeRecStores` implements it as the
+  identity, so existing `with_stores(DeRecStores { .. })` calls compile
+  unchanged. `DeRecStores` and `IntoDeRecStores` are defined in
+  `derec-types` and re-exported at `derec_library::protocol`, the same path
+  `DeRecStores` already had.
+
+- **Changed: `smoke-tests/` is now `e2e-tests/`.** *(repository only; no
+  published API changes)*
+
+  The end-to-end suites keep their content and move folder. The `make`
+  targets `_smoke` and `_smoke-rust` become `_e2e` and `_e2e-rust`, and the
+  Rust suite crates are renamed to `derec-*-e2e-test`. A new
+  `e2e-tests/postgres-sqlx` suite runs the Postgres flows through
+  `derec-postgres-sqlx` against its own Postgres container.
 
 ### 1.0.0-alpha.4
 

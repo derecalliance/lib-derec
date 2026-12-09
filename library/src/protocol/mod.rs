@@ -211,15 +211,15 @@ pub(crate) mod sweeps;
 pub(crate) mod tests;
 
 pub(crate) use crate::types::ChannelKey;
-pub use builder::{DEFAULT_THRESHOLD, DeRecProtocolBuilder, DeRecStores};
+pub use builder::{DEFAULT_THRESHOLD, DeRecProtocolBuilder};
 pub use config::KeyRotation;
 pub use derec_primitives::keychain::ChannelKeyDerive;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 pub use derec_types::traits::{
     ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
-    DeRecTransport, DeRecUserSecretStore, SecretStoreFuture, ShareStoreFuture, StateStoreFuture,
-    TransportFuture,
+    DeRecStores, DeRecTransport, DeRecUserSecretStore, IntoDeRecStores, SecretStoreFuture,
+    ShareStoreFuture, StateStoreFuture, TransportFuture,
 };
 pub use error::{
     ChannelStoreError, ProcessError, Refusal, SecretStoreError, ShareStoreError, StateStoreError,

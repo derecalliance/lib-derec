@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// TestBuildCallbacks_PopulatesAllSixStructs is a smoke test that
+// TestBuildCallbacks_PopulatesAllSixStructs is a e2e test that
 // buildCallbacks wires every field of every *Callbacks struct to a
 // non-zero UserData (the storeHandle) and a non-zero fn-pointer address
 // (the purego.NewCallback result), matching every field

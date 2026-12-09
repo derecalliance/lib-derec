@@ -1,0 +1,39 @@
+[package]
+name = "derec-postgres-sqlx"
+version = "1.0.0-alpha.5"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "Postgres implementations of the DeRec protocol stores, built on sqlx."
+repository = "https://github.com/derecalliance/lib-derec"
+documentation = "https://docs.rs/derec-postgres-sqlx"
+homepage = "https://derec.org"
+readme = "README.md"
+keywords = ["derec", "recovery", "postgres", "sqlx", "secret-sharing"]
+
+include = [
+  "/src/**",
+  "/migrations/**",
+  "/Cargo.toml",
+  "/README.md",
+  "/LICENSE",
+]
+
+[dependencies]
+derec-proto = { version = "1.0.0-alpha.5", path = "../../protobufs" }
+derec-types = { version = "1.0.0-alpha.5", path = "../../types", features = ["serde"] }
+prost = "0.14.4"
+serde_json = "1.0.151"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros"] }
+thiserror = "2.0.19"
+tokio = { version = "1.53.1", features = ["sync"], default-features = false }
+
+[features]
+default = ["tls-rustls"]
+tls-rustls = ["sqlx/tls-rustls"]
+tls-native-tls = ["sqlx/tls-native-tls"]
+
+[dev-dependencies]
+derec-library = { path = "../../library" }
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1.24.0", features = ["v4"] }
