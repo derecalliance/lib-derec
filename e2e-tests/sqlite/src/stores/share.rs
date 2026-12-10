@@ -260,10 +260,6 @@ impl DeRecShareStore for SqliteShareStore {
         tx.commit().expect("remove_versions_many commit failed");
         Box::pin(std::future::ready(Ok(())))
     }
-
-    fn keep_version(&self, _: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        Box::pin(future::ready(Ok(version.saturating_sub(1))))
-    }
 }
 
 fn map_share_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Share> {

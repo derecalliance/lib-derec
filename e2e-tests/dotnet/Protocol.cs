@@ -82,8 +82,8 @@ internal static class Protocol
         RunChannelStatusRequiredOnDecodeTest();
         RunOrchestratorMaxSubsharesTest();
         RunHelperKeepVersionPrunesShareStoreTest();
-        RunOwnerKeepVersionAcrossMissedRoundTest();
-        RunInvalidKeepVersionFailsRoundTest();
+        RunOwnerKeepVersionAfterShortRoundTest();
+        RunSharingRoundThresholdMetDtoRoundTripTest();
         RunSupersededShareRequestTest();
         RunLegacyMessageMinProtocolVersionTest();
         RunShareStoreRefusalTest();
@@ -720,7 +720,9 @@ internal static class Protocol
 
     /// <summary>
     /// The SharingRound key the library encodes when it loads or removes a
-    /// round decodes here with the version of the round it saved.
+    /// round decodes here with the version of the round it saved. A closed
+    /// round keeps its row with its outcome; the next round that meets its
+    /// threshold removes it by key.
     /// </summary>
     private static void RunOrchestratorSharingRoundKeyTest()
     {
@@ -734,51 +736,60 @@ internal static class Protocol
         DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 12UL);
         owner.StateStore.RequestedKeys.Clear();
 
-        owner.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
-        {
-            Secrets = new[]
-            {
-                new UserSecret { Id = new byte[] { 0x02 }, Name = "keyed", Data = Encoding.UTF8.GetBytes("keyed-round") },
-            },
-            Description = "sharing round key",
-        }).GetAwaiter().GetResult();
-
-        var savedVersions = owner.StateStore.LoadAll(secretId, StateKind.SharingRound)
-            .Select(i => i.Version).ToHashSet();
-        if (savedVersions.Count == 0 || savedVersions.Contains(null))
-            throw new InvalidOperationException("ProtectSecret must save a versioned SharingRound row");
-
         var helpersByUri = new Dictionary<string, Node>
         {
             ["https://helper-a.example.com"] = helperA,
             ["https://helper-b.example.com"] = helperB,
         };
-        var completed = new List<DeRecEvent>();
-        foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
+        var savedVersions = new HashSet<uint?>();
+        List<DeRecEvent> Round(string data)
         {
-            var h = helpersByUri[uri];
-            var hEvents = h.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
-            if (!hEvents.OfType<ShareStoredEvent>().Any())
-                throw new InvalidOperationException($"{uri} did not emit ShareStored");
-            completed.AddRange(owner.Protocol.ProcessAndAcceptAllAsync(h.Transport.DrainOne())
-                .GetAwaiter().GetResult());
+            owner.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+            {
+                Secrets = new[]
+                {
+                    new UserSecret { Id = new byte[] { 0x02 }, Name = "keyed", Data = Encoding.UTF8.GetBytes(data) },
+                },
+                Description = "sharing round key",
+            }).GetAwaiter().GetResult();
+            savedVersions.UnionWith(owner.StateStore.LoadAll(secretId, StateKind.SharingRound).Select(i => i.Version));
+            var completed = new List<DeRecEvent>();
+            foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
+            {
+                var h = helpersByUri[uri];
+                var hEvents = h.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
+                if (!hEvents.OfType<ShareStoredEvent>().Any())
+                    throw new InvalidOperationException($"{uri} did not emit ShareStored");
+                completed.AddRange(owner.Protocol.ProcessAndAcceptAllAsync(h.Transport.DrainOne())
+                    .GetAwaiter().GetResult());
+            }
+            return completed;
         }
 
+        var first = Round("keyed-round-1");
+        if (savedVersions.Count == 0 || savedVersions.Contains(null))
+            throw new InvalidOperationException("ProtectSecret must save a versioned SharingRound row");
+        if (!first.OfType<SharingCompleteEvent>().Any())
+            throw new InvalidOperationException(
+                $"the round must complete once both helpers confirm; got [{string.Join(", ", first.Select(e => e.EventType))}]");
+        Console.WriteLine("  round completes after both confirmations  ✓");
+        var kept = owner.StateStore.LoadAll(secretId, StateKind.SharingRound).ToList();
+        if (kept.Count != 1 || kept[0].ThresholdMet != true)
+            throw new InvalidOperationException(
+                $"the closed round must keep its row with ThresholdMet=true; got [{string.Join(", ", kept)}]");
+        Console.WriteLine("  the closed round keeps its row with ThresholdMet=true  ✓");
+
+        Round("keyed-round-2");
         var roundKeys = owner.StateStore.RequestedKeys.Where(k => k.Kind == StateKind.SharingRound).ToList();
         if (roundKeys.Count == 0)
-            throw new InvalidOperationException("the library must load the SharingRound row by key");
+            throw new InvalidOperationException("the library must remove the superseded SharingRound row by key");
         foreach (var key in roundKeys)
         {
             if (key.Version is not uint v || !savedVersions.Contains(v))
                 throw new InvalidOperationException(
-                    $"SharingRound key must decode with the saved round's version {string.Join(",", savedVersions)}; got {key}");
+                    $"SharingRound key must decode with a saved round's version {string.Join(",", savedVersions)}; got {key}");
         }
-        Console.WriteLine($"  {roundKeys.Count} SharingRound key(s) decoded with version {string.Join(",", savedVersions)}  ✓");
-
-        if (!completed.OfType<SharingCompleteEvent>().Any())
-            throw new InvalidOperationException(
-                $"the round must complete once both helpers confirm; got [{string.Join(", ", completed.Select(e => e.EventType))}]");
-        Console.WriteLine("  round completes after both confirmations  ✓");
+        Console.WriteLine($"  {roundKeys.Count} SharingRound key(s) decoded with a saved version ({string.Join(",", savedVersions)})  ✓");
 
         Console.WriteLine("Orchestrator SharingRound key round-trip test passed.\n");
     }
@@ -1388,11 +1399,40 @@ internal static class Protocol
     }
 
     /// <summary>
+    /// Runs one ProtectSecret round and delivers every envelope; a helper in
+    /// <paramref name="refusing"/> refuses the share through its store.
+    /// Returns the owner's events and the envelope each helper received.
+    /// </summary>
+    private static (List<DeRecEvent> Events, Dictionary<string, byte[]> Sent) RunKeepRound(
+        Node owner, Dictionary<string, Node> helpersByUri, byte secretTag, int round, params string[] refusing)
+    {
+        StartKeepRound(owner, secretTag, round);
+        var events = new List<DeRecEvent>();
+        var sent = new Dictionary<string, byte[]>();
+        foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
+        {
+            sent[uri] = bytes;
+            var h = helpersByUri[uri];
+            h.ShareStore.RefuseSaves = refusing.Contains(uri);
+            try
+            {
+                h.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
+            }
+            finally
+            {
+                h.ShareStore.RefuseSaves = false;
+            }
+            events.AddRange(owner.Protocol.ProcessAndAcceptAllAsync(h.Transport.DrainOne()).GetAwaiter().GetResult());
+        }
+        return (events, sent);
+    }
+
+    /// <summary>
     /// A helper applies each request's <c>keepVersion</c> through
-    /// <see cref="IShareStore.RemoveVersions"/>. The owner's
-    /// <see cref="IShareStore.KeepVersion"/> keeps the previous version for
-    /// v1 to v3 and answers <c>2</c> for v4, so the v4 publish removes v3
-    /// and each helper ends up holding exactly v2 and v4.
+    /// <see cref="IShareStore.RemoveVersions"/>. Every round meets its
+    /// threshold, so the library keeps the previous version each time: the
+    /// v4 publish removes v2 and each helper ends up holding exactly v3 and
+    /// v4.
     /// </summary>
     private static void RunHelperKeepVersionPrunesShareStoreTest()
     {
@@ -1411,40 +1451,33 @@ internal static class Protocol
             ["https://helper-b.example.com"] = helperB,
         };
         for (var round = 1; round <= 4; round++)
-        {
-            owner.ShareStore.Keep = round == 4 ? 2u : null;
-            StartKeepRound(owner, 0x03, round);
-            foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
-            {
-                var h = helpersByUri[uri];
-                h.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
-                owner.Protocol.ProcessAndAcceptAllAsync(h.Transport.DrainOne()).GetAwaiter().GetResult();
-            }
-        }
+            RunKeepRound(owner, helpersByUri, 0x03, round);
 
         foreach (var h in new[] { helperA, helperB })
         {
             var versions = h.ShareStore.StoredVersions(secretId);
-            if (!versions.SequenceEqual(new uint[] { 2, 4 }))
+            if (!versions.SequenceEqual(new uint[] { 3, 4 }))
                 throw new InvalidOperationException(
-                    $"helper must keep exactly versions [2, 4]; got [{string.Join(", ", versions)}]");
-            if (!h.ShareStore.RemoveVersionsCalls.Any(c => c.SecretId == secretId && c.Versions.SequenceEqual(new uint[] { 3 })))
-                throw new InvalidOperationException("RemoveVersions must reach the app store with [3]");
+                    $"helper must keep exactly versions [3, 4]; got [{string.Join(", ", versions)}]");
+            if (!h.ShareStore.RemoveVersionsCalls.Any(c => c.SecretId == secretId && c.Versions.SequenceEqual(new uint[] { 2 })))
+                throw new InvalidOperationException("RemoveVersions must reach the app store with [2]");
         }
-        Console.WriteLine("  v4 with keepVersion 2 removed v3 via RemoveVersions on both helpers  ✓");
+        Console.WriteLine("  v4 with keepVersion 3 removed v2 via RemoveVersions on both helpers  ✓");
 
         Console.WriteLine("Helper keepVersion test passed.\n");
     }
 
     /// <summary>
-    /// The owner asks <see cref="IShareStore.KeepVersion"/> once per round
-    /// and sends its answer to every helper. v1 reaches both helpers, v2
-    /// reaches only HelperA, and v3 keeps v1: HelperA drops v2 and HelperB,
-    /// which never stored v2, keeps v1, so both hold exactly v1 and v3.
+    /// The library chooses <c>keepVersion</c> from the outcome of earlier
+    /// rounds. v1 meets its threshold; HelperB refuses v2, so v2's round
+    /// closes short of its threshold and the owner's state store keeps that
+    /// outcome in <see cref="StateItem.ThresholdMet"/>. v3 therefore carries
+    /// <c>keepVersion</c> 1: HelperA drops the v2 it stored, and both helpers
+    /// hold exactly v1 and v3.
     /// </summary>
-    private static void RunOwnerKeepVersionAcrossMissedRoundTest()
+    private static void RunOwnerKeepVersionAfterShortRoundTest()
     {
-        Console.WriteLine("=== Owner keepVersion across a missed round ===");
+        Console.WriteLine("=== Owner keepVersion after a round short of threshold ===");
 
         const ulong secretId = 0x6363UL;
         using var owner = MakeNode("Owner", "https://owner.example.com", new NodeOptions(SecretId: secretId));
@@ -1458,25 +1491,19 @@ internal static class Protocol
             ["https://helper-a.example.com"] = helperA,
             ["https://helper-b.example.com"] = helperB,
         };
-        for (var round = 1; round <= 3; round++)
-        {
-            owner.ShareStore.Keep = round == 1 ? 0u : 1u;
-            StartKeepRound(owner, 0x04, round);
-            foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
-            {
-                if (round == 2 && uri == "https://helper-b.example.com") continue;
-                var h = helpersByUri[uri];
-                h.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
-                owner.Protocol.ProcessAndAcceptAllAsync(h.Transport.DrainOne()).GetAwaiter().GetResult();
-            }
-        }
+        RunKeepRound(owner, helpersByUri, 0x04, 1);
 
-        var calls = owner.ShareStore.KeepVersionCalls.Where(c => c.SecretId == secretId).Select(c => c.Version).ToArray();
-        if (!calls.SequenceEqual(new uint[] { 1, 2, 3 }))
-            throw new InvalidOperationException(
-                $"KeepVersion must be asked once per round; got versions [{string.Join(", ", calls)}]");
-        Console.WriteLine("  KeepVersion asked once per round with the version being sent  ✓");
+        var (events, _) = RunKeepRound(owner, helpersByUri, 0x04, 2, "https://helper-b.example.com");
+        var complete = events.OfType<SharingCompleteEvent>().SingleOrDefault()
+            ?? throw new InvalidOperationException($"v2 must close its round; got [{string.Join(", ", events)}]");
+        if (complete.Version != 2 || complete.ThresholdMet)
+            throw new InvalidOperationException($"v2 must close with ThresholdMet=false; got {complete}");
+        var round2 = owner.StateStore.LoadAll(secretId, StateKind.SharingRound).SingleOrDefault(r => r.Version == 2);
+        if (round2?.ThresholdMet != false)
+            throw new InvalidOperationException($"the owner's state store must keep v2's round with ThresholdMet=false; got {round2}");
+        Console.WriteLine("  [Owner] HelperB refused v2 → SharingComplete(ThresholdMet=false), outcome kept in the state store  ✓");
 
+        RunKeepRound(owner, helpersByUri, 0x04, 3);
         foreach (var h in new[] { helperA, helperB })
         {
             var versions = h.ShareStore.StoredVersions(secretId);
@@ -1484,63 +1511,58 @@ internal static class Protocol
                 throw new InvalidOperationException(
                     $"helper must keep exactly versions [1, 3]; got [{string.Join(", ", versions)}]");
         }
-        Console.WriteLine("  both helpers hold exactly [1, 3] after the v3 round  ✓");
+        Console.WriteLine("  v3 carried keepVersion 1: both helpers hold exactly [1, 3]  ✓");
 
         Console.WriteLine("Owner keepVersion test passed.\n");
     }
 
     /// <summary>
-    /// A <c>keepVersion</c> equal to or greater than the version being
-    /// shared fails <c>start(ProtectSecret)</c> with
-    /// <see cref="DeRecCode.InvalidKeepVersion"/> before anything is sent.
+    /// A sharing round's <see cref="StateItem.ThresholdMet"/> crosses the
+    /// state-store boundary as the Rust record's <c>threshold_met</c>: a
+    /// closed round writes it as a JSON boolean and reads it back unchanged,
+    /// and an open round writes none, so a load then save never reopens or
+    /// closes a round.
     /// </summary>
-    private static void RunInvalidKeepVersionFailsRoundTest()
+    private static void RunSharingRoundThresholdMetDtoRoundTripTest()
     {
-        Console.WriteLine("=== Invalid keepVersion fails the round ===");
+        Console.WriteLine("=== SharingRound threshold_met DTO round trip ===");
 
-        const ulong secretId = 0x6464UL;
-        using var owner = MakeNode("Owner", "https://owner.example.com", new NodeOptions(SecretId: secretId));
-        using var helperA = MakeNode("HelperA", "https://helper-a.example.com", new NodeOptions(SecretId: secretId));
-        using var helperB = MakeNode("HelperB", "https://helper-b.example.com", new NodeOptions(SecretId: secretId));
-        DoOrchestratorPair(helperA, helperA.Transport, owner, owner.Transport, 41UL);
-        DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 42UL);
-
-        var helpersByUri = new Dictionary<string, Node>
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var dtoType = typeof(DeRecProtocol).GetNestedType("StateItemDto", System.Reflection.BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("DeRecProtocol.StateItemDto not found");
+        var toDto = typeof(DeRecProtocol).GetMethod("ToDto", flags, new[] { typeof(StateItem) })!;
+        var fromDto = typeof(DeRecProtocol).GetMethod("FromDto", flags, new[] { dtoType })!;
+        foreach (bool? met in new bool?[] { true, false, null })
         {
-            ["https://helper-a.example.com"] = helperA,
-            ["https://helper-b.example.com"] = helperB,
-        };
-        StartKeepRound(owner, 0x05, 1);
-        foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
-        {
-            var h = helpersByUri[uri];
-            h.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
-            owner.Protocol.ProcessAndAcceptAllAsync(h.Transport.DrainOne()).GetAwaiter().GetResult();
+            var item = StateItem.SharingRound(2, new ulong[] { 1 }, new ulong[] { 2 }, new ulong[] { 3 }, 100,
+                keepVersion: 1, threshold: 2, thresholdMet: met);
+            string written = JsonSerializer.Serialize(toDto.Invoke(null, new object[] { item }), dtoType, DeRecJsonOptions.Wire);
+            string expected = met switch
+            {
+                true => "\"threshold_met\":true",
+                false => "\"threshold_met\":false",
+                null => "",
+            };
+            if (met is null ? written.Contains("threshold_met") : !written.Contains(expected))
+                throw new InvalidOperationException($"threshold_met {met?.ToString() ?? "absent"} written as {written}");
+            var reread = (StateItem)fromDto.Invoke(null, new[] { JsonSerializer.Deserialize(written, dtoType, DeRecJsonOptions.Wire) })!;
+            if (reread.ThresholdMet != met)
+                throw new InvalidOperationException(
+                    $"ThresholdMet must round-trip ({met?.ToString() ?? "null"}); got {reread.ThresholdMet?.ToString() ?? "null"}");
+            string rewritten = JsonSerializer.Serialize(toDto.Invoke(null, new object[] { reread }), dtoType, DeRecJsonOptions.Wire);
+            if (rewritten != written)
+                throw new InvalidOperationException($"load then save changed the row: {written} -> {rewritten}");
         }
+        Console.WriteLine("  ThresholdMet true, false and absent round-trip through StateItemDto  ✓");
 
-        owner.ShareStore.Keep = 2;
-        int startCode = 0;
-        try
-        {
-            StartKeepRound(owner, 0x05, 2);
-        }
-        catch (DeRecException e)
-        {
-            startCode = e.Code;
-        }
-        if (startCode != DeRecCode.InvalidKeepVersion)
-            throw new InvalidOperationException($"keepVersion 2 for v2 must fail with InvalidKeepVersion, got code {startCode}");
-        if (owner.Transport.DrainAll().Count != 0)
-            throw new InvalidOperationException("a round with an invalid keepVersion must send nothing");
-        Console.WriteLine("  start(ProtectSecret) with keepVersion 2 for v2 fails with InvalidKeepVersion and sends nothing  ✓");
-
-        Console.WriteLine("Invalid keepVersion test passed.\n");
+        Console.WriteLine("SharingRound threshold_met DTO round trip passed.\n");
     }
 
     /// <summary>
     /// A helper that dropped v2 under v3's <c>keepVersion</c> does not store
     /// v2 again when v2's request is delivered once more: it is ignored as
-    /// <see cref="IgnoreReason.Superseded"/>, unanswered.
+    /// <see cref="IgnoreReason.Superseded"/>, unanswered. HelperB refuses v2,
+    /// so v2 falls short of its threshold and v3 keeps v1.
     /// </summary>
     private static void RunSupersededShareRequestTest()
     {
@@ -1552,30 +1574,20 @@ internal static class Protocol
         using var helperB = MakeNode("HelperB", "https://helper-b.example.com", new NodeOptions(SecretId: secretId));
         ulong channelA = DoOrchestratorPair(helperA, helperA.Transport, owner, owner.Transport, 63UL);
         DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 64UL);
-        owner.ShareStore.Keep = 0;
 
         var helpersByUri = new Dictionary<string, Node>
         {
             ["https://helper-a.example.com"] = helperA,
             ["https://helper-b.example.com"] = helperB,
         };
-        byte[]? v2ForA = null;
-        for (var round = 1; round <= 3; round++)
-        {
-            StartKeepRound(owner, 0x06, round);
-            foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
-            {
-                if (round == 2 && uri == "https://helper-a.example.com") v2ForA = bytes;
-                var h = helpersByUri[uri];
-                h.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
-                owner.Protocol.ProcessAndAcceptAllAsync(h.Transport.DrainOne()).GetAwaiter().GetResult();
-            }
-        }
-        if (v2ForA is null)
+        RunKeepRound(owner, helpersByUri, 0x06, 1);
+        var (_, sent) = RunKeepRound(owner, helpersByUri, 0x06, 2, "https://helper-b.example.com");
+        if (!sent.TryGetValue("https://helper-a.example.com", out var v2ForA))
             throw new InvalidOperationException("v2 was sent to helper-a");
-        if (!helperA.ShareStore.StoredVersions(secretId).SequenceEqual(new uint[] { 3 }))
+        RunKeepRound(owner, helpersByUri, 0x06, 3);
+        if (!helperA.ShareStore.StoredVersions(secretId).SequenceEqual(new uint[] { 1, 3 }))
             throw new InvalidOperationException(
-                $"helper-a must hold exactly [3]; got [{string.Join(", ", helperA.ShareStore.StoredVersions(secretId))}]");
+                $"helper-a must hold exactly [1, 3]; got [{string.Join(", ", helperA.ShareStore.StoredVersions(secretId))}]");
 
         var events = helperA.Protocol.ProcessAsync(v2ForA).GetAwaiter().GetResult();
         if (events.Count != 1
@@ -1584,11 +1596,11 @@ internal static class Protocol
             || ignored.ChannelId != channelA)
             throw new InvalidOperationException(
                 $"v2 delivered again must be MessageIgnored(Superseded); got [{string.Join(", ", events)}]");
-        if (!helperA.ShareStore.StoredVersions(secretId).SequenceEqual(new uint[] { 3 }))
-            throw new InvalidOperationException("helper-a must still hold exactly [3]");
+        if (!helperA.ShareStore.StoredVersions(secretId).SequenceEqual(new uint[] { 1, 3 }))
+            throw new InvalidOperationException("helper-a must still hold exactly [1, 3]");
         if (helperA.Transport.DrainAll().Count != 0)
             throw new InvalidOperationException("a superseded request is not answered");
-        Console.WriteLine("  [HelperA] v2 delivered after v3 → MessageIgnored(Superseded), still holds [3]  ✓");
+        Console.WriteLine("  [HelperA] v2 delivered after v3 → MessageIgnored(Superseded), still holds [1, 3]  ✓");
 
         Console.WriteLine("Superseded share request test passed.\n");
     }

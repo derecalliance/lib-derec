@@ -54,13 +54,22 @@ fn round_state(version: u32) -> SharingRoundState {
         pending: HashSet::from([ChannelId(1)]),
         confirmed: HashSet::from([ChannelId(2)]),
         failed: HashSet::new(),
-        pending_replicas: HashSet::from([ReplicaId(u64::MAX)]),
+        pending_replicas: HashSet::from([ReplicaId::new(u64::MAX).expect("non-zero replica id")]),
         synced_replicas: HashSet::new(),
         behind_replicas: HashSet::new(),
         started_at: 300,
         keep_version: Some(version.saturating_sub(1)),
         threshold: Some(3),
+        threshold_met: None,
     }
+}
+
+/// A round that closed, keeping only its outcome.
+fn closed_round(version: u32, threshold_met: bool) -> StateItem {
+    StateItem::SharingRound(Box::new(SharingRoundState {
+        threshold_met: Some(threshold_met),
+        ..round_state(version)
+    }))
 }
 
 fn round(version: u32) -> StateItem {
@@ -70,8 +79,8 @@ fn round(version: u32) -> StateItem {
 fn discovery() -> StateItem {
     StateItem::PendingReplicaDiscovery {
         local_version: 4,
-        pending: HashSet::from([ReplicaId(5)]),
-        reported: HashMap::from([(ReplicaId(6), 7)]),
+        pending: HashSet::from([ReplicaId::new(5).expect("non-zero replica id")]),
+        reported: HashMap::from([(ReplicaId::new(6).expect("non-zero replica id"), 7)]),
         started_at: 400,
     }
 }
@@ -107,6 +116,8 @@ async fn save_then_load_each_state_kind() {
         recovery(u64::MAX, u32::MAX),
         unpair(1),
         round(u32::MAX),
+        closed_round(7, true),
+        closed_round(8, false),
         discovery(),
     ];
     for item in &items {

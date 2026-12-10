@@ -158,6 +158,14 @@ impl PostgresStores {
             .execute(&mut *conn)
             .await
             .map_err(PostgresStoresError::Query)?;
+        // On an up-to-date schema the migrator's `IF NOT EXISTS` statements
+        // raise "already exists, skipping" notices, which sqlx logs on every
+        // start. This connection is closed below, so the setting never
+        // reaches the pool.
+        sqlx::query("SET client_min_messages TO warning")
+            .execute(&mut *conn)
+            .await
+            .map_err(PostgresStoresError::Query)?;
 
         // Applied versions this build does not ship are accepted, so an
         // older build can run this against a schema a newer build migrated.

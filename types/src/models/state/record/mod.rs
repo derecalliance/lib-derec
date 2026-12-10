@@ -104,7 +104,9 @@ impl From<&StateKey> for StateKeyRecord {
 ///   (stringified u64 unix-seconds), `keep_version` (the older version every
 ///   Helper was told to keep, a plain number; absent when the round sent no
 ///   share), `threshold` (the threshold the
-///   round split at, a plain number; absent when not recorded)
+///   round split at, a plain number; absent when not recorded),
+///   `threshold_met` (the round's outcome, a boolean; absent while the
+///   round is open)
 /// - `4` = PendingReplicaDiscovery — `local_version`, `started_at`,
 ///   `pending_replicas`, `reported`
 ///
@@ -168,6 +170,11 @@ pub struct StateItemRecord {
     /// round is judged against the builder's threshold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u32>,
+    /// SharingRound only: the outcome of a closed round. Absent while the
+    /// round is open, and on rows written before 1.0.0-alpha.5, which were
+    /// all open: closed rounds were removed then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold_met: Option<bool>,
     /// PendingUnpair only: `true` when the channel is dropped whatever the
     /// Helper answers. Absent when `false`, and on rows written before 0.1.0,
     /// which decode as `false`.
@@ -298,6 +305,7 @@ impl StateItemRecord {
                     started_at,
                     keep_version: self.keep_version,
                     threshold: self.threshold,
+                    threshold_met: self.threshold_met,
                 })))
             }
             4 => {
@@ -364,6 +372,7 @@ impl From<&StateItem> for StateItemRecord {
                 reported: None,
                 keep_version: None,
                 threshold: None,
+                threshold_met: None,
                 drop_on_rejection: None,
             },
             StateItem::PendingRecovery {
@@ -391,6 +400,7 @@ impl From<&StateItem> for StateItemRecord {
                 reported: None,
                 keep_version: None,
                 threshold: None,
+                threshold_met: None,
                 drop_on_rejection: None,
             },
             StateItem::PendingUnpair {
@@ -416,6 +426,7 @@ impl From<&StateItem> for StateItemRecord {
                 reported: None,
                 keep_version: None,
                 threshold: None,
+                threshold_met: None,
                 drop_on_rejection: drop_on_rejection.then_some(true),
             },
             StateItem::PendingReplicaDiscovery {
@@ -450,6 +461,7 @@ impl From<&StateItem> for StateItemRecord {
                 ),
                 keep_version: None,
                 threshold: None,
+                threshold_met: None,
                 drop_on_rejection: None,
             },
             StateItem::SharingRound(round) => Self {
@@ -489,6 +501,7 @@ impl From<&StateItem> for StateItemRecord {
                 reported: None,
                 keep_version: round.keep_version,
                 threshold: round.threshold,
+                threshold_met: round.threshold_met,
                 drop_on_rejection: None,
             },
         }

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Metadata, Subscriber};
 
 use super::PostgresStores;
 use crate::PostgresStoresError;
@@ -24,6 +27,56 @@ async fn run_migrations_from_empty_then_verify_ok() {
 
     pg.run_migrations().await.expect("migrations from empty");
     pg.verify_schema().await.expect("schema verifies");
+
+    drop_schema(&pg).await;
+}
+
+/// Records the target of every event, so a test can see what a call logged.
+#[derive(Clone, Default)]
+struct Targets(Arc<Mutex<Vec<String>>>);
+
+impl Subscriber for Targets {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, event: &Event<'_>) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(event.metadata().target().to_owned());
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+/// Migrating a schema that is already up to date is silent: the server's
+/// "already exists, skipping" notices are not logged on every start.
+#[tokio::test]
+async fn run_migrations_on_a_migrated_schema_logs_no_server_notice() {
+    let Some(pg) = test_stores().await else {
+        return;
+    };
+    let targets = Targets::default();
+
+    {
+        let _guard = tracing::subscriber::set_default(targets.clone());
+        pg.run_migrations().await.expect("second run");
+    }
+
+    let notices: Vec<String> = targets
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|target| target.as_str() == "sqlx::postgres::notice")
+        .cloned()
+        .collect();
+    assert!(notices.is_empty(), "logged {} notice(s)", notices.len());
 
     drop_schema(&pg).await;
 }

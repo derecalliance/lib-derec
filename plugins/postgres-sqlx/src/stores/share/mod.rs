@@ -32,15 +32,13 @@ type ChannelShareRow = (i64, i64, Vec<u8>, Option<i64>, Option<i64>, i64);
 /// shares or none. [`Share::secret_id`] is kept in its own column, apart
 /// from the `secret_id` partition the store is keyed on.
 ///
-/// [`keep_version`] keeps the version just before the one being
-/// distributed. [`record_verification`] accepts every verification.
+/// [`record_verification`] accepts every verification.
 ///
 /// Every call first checks the schema version once per [`PostgresStores`];
 /// a schema that is not migrated fails with [`ShareStoreError::Backend`]
 /// carrying the reason.
 ///
 /// [`save_many`]: DeRecShareStore::save_many
-/// [`keep_version`]: DeRecShareStore::keep_version
 /// [`record_verification`]: DeRecShareStore::record_verification
 #[derive(Debug, Clone)]
 pub struct PgShareStore {
@@ -306,13 +304,6 @@ impl DeRecShareStore for PgShareStore {
             .await
             .map_err(share_backend)?;
             Ok(())
-        })
-    }
-
-    fn keep_version(&self, _secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        Box::pin(async move {
-            self.stores.ready().await.map_err(share_backend)?;
-            Ok(version.saturating_sub(1))
         })
     }
 }

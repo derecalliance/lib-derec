@@ -121,9 +121,6 @@ class EmptyShareStore implements ShareStore {
   async removeChannel(): Promise<void> {}
   async removeVersions(): Promise<void> {}
   async removeVersionsMany(): Promise<void> {}
-  async keepVersion(_secretId: string, version: number): Promise<number> {
-    return version - 1;
-  }
   async recordVerification(): Promise<void> {}
 }
 

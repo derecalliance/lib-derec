@@ -56,7 +56,6 @@ public sealed class DeRecProtocol : IDisposable
     private readonly NP.ShareStoreRemoveChannelDelegate _shareRemoveChannel;
     private readonly NP.ShareStoreRemoveVersionsDelegate _shareRemoveVersions;
     private readonly NP.ShareStoreRemoveVersionsManyDelegate _shareRemoveVersionsMany;
-    private readonly NP.ShareStoreKeepVersionDelegate _shareKeepVersion;
     private readonly NP.ShareStoreRecordVerificationDelegate _shareRecordVerification;
     private readonly NP.FreeBufferDelegate _shareFreeBuffer;
     private readonly NP.UserSecretStoreLoadLatestDelegate _userSecretLoadLatest;
@@ -142,7 +141,6 @@ public sealed class DeRecProtocol : IDisposable
         _shareRemoveChannel = ShareRemoveChannelImpl;
         _shareRemoveVersions = ShareRemoveVersionsImpl;
         _shareRemoveVersionsMany = ShareRemoveVersionsManyImpl;
-        _shareKeepVersion = ShareKeepVersionImpl;
         _shareRecordVerification = ShareRecordVerificationImpl;
         _shareFreeBuffer = FreeBufferImpl;
 
@@ -198,7 +196,6 @@ public sealed class DeRecProtocol : IDisposable
             RemoveChannel = Marshal.GetFunctionPointerForDelegate(_shareRemoveChannel),
             RemoveVersions = Marshal.GetFunctionPointerForDelegate(_shareRemoveVersions),
             RemoveVersionsMany = Marshal.GetFunctionPointerForDelegate(_shareRemoveVersionsMany),
-            KeepVersion = Marshal.GetFunctionPointerForDelegate(_shareKeepVersion),
             RecordVerification = Marshal.GetFunctionPointerForDelegate(_shareRecordVerification),
             FreeBuffer = Marshal.GetFunctionPointerForDelegate(_shareFreeBuffer),
         };
@@ -1341,22 +1338,6 @@ public sealed class DeRecProtocol : IDisposable
         catch { return -1; }
     }
 
-    private int ShareKeepVersionImpl(
-        IntPtr userData, ulong secretId, uint version,
-        out uint outVersion)
-    {
-        try
-        {
-            outVersion = _shareStore.KeepVersion(secretId, version);
-            return 0;
-        }
-        catch
-        {
-            outVersion = 0;
-            return -1;
-        }
-    }
-
     private int UserSecretLoadLatestImpl(
         IntPtr userData, ulong secretId,
         out IntPtr outPtr, out UIntPtr outLen)
@@ -1439,6 +1420,7 @@ public sealed class DeRecProtocol : IDisposable
         string[]? share_channels,
         uint? keep_version,
         uint? threshold,
+        bool? threshold_met,
         bool? drop_on_rejection);
 
     private sealed record ReplicaDiscoveryReportDto(string replica_id, uint version);
@@ -1472,6 +1454,7 @@ public sealed class DeRecProtocol : IDisposable
         item.ShareChannels?.Select(c => c.ToString()).ToArray(),
         item.KeepVersion,
         item.Threshold,
+        item.ThresholdMet,
         item.DropOnRejection);
 
     private static StateItem FromDto(StateItemDto dto)
@@ -1514,7 +1497,7 @@ public sealed class DeRecProtocol : IDisposable
             kind, channelId, secretId, dto.version, startedAt, dto.bytes, dto.shares,
             pending, confirmed, failed, pendingReplicas, syncedReplicas, behindReplicas,
             dto.local_version, reported, shareChannels, dto.keep_version, dto.threshold,
-            dto.drop_on_rejection);
+            dto.threshold_met, dto.drop_on_rejection);
     }
 
     private static StateKey ParseKeyBuffer(IntPtr ptr, UIntPtr len)

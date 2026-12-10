@@ -48,7 +48,7 @@ impl DeRecChannelStore for SqliteChannelStore {
             ChannelQuery::Replica { replica_id, .. } => conn
                 .query_row(
                     "SELECT data FROM replica_members WHERE secret_id = ?1 AND replica_id = ?2",
-                    rusqlite::params![u64_to_sql(secret_id), u64_to_sql(replica_id.0)],
+                    rusqlite::params![u64_to_sql(secret_id), u64_to_sql(replica_id.get())],
                     |row| row.get::<_, Vec<u8>>(0),
                 )
                 .ok()
@@ -99,7 +99,7 @@ impl DeRecChannelStore for SqliteChannelStore {
             ChannelQuery::Replica { replica_id, .. } => conn
                 .execute(
                     "DELETE FROM replica_members WHERE secret_id = ?1 AND replica_id = ?2",
-                    rusqlite::params![u64_to_sql(secret_id), u64_to_sql(replica_id.0)],
+                    rusqlite::params![u64_to_sql(secret_id), u64_to_sql(replica_id.get())],
                 )
                 .expect("replica member remove failed"),
         };
@@ -132,7 +132,7 @@ impl DeRecChannelStore for SqliteChannelStore {
                 ChannelQuery::Replica { replica_id, .. } => {
                     tx.execute(
                         "DELETE FROM replica_members WHERE secret_id = ?1 AND replica_id = ?2",
-                        rusqlite::params![u64_to_sql(secret_id), u64_to_sql(replica_id.0)],
+                        rusqlite::params![u64_to_sql(secret_id), u64_to_sql(replica_id.get())],
                     )
                     .expect("replica member remove failed");
                 }
@@ -202,7 +202,7 @@ impl DeRecChannelStore for SqliteChannelStore {
             &mut sql,
             &mut params,
             "replica_id",
-            filter.ids.iter().map(|r| r.0),
+            filter.ids.iter().map(|r| r.get()),
             false,
         );
         push_tag_clause(
@@ -219,7 +219,7 @@ impl DeRecChannelStore for SqliteChannelStore {
             &mut sql,
             &mut params,
             "replica_id",
-            filter.exclude.iter().map(|r| r.0),
+            filter.exclude.iter().map(|r| r.get()),
             true,
         );
 
@@ -382,7 +382,7 @@ fn upsert(conn: &Connection, secret_id: u64, record: &ChannelRecord) {
                      data = excluded.data",
                 rusqlite::params![
                     u64_to_sql(secret_id),
-                    u64_to_sql(m.replica_id.0),
+                    u64_to_sql(m.replica_id.get()),
                     u64_to_sql(m.channel_id.0),
                     channel_status_tag(m.status),
                     replica_role_tag(m.role),

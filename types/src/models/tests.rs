@@ -6,6 +6,31 @@ use super::*;
 /// `0` is the wire's absent-value sentinel, so a member can never claim
 /// it — otherwise it would be indistinguishable from a member that
 /// announced no identity at all.
+/// A stored or received `0` is refused when it is read, not only when it
+/// is built: `ReplicaId` has no path that yields a zero.
+#[cfg(feature = "serde")]
+#[test]
+fn a_replica_id_of_zero_does_not_deserialize() {
+    assert!(serde_json::from_str::<ReplicaId>("0").is_err());
+    assert_eq!(
+        serde_json::from_str::<ReplicaId>("7").expect("non-zero"),
+        ReplicaId::try_from(7u64).expect("non-zero")
+    );
+    assert_eq!(
+        serde_json::to_string(&ReplicaId::try_from(7u64).expect("non-zero")).expect("encodes"),
+        "7"
+    );
+}
+
+/// The value a `ReplicaId` holds, read back unchanged.
+#[test]
+fn a_replica_id_reads_back_its_value() {
+    let id = ReplicaId::try_from(1003u64).expect("non-zero");
+
+    assert_eq!(id.get(), 1003);
+    assert_eq!(u64::from(id), 1003);
+}
+
 #[test]
 fn a_replica_id_of_zero_is_rejected() {
     assert_eq!(ReplicaId::try_from(0u64), Err(InvalidReplicaId));

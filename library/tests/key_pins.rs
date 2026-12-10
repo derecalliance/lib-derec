@@ -37,10 +37,9 @@ async fn owner_and_helper() -> (Party, Party) {
     (owner, helper)
 }
 
-/// The owner protects a new version with `keep`, which moves it to `epoch`,
-/// and the helper on `A` stores it.
-async fn share_at(owner: &Party, helper: &Party, epoch: u32, keep: u32) {
-    owner.keep(keep);
+/// The owner protects a new version, which moves it to `epoch`, and the
+/// helper on `A` stores it.
+async fn share_at(owner: &Party, helper: &Party, epoch: u32) {
     owner.protect().await;
     assert_eq!(owner.ring(A).epoch, epoch, "the owner advanced");
     let (_, errors) = deliver(owner, helper).await;
@@ -52,25 +51,27 @@ fn a_helper_pins_each_stored_version_and_prunes_with_keep_version() {
     run_async(async {
         let (owner, helper) = owner_and_helper().await;
 
-        share_at(&owner, &helper, 1, 0).await;
+        share_at(&owner, &helper, 1).await;
         let ring = helper.ring(A);
         assert_eq!((ring.epoch, ring.key), (1, key_at(A, 1)));
         assert_eq!(ring.pins, vec![(1, 1)]);
         assert!(ring.old.is_empty());
 
-        // Versions 2 to 15 never reached the helper.
+        // Versions 2 to 15 never reached the helper and fell short, so 16
+        // keeps 1.
         for _ in 2..=15 {
             owner.protect().await;
             owner.drop_sent();
         }
-        share_at(&owner, &helper, 16, 1).await;
+        owner.fell_short(2..=15).await;
+        share_at(&owner, &helper, 16).await;
         let ring = helper.ring(A);
         assert_eq!((ring.epoch, ring.key), (16, key_at(A, 16)));
         assert_eq!(ring.pins, vec![(1, 1), (16, 16)]);
         assert_eq!(ring.old, vec![(1, key_at(A, 1))]);
         assert_eq!(helper.stored_versions(A), vec![1, 16]);
 
-        share_at(&owner, &helper, 17, 16).await;
+        share_at(&owner, &helper, 17).await;
         let ring = helper.ring(A);
         assert_eq!((ring.epoch, ring.key), (17, key_at(A, 17)));
         assert_eq!(ring.pins, vec![(16, 16), (17, 17)]);
@@ -84,13 +85,14 @@ fn the_owner_keeps_a_key_until_the_helper_confirms() {
     run_async(async {
         let (owner, helper) = owner_and_helper().await;
 
-        share_at(&owner, &helper, 1, 0).await;
+        share_at(&owner, &helper, 1).await;
         let (_, errors) = deliver(&helper, &owner).await;
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(owner.ring(A).pins, vec![(1, 1)]);
 
-        // Version 2 goes out, and the helper is offline.
-        owner.keep(0);
+        // Version 1 fell short, so version 2 keeps nothing older. It goes
+        // out, and the helper is offline.
+        owner.fell_short([1]).await;
         owner.protect().await;
         let ring = owner.ring(A);
         assert_eq!(ring.pins, vec![(1, 1), (2, 2)]);
@@ -117,7 +119,7 @@ fn the_owner_keeps_a_key_until_the_helper_confirms() {
 fn a_response_in_flight_across_a_rotation_still_decrypts() {
     run_async(async {
         let (owner, helper) = owner_and_helper().await;
-        share_at(&owner, &helper, 1, 0).await;
+        share_at(&owner, &helper, 1).await;
         let (_, errors) = deliver(&helper, &owner).await;
         assert!(errors.is_empty(), "{errors:?}");
 
@@ -167,9 +169,8 @@ fn a_response_in_flight_across_a_rotation_still_decrypts() {
 fn an_interrupted_share_save_leaves_only_a_pin() {
     run_async(async {
         let (owner, helper) = owner_and_helper().await;
-        share_at(&owner, &helper, 1, 0).await;
+        share_at(&owner, &helper, 1).await;
 
-        owner.keep(1);
         owner.protect().await;
         helper.shares.set_fail_save(true);
         let _ = deliver(&owner, &helper).await;
@@ -179,7 +180,9 @@ fn an_interrupted_share_save_leaves_only_a_pin() {
         let ring = helper.ring(A);
         assert_eq!(ring.pins, vec![(1, 1), (2, 2)], "the pin was written first");
 
-        share_at(&owner, &helper, 3, 1).await;
+        // Version 2 never reached the helper and fell short, so 3 keeps 1.
+        owner.fell_short([2]).await;
+        share_at(&owner, &helper, 3).await;
         assert_eq!(helper.stored_versions(A), vec![1, 3]);
         let ring = helper.ring(A);
         assert_eq!(ring.pins, vec![(1, 1), (3, 3)]);

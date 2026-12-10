@@ -86,7 +86,7 @@ impl DeRecChannelStore for PgChannelStore {
                         schema.table(REPLICA_MEMBERS)
                     ))
                     .bind(secret_id)
-                    .bind(u64_to_sql(replica_id.0))
+                    .bind(u64_to_sql(replica_id.get()))
                     .fetch_optional(pool)
                     .await
                     .map_err(channel_backend)?;
@@ -155,7 +155,7 @@ impl DeRecChannelStore for PgChannelStore {
                     schema.table(REPLICA_MEMBERS)
                 ))
                 .bind(secret_id)
-                .bind(u64_to_sql(replica_id.0))
+                .bind(u64_to_sql(replica_id.get()))
                 .execute(pool)
                 .await
                 .map_err(channel_backend)?
@@ -255,14 +255,14 @@ impl DeRecChannelStore for PgChannelStore {
         filter: ReplicaFilter,
     ) -> ChannelStoreFuture<'_, Vec<ReplicaMember>> {
         let secret_id = u64_to_sql(secret_id);
-        let ids: Vec<i64> = filter.ids.iter().map(|r| u64_to_sql(r.0)).collect();
+        let ids: Vec<i64> = filter.ids.iter().map(|r| u64_to_sql(r.get())).collect();
         let status: Vec<i16> = filter
             .status
             .iter()
             .map(|s| channel_status_tag(*s) as i16)
             .collect();
         let role: Option<i16> = filter.role.map(|r| replica_role_tag(r) as i16);
-        let exclude: Vec<i64> = filter.exclude.iter().map(|r| u64_to_sql(r.0)).collect();
+        let exclude: Vec<i64> = filter.exclude.iter().map(|r| u64_to_sql(r.get())).collect();
         Box::pin(async move {
             let schema = self.stores.ready_schema().await.map_err(channel_backend)?;
             // Ordered deliberately: this order picks the successor when the
@@ -370,7 +370,7 @@ fn split_queries(queries: &[ChannelQuery]) -> (Vec<i64>, Vec<i64>) {
     for query in queries {
         match *query {
             ChannelQuery::Helper { channel_id } => helpers.push(u64_to_sql(channel_id.0)),
-            ChannelQuery::Replica { replica_id, .. } => members.push(u64_to_sql(replica_id.0)),
+            ChannelQuery::Replica { replica_id, .. } => members.push(u64_to_sql(replica_id.get())),
         }
     }
     (helpers, members)
@@ -419,7 +419,7 @@ async fn upsert<'e>(
             );
             sqlx::query(&sql)
                 .bind(secret_id)
-                .bind(u64_to_sql(member.replica_id.0))
+                .bind(u64_to_sql(member.replica_id.get()))
                 .bind(u64_to_sql(member.channel_id.0))
                 .bind(channel_status_tag(member.status) as i16)
                 .bind(replica_role_tag(member.role) as i16)

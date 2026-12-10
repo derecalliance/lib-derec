@@ -7,7 +7,7 @@ use std::error::Error;
 use derec_proto::{Protocol, SenderKind, TransportProtocol};
 use derec_types::models::{
     ChannelId, ChannelQuery, ChannelRecord, ChannelStatus, ChannelStoreError, HelperChannel,
-    HelperFilter, ReplicaFilter, ReplicaId, ReplicaMember, ReplicaRole,
+    HelperFilter, ReplicaFilter, ReplicaId, ReplicaMember, ReplicaRole, Transports,
 };
 use derec_types::traits::DeRecChannelStore;
 
@@ -17,11 +17,12 @@ use crate::test_support::{drop_schema, fresh_stores, test_stores};
 
 const SECRET: u64 = 11;
 
-fn endpoint() -> Vec<TransportProtocol> {
-    vec![TransportProtocol {
+fn endpoint() -> Transports {
+    TransportProtocol {
         uri: "https://peer.example".to_owned(),
         protocol: Protocol::Https as i32,
-    }]
+    }
+    .into()
 }
 
 fn helper(channel_id: u64, status: ChannelStatus, peer_role: SenderKind) -> HelperChannel {
@@ -39,7 +40,7 @@ fn helper(channel_id: u64, status: ChannelStatus, peer_role: SenderKind) -> Help
 fn member(replica_id: u64, status: ChannelStatus, role: ReplicaRole) -> ReplicaMember {
     ReplicaMember {
         channel_id: ChannelId(500),
-        replica_id: ReplicaId(replica_id),
+        replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
         transports: endpoint(),
         communication_info: HashMap::new(),
         role,
@@ -58,7 +59,7 @@ fn helper_query(channel_id: u64) -> ChannelQuery {
 fn replica_query(replica_id: u64) -> ChannelQuery {
     ChannelQuery::Replica {
         channel_id: ChannelId(500),
-        replica_id: ReplicaId(replica_id),
+        replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
     }
 }
 
@@ -67,7 +68,7 @@ fn helper_ids(helpers: &[HelperChannel]) -> HashSet<u64> {
 }
 
 fn replica_ids(members: &[ReplicaMember]) -> Vec<u64> {
-    members.iter().map(|m| m.replica_id.0).collect()
+    members.iter().map(|m| m.replica_id.get()).collect()
 }
 
 /// Every message in `err`'s source chain, outermost first.
@@ -122,7 +123,10 @@ async fn save_then_load_by_channel() {
     let Some(ChannelRecord::Replica(m)) = loaded else {
         panic!("expected a replica member, got {loaded:?}");
     };
-    assert_eq!(m.replica_id, ReplicaId(3));
+    assert_eq!(
+        m.replica_id,
+        ReplicaId::new(3).expect("non-zero replica id")
+    );
     assert_eq!(m.role, ReplicaRole::Source);
 
     // A save at the same key replaces the record and its projected columns.
@@ -269,8 +273,12 @@ async fn replicas_filtered() {
         .replicas(
             SECRET,
             ReplicaFilter {
-                ids: vec![ReplicaId(10), ReplicaId(20), ReplicaId(40)],
-                exclude: vec![ReplicaId(20)],
+                ids: vec![
+                    ReplicaId::new(10).expect("non-zero replica id"),
+                    ReplicaId::new(20).expect("non-zero replica id"),
+                    ReplicaId::new(40).expect("non-zero replica id"),
+                ],
+                exclude: vec![ReplicaId::new(20).expect("non-zero replica id")],
                 ..Default::default()
             },
         )
@@ -509,13 +517,16 @@ async fn high_bit_ids_roundtrip() {
     let Some(ChannelRecord::Replica(m)) = loaded else {
         panic!("expected a replica member, got {loaded:?}");
     };
-    assert_eq!(m.replica_id, ReplicaId(replica_id));
+    assert_eq!(
+        m.replica_id,
+        ReplicaId::new(replica_id).expect("non-zero replica id")
+    );
 
     let by_id = store
         .replicas(
             secret_id,
             ReplicaFilter {
-                ids: vec![ReplicaId(replica_id)],
+                ids: vec![ReplicaId::new(replica_id).expect("non-zero replica id")],
                 ..Default::default()
             },
         )
@@ -527,7 +538,7 @@ async fn high_bit_ids_roundtrip() {
         .replicas(
             secret_id,
             ReplicaFilter {
-                exclude: vec![ReplicaId(replica_id)],
+                exclude: vec![ReplicaId::new(replica_id).expect("non-zero replica id")],
                 ..Default::default()
             },
         )

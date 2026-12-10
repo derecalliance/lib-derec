@@ -117,7 +117,9 @@ pub struct Tables {
     pub user_secrets: i64,
     /// In-flight orchestrator state. Expected to be `0` whenever the wire is
     /// quiet: every started flow has either completed or timed out, and a
-    /// non-zero count between steps means a flow leaked a row.
+    /// non-zero count between steps means a flow leaked a row. A closed
+    /// sharing round keeps a row holding only its outcome; it is not in
+    /// flight and is not counted.
     pub protocol_state: i64,
 }
 
@@ -132,6 +134,19 @@ async fn count_in(client: &SharedClient, table: &str, secret_id: u64) -> i64 {
         .get(0)
 }
 
+/// Rows in `protocol_state` still in flight: every row but the closed
+/// sharing rounds, which carry `threshold_met`.
+async fn count_in_flight(client: &SharedClient, secret_id: u64) -> i64 {
+    client
+        .query_one(
+            "SELECT COUNT(*) FROM protocol_state WHERE secret_id = $1 AND NOT (kind = 3 AND convert_from(data, 'UTF8')::jsonb ? 'threshold_met')",
+            &[&u64_to_sql(secret_id)],
+        )
+        .await
+        .unwrap_or_else(|e| panic!("counting protocol_state failed: {e}"))
+        .get(0)
+}
+
 pub async fn snapshot(client: &SharedClient, secret_id: u64) -> Tables {
     Tables {
         channels: count_in(client, "channels", secret_id).await,
@@ -140,7 +155,7 @@ pub async fn snapshot(client: &SharedClient, secret_id: u64) -> Tables {
         secrets: count_in(client, "secrets", secret_id).await,
         shares: count_in(client, "shares", secret_id).await,
         user_secrets: count_in(client, "user_secrets", secret_id).await,
-        protocol_state: count_in(client, "protocol_state", secret_id).await,
+        protocol_state: count_in_flight(client, secret_id).await,
     }
 }
 

@@ -41,7 +41,9 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
     /// `Owner` and `Helper` pairings are unaffected.
     ///
     /// The id must be **stable across restarts** — persist it on the device
-    /// once and pass the same value on every protocol init. Use
+    /// once and pass the same value on every protocol init. `0` is reserved
+    /// as the wire's absent-value sentinel: `build()` refuses it with
+    /// [`Error::InvalidInput`](crate::Error::InvalidInput). Use
     /// [`crate::generate_replica_id`] to mint a fresh one with the OS CSPRNG.
     ///
     /// Default: unset (replica flows disabled).

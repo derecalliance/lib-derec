@@ -359,7 +359,7 @@ async fn expired_pending_pairing_loses_its_key() {
     };
     let member_query = ChannelQuery::Replica {
         channel_id: ChannelId(6162),
-        replica_id: ReplicaId(0xbeef),
+        replica_id: ReplicaId::new(0xbeef).expect("non-zero replica id"),
     };
     for (channel_id, query) in [(6161, helper_query(6161)), (6162, member_query)] {
         assert!(
@@ -407,7 +407,7 @@ fn seeded_endpoint() -> TransportProtocol {
 fn seeded_helper(channel_id: u64, status: ChannelStatus) -> ChannelRecord {
     ChannelRecord::Helper(HelperChannel {
         channel_id: ChannelId(channel_id),
-        transports: vec![seeded_endpoint()],
+        transports: seeded_endpoint().into(),
         communication_info: HashMap::new(),
         status,
         created_at: 1_700_000_000,
@@ -419,8 +419,8 @@ fn seeded_helper(channel_id: u64, status: ChannelStatus) -> ChannelRecord {
 fn seeded_member(channel_id: u64, replica_id: u64) -> ChannelRecord {
     ChannelRecord::Replica(ReplicaMember {
         channel_id: ChannelId(channel_id),
-        replica_id: ReplicaId(replica_id),
-        transports: vec![seeded_endpoint()],
+        replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+        transports: seeded_endpoint().into(),
         communication_info: HashMap::new(),
         role: ReplicaRole::Destination,
         status: ChannelStatus::Pending,

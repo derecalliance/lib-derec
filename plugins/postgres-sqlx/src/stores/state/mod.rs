@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
-//! The state store: the orchestrator's in-flight protocol state.
+//! The state store: the orchestrator's protocol state.
 //!
-//! This state binds each request to the response it expects. Persisting it
-//! lets a response that arrives after a process restart be matched to its
-//! request instead of being dropped as unsolicited.
+//! In-flight state binds each request to the response it expects.
+//! Persisting it lets a response that arrives after a process restart be
+//! matched to its request instead of being dropped as unsolicited. Closed
+//! sharing rounds keep only their outcome here, which decides the
+//! `keepVersion` of later rounds.
 
 use derec_types::models::{StateItem, StateKey, StateKind, StateStoreError};
 use derec_types::traits::{DeRecStateStore, StateStoreFuture};
@@ -16,7 +18,7 @@ use crate::context::PostgresStores;
 use crate::schema::Schema;
 use crate::stores::state_backend;
 
-/// In-flight state, unique per `(secret_id, kind, sub_a, sub_b)`.
+/// Protocol state, unique per `(secret_id, kind, sub_a, sub_b)`.
 const PROTOCOL_STATE: &str = "protocol_state";
 
 /// A [`DeRecStateStore`] over the `protocol_state` table of a

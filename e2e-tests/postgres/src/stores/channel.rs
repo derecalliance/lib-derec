@@ -50,7 +50,7 @@ impl DeRecChannelStore for PostgresChannelStore {
                 ChannelQuery::Replica { replica_id, .. } => client
                     .query_opt(
                         "SELECT data FROM replica_members WHERE secret_id = $1 AND replica_id = $2",
-                        &[&secret_id, &u64_to_sql(replica_id.0)],
+                        &[&secret_id, &u64_to_sql(replica_id.get())],
                     )
                     .await
                     .expect("replica_members load failed")
@@ -116,7 +116,7 @@ impl DeRecChannelStore for PostgresChannelStore {
                 ChannelQuery::Replica { replica_id, .. } => client
                     .execute(
                         "DELETE FROM replica_members WHERE secret_id = $1 AND replica_id = $2",
-                        &[&secret_id_i64, &u64_to_sql(replica_id.0)],
+                        &[&secret_id_i64, &u64_to_sql(replica_id.get())],
                     )
                     .await
                     .expect("replica member remove failed"),
@@ -204,14 +204,14 @@ impl DeRecChannelStore for PostgresChannelStore {
     ) -> ChannelStoreFuture<'_, Vec<ReplicaMember>> {
         let client = self.client.clone();
         let secret_id = u64_to_sql(secret_id);
-        let ids: Vec<i64> = filter.ids.iter().map(|r| u64_to_sql(r.0)).collect();
+        let ids: Vec<i64> = filter.ids.iter().map(|r| u64_to_sql(r.get())).collect();
         let status: Vec<i16> = filter
             .status
             .iter()
             .map(|s| channel_status_tag(*s) as i16)
             .collect();
         let role: Option<i16> = filter.role.map(|r| replica_role_tag(r) as i16);
-        let exclude: Vec<i64> = filter.exclude.iter().map(|r| u64_to_sql(r.0)).collect();
+        let exclude: Vec<i64> = filter.exclude.iter().map(|r| u64_to_sql(r.get())).collect();
         Box::pin(async move {
             let rows = client
                 .query(
@@ -315,7 +315,7 @@ fn split_queries(queries: &[ChannelQuery]) -> (Vec<i64>, Vec<i64>) {
     for query in queries {
         match *query {
             ChannelQuery::Helper { channel_id } => helpers.push(u64_to_sql(channel_id.0)),
-            ChannelQuery::Replica { replica_id, .. } => members.push(u64_to_sql(replica_id.0)),
+            ChannelQuery::Replica { replica_id, .. } => members.push(u64_to_sql(replica_id.get())),
         }
     }
     (helpers, members)
@@ -359,7 +359,7 @@ async fn upsert(client: &Client, secret_id: u64, record: &ChannelRecord) {
                          data = EXCLUDED.data",
                     &[
                         &secret_id,
-                        &u64_to_sql(m.replica_id.0),
+                        &u64_to_sql(m.replica_id.get()),
                         &u64_to_sql(m.channel_id.0),
                         &(channel_status_tag(m.status) as i16),
                         &(replica_role_tag(m.role) as i16),

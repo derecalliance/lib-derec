@@ -126,7 +126,9 @@ pub struct Tables {
     pub user_secrets: i64,
     /// In-flight orchestrator state. Expected to be `0` whenever the wire is
     /// quiet: every started flow has either completed or timed out, and a
-    /// non-zero count between steps means a flow leaked a row.
+    /// non-zero count between steps means a flow leaked a row. A closed
+    /// sharing round keeps a row holding only its outcome; it is not in
+    /// flight and is not counted.
     pub protocol_state: i64,
 }
 
@@ -141,6 +143,19 @@ async fn count_in(stores: &PostgresStores, name: &str, secret_id: u64) -> i64 {
     .unwrap_or_else(|e| panic!("counting {name} failed: {e}"))
 }
 
+/// Rows in `protocol_state` still in flight: every row but the closed
+/// sharing rounds, which carry `threshold_met`.
+async fn count_in_flight(stores: &PostgresStores, secret_id: u64) -> i64 {
+    sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM {} WHERE secret_id = $1 AND NOT (kind = 3 AND convert_from(data, 'UTF8')::jsonb ? 'threshold_met')",
+        table(stores, "protocol_state")
+    ))
+    .bind(u64_to_sql(secret_id))
+    .fetch_one(stores.pool())
+    .await
+    .unwrap_or_else(|e| panic!("counting protocol_state failed: {e}"))
+}
+
 pub async fn snapshot(stores: &PostgresStores, secret_id: u64) -> Tables {
     Tables {
         channels: count_in(stores, "channels", secret_id).await,
@@ -149,7 +164,7 @@ pub async fn snapshot(stores: &PostgresStores, secret_id: u64) -> Tables {
         secrets: count_in(stores, "secrets", secret_id).await,
         shares: count_in(stores, "shares", secret_id).await,
         user_secrets: count_in(stores, "user_secrets", secret_id).await,
-        protocol_state: count_in(stores, "protocol_state", secret_id).await,
+        protocol_state: count_in_flight(stores, secret_id).await,
     }
 }
 

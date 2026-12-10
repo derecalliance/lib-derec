@@ -162,9 +162,6 @@ func (m *mockShareStore) RemoveVersions(secretID, channelID uint64, versions []u
 func (m *mockShareStore) RemoveVersionsMany(secretID uint64, entries []ShareVersionsEntry) error {
 	return nil
 }
-func (m *mockShareStore) KeepVersion(secretID uint64, version uint32) (uint32, error) {
-	return 0, nil
-}
 func (m *mockShareStore) RecordVerification(secretID, channelID uint64, version uint32) error {
 	return nil
 }

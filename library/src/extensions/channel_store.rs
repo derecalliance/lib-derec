@@ -479,11 +479,12 @@ mod defiant_store_tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP,
-                    replica_id: ReplicaId(replica_id),
-                    transports: vec![TransportProtocol {
+                    replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                    transports: TransportProtocol {
                         uri: "https://peer.example".to_owned(),
                         protocol: Protocol::Https as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Destination,
                     status,
@@ -511,7 +512,7 @@ mod defiant_store_tests {
                 .replicas_matching(
                     SECRET_ID,
                     ReplicaFilter {
-                        ids: vec![ReplicaId(7002)],
+                        ids: vec![ReplicaId::new(7002).expect("non-zero replica id")],
                         ..Default::default()
                     },
                 )
@@ -519,7 +520,7 @@ mod defiant_store_tests {
                 .expect("listing");
 
             assert_eq!(
-                rows.iter().map(|m| m.replica_id.0).collect::<Vec<_>>(),
+                rows.iter().map(|m| m.replica_id.get()).collect::<Vec<_>>(),
                 vec![7002],
                 "the defiant store returned the whole roster; only the named member may survive"
             );
@@ -549,7 +550,7 @@ mod defiant_store_tests {
                 .expect("listing");
 
             assert_eq!(
-                rows.iter().map(|m| m.replica_id.0).collect::<Vec<_>>(),
+                rows.iter().map(|m| m.replica_id.get()).collect::<Vec<_>>(),
                 vec![8001],
                 "a paired member must never reach a sweep that asked for pending ones"
             );
@@ -570,7 +571,7 @@ mod defiant_store_tests {
                 .replicas_matching(
                     SECRET_ID,
                     ReplicaFilter {
-                        exclude: vec![ReplicaId(9001)],
+                        exclude: vec![ReplicaId::new(9001).expect("non-zero replica id")],
                         ..Default::default()
                     },
                 )
@@ -578,7 +579,7 @@ mod defiant_store_tests {
                 .expect("listing");
 
             assert_eq!(
-                rows.iter().map(|m| m.replica_id.0).collect::<Vec<_>>(),
+                rows.iter().map(|m| m.replica_id.get()).collect::<Vec<_>>(),
                 vec![9002]
             );
         });
@@ -596,8 +597,12 @@ mod defiant_store_tests {
                         SECRET_ID,
                         ChannelRecord::Replica(ReplicaMember {
                             channel_id: GROUP,
-                            replica_id: ReplicaId(id),
-                            transports: Vec::new(),
+                            replica_id: ReplicaId::new(id).expect("non-zero replica id"),
+                            transports: derec_proto::TransportProtocol {
+                                uri: "https://peer.example".to_owned(),
+                                protocol: derec_proto::Protocol::Https as i32,
+                            }
+                            .into(),
                             communication_info: HashMap::new(),
                             role: ReplicaRole::Destination,
                             status,
@@ -621,7 +626,7 @@ mod defiant_store_tests {
                 .expect("listing");
 
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].replica_id.0, 2);
+            assert_eq!(rows[0].replica_id.get(), 2);
         });
     }
 }
@@ -654,10 +659,11 @@ mod send_channel_message_tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: CHANNEL,
-                        transports: vec![TransportProtocol {
+                        transports: TransportProtocol {
                             uri: "https://peer.example".to_owned(),
                             protocol: Protocol::Https as i32,
-                        }],
+                        }
+                        .into(),
                         communication_info: HashMap::new(),
                         peer_role: SenderKind::Owner,
                         status: ChannelStatus::Paired,
@@ -714,10 +720,11 @@ mod send_channel_message_tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: CHANNEL,
-                        transports: vec![TransportProtocol {
+                        transports: TransportProtocol {
                             uri: "https://peer.example".to_owned(),
                             protocol: derec_proto::Protocol::Https as i32,
-                        }],
+                        }
+                        .into(),
                         communication_info: std::collections::HashMap::new(),
                         peer_role: SenderKind::Owner,
                         status: ChannelStatus::Paired,
@@ -793,7 +800,7 @@ mod resolve_response_endpoints_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![endpoint("https://recorded.example")],
+                    transports: endpoint("https://recorded.example").into(),
                     communication_info: HashMap::new(),
                     peer_role: SenderKind::Owner,
                     status: ChannelStatus::Paired,

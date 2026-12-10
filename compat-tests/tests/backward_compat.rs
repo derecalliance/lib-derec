@@ -374,10 +374,11 @@ fn process_as_helper(envelope: &[u8], floor: ProtocolVersion) -> Vec<DeRecEvent>
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: derec_library::types::ChannelId(CHANNEL),
-                    transports: vec![derec_proto::TransportProtocol {
+                    transports: derec_proto::TransportProtocol {
                         uri: "https://a.example/derec".to_owned(),
                         protocol: derec_proto::Protocol::Https.into(),
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,

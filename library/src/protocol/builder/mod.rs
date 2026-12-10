@@ -43,6 +43,7 @@ use crate::protocol_version::ProtocolVersion;
 use crate::transport;
 use crate::transport::TransportPolicy;
 use crate::transport::TransportValidationError;
+use crate::types::ReplicaId;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 
@@ -240,6 +241,7 @@ impl<
                 "max_subshares must be >= threshold; a lower cap fails every round that splits",
             ));
         }
+        let replica_id = self.replica_id.map(ReplicaId::try_from).transpose()?;
         // One resolution feeds both the build-time `check_own` below and the
         // runtime policy stored on the protocol, so the two never disagree
         // about which flag decided the posture.
@@ -279,7 +281,7 @@ impl<
         protocol.unpair_ack = self.unpair_ack;
         protocol.auto_reply_to = self.auto_reply_to;
         protocol.auto_accept = self.auto_accept;
-        protocol.replica_id = self.replica_id;
+        protocol.replica_id = replica_id;
         protocol.parameter_range = self.parameter_range;
         protocol.max_subshares = self.max_subshares;
         protocol.unsafe_connection = unsafe_connection;

@@ -4,7 +4,6 @@
 use derec_library::protocol::types::Share;
 use derec_library::protocol::{DeRecShareStore, ShareStoreFuture};
 use derec_library::types::ChannelId;
-use std::future;
 use tokio_postgres::Client;
 use tokio_postgres::types::ToSql;
 
@@ -257,10 +256,6 @@ impl DeRecShareStore for PostgresShareStore {
                 .expect("share remove_versions_many failed");
             Ok(())
         })
-    }
-
-    fn keep_version(&self, _: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        Box::pin(future::ready(Ok(version.saturating_sub(1))))
     }
 }
 

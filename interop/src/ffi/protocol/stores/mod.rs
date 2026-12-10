@@ -120,7 +120,7 @@ fn query_key(query: ChannelQuery) -> (u64, u64) {
         ChannelQuery::Replica {
             channel_id,
             replica_id,
-        } => (channel_id.0, replica_id.0),
+        } => (channel_id.0, replica_id.get()),
     }
 }
 
@@ -129,7 +129,7 @@ fn query_key(query: ChannelQuery) -> (u64, u64) {
 fn record_key(record: &ChannelRecord) -> (u64, u64) {
     match record {
         ChannelRecord::Helper(h) => (h.channel_id.0, 0),
-        ChannelRecord::Replica(r) => (r.channel_id.0, r.replica_id.0),
+        ChannelRecord::Replica(r) => (r.channel_id.0, r.replica_id.get()),
     }
 }
 
@@ -541,10 +541,6 @@ pub struct SecretStoreCallbacks {
 /// stored is skipped. The buffer is owned by the caller and valid only for the
 /// duration of the call.
 ///
-/// `keep_version` writes the application's answer to `out_version`: the one
-/// version, other than `version`, every helper keeps, or `0` to keep no
-/// other version. Any non-zero return code is a backend failure.
-///
 /// `save`, `save_many` and `record_verification` share a return-code
 /// convention: `0` is success; `3`/`4`/`10` (the
 /// [`DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED`](crate::ffi::error::DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED) /
@@ -619,12 +615,6 @@ pub struct ShareStoreCallbacks {
         secret_id: u64,
         entries: *const u8,
         entries_len: usize,
-    ) -> i32,
-    pub keep_version: extern "C" fn(
-        user_data: *mut c_void,
-        secret_id: u64,
-        version: u32,
-        out_version: *mut u32,
     ) -> i32,
     pub record_verification:
         extern "C" fn(user_data: *mut c_void, secret_id: u64, channel_id: u64, version: u32) -> i32,
@@ -1079,8 +1069,8 @@ impl DeRecChannelStore for DotnetChannelStore {
         secret_id: u64,
         filter: ReplicaFilter,
     ) -> ChannelStoreFuture<'_, Vec<ReplicaMember>> {
-        let ids: Vec<u64> = filter.ids.iter().map(|r| r.0).collect();
-        let exclude: Vec<u64> = filter.exclude.iter().map(|r| r.0).collect();
+        let ids: Vec<u64> = filter.ids.iter().map(|r| r.get()).collect();
+        let exclude: Vec<u64> = filter.exclude.iter().map(|r| r.get()).collect();
         let encoded = match encode_filter(
             &ids,
             &filter.status,
@@ -1630,26 +1620,6 @@ impl DeRecShareStore for DotnetShareStore {
             Ok(())
         })();
         Box::pin(async move { res })
-    }
-
-    fn keep_version(&self, secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        let cb = &self.cb;
-        let mut keep_version: u32 = 0;
-        let rc = (cb.keep_version)(
-            cb.user_data,
-            secret_id,
-            version,
-            &mut keep_version as *mut _,
-        );
-        Box::pin(async move {
-            if rc != 0 {
-                Err(ShareStoreError::Backend(boxed_err(format!(
-                    "keep_version failed (rc={rc})"
-                ))))
-            } else {
-                Ok(keep_version)
-            }
-        })
     }
 
     fn record_verification(
@@ -2346,15 +2316,6 @@ mod share_store_refusal_tests {
         0
     }
 
-    extern "C" fn unused_keep_version(
-        _user_data: *mut c_void,
-        _secret_id: u64,
-        _version: u32,
-        _out_version: *mut u32,
-    ) -> i32 {
-        1
-    }
-
     extern "C" fn noop_free_buffer(_user_data: *mut c_void, _ptr: *mut u8, _len: usize) {}
 
     /// `save`'s return code, stashed in `user_data` so the stub can answer
@@ -2399,7 +2360,6 @@ mod share_store_refusal_tests {
             remove_channel: unused_remove_channel,
             remove_versions: unused_remove_versions,
             remove_versions_many: unused_remove_versions_many,
-            keep_version: unused_keep_version,
             record_verification: stub_record_verification,
             free_buffer: noop_free_buffer,
         }

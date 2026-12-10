@@ -388,14 +388,6 @@ class InMemoryShareStore implements ShareStore {
     }
   }
 
-  keep: number | null = null;
-  readonly keepVersionCalls: Array<{ secretId: string; version: number }> = [];
-
-  async keepVersion(secretId: string, version: number): Promise<number> {
-    this.keepVersionCalls.push({ secretId, version });
-    return this.keep ?? version - 1;
-  }
-
   /** Refuse with `too_frequent`, the way an app's rate limit would. */
   refuseSaves = false;
   refuseVerifications = false;
@@ -2040,6 +2032,37 @@ async function runKeepVersionRound(
   }
 }
 
+/**
+ * Runs one ProtectSecret round in which every helper answers, the ones in
+ * `refusing` refusing the share through their store, and returns the owner's
+ * events.
+ */
+async function runRefusedRound(
+  owner: Node,
+  helpersByUri: Map<string, [Node, string, string]>,
+  round: number,
+  refusing: string[],
+): Promise<{ events: DeRecEvent[]; sent: Map<string, Uint8Array> }> {
+  await owner.protocol.start(FlowKind.ProtectSecret, {
+    secrets: [{ id: new Uint8Array([3]), name: "kept", data: utf8Encode(`round-${round}`) }],
+    description: `round ${round}`,
+  });
+  const events: DeRecEvent[] = [];
+  const sent = new Map<string, Uint8Array>();
+  for (const { endpoint, message } of owner.transport.drain()) {
+    const [helper, label] = helpersByUri.get(endpoint.uri)!;
+    sent.set(label, message);
+    helper.shareStore.refuseSaves = refusing.includes(label);
+    try {
+      await processAll(helper, message);
+    } finally {
+      helper.shareStore.refuseSaves = false;
+    }
+    events.push(...(await owner.protocol.process(drainOne(helper, label))));
+  }
+  return { events, sent };
+}
+
 /** Throws unless the helper holds exactly `expected` on its channel. */
 async function assertHeldVersions(
   helper: Node,
@@ -2058,9 +2081,10 @@ async function assertHeldVersions(
 
 /**
  * A helper that stores version V keeps V and the request's `keepVersion`, and
- * applies the rest through `ShareStore.removeVersions`. Rounds 1 to 3 keep
- * the previous version; round 4 keeps v2, so v3 must leave every helper's
- * store and v2 and v4 must stay.
+ * applies the rest through `ShareStore.removeVersions`. Every round meets its
+ * threshold, so the library keeps the previous version each time: after v4
+ * every helper holds v3 and v4, and v2 left its store through
+ * `removeVersions`.
  */
 async function runHelperKeepVersionFlow(): Promise<void> {
   console.log("=== [Protocol] Helper keepVersion Flow ===\n");
@@ -2068,88 +2092,59 @@ async function runHelperKeepVersionFlow(): Promise<void> {
   const secretId = 43n;
   const { owner, helpersByUri } = await pairKeepVersionHelpers(secretId, 21n, 22n);
   for (let round = 1; round <= 4; round++) {
-    owner.shareStore.keep = round === 4 ? 2 : null;
     await runKeepVersionRound(owner, helpersByUri, round, ["HelperA", "HelperB"]);
   }
 
   for (const [helper, label, channelId] of helpersByUri.values()) {
-    await assertHeldVersions(helper, label, secretId, channelId, [2, 4]);
+    await assertHeldVersions(helper, label, secretId, channelId, [3, 4]);
     const reached = helper.shareStore.removeVersionsCalls.some(
-      (c) => c.secretId === secretId.toString() && c.channelId === channelId && c.versions.join(",") === "3",
+      (c) => c.secretId === secretId.toString() && c.channelId === channelId && c.versions.join(",") === "2",
     );
     if (!reached) {
-      throw new Error(`[${label}] removeVersions must reach the app store with [3]`);
+      throw new Error(`[${label}] removeVersions must reach the app store with [2]`);
     }
-    console.log(`  [${label}] v4 with keepVersion 2 holds [2, 4] and removed v3 via removeVersions  ✓`);
+    console.log(`  [${label}] v4 with keepVersion 3 holds [3, 4] and removed v2 via removeVersions  ✓`);
   }
 
   console.log("\n✓ Helper keepVersion flow passed.\n");
 }
 
 /**
- * The owner asks `ShareStore.keepVersion` once per round and sends the same
- * answer to every helper. HelperB misses the v2 round, so after v3 (keeping
- * v1) both helpers hold exactly v1 and v3: HelperA drops the v2 it stored.
+ * The library chooses `keepVersion` from the outcome of earlier rounds. v1
+ * meets its threshold; HelperB refuses v2, so v2's round closes short of its
+ * threshold and the owner's state store keeps that outcome. v3 therefore
+ * carries `keepVersion` 1: HelperA drops the v2 it stored, and both helpers
+ * hold exactly v1 and v3.
  */
-async function runOwnerKeepVersionMissedRoundFlow(): Promise<void> {
-  console.log("=== [Protocol] Owner keepVersion Across a Missed Round ===\n");
+async function runOwnerKeepVersionAfterShortRoundFlow(): Promise<void> {
+  console.log("=== [Protocol] Owner keepVersion After a Round Short of Threshold ===\n");
 
   const secretId = 44n;
   const { owner, helpersByUri } = await pairKeepVersionHelpers(secretId, 31n, 32n);
-  owner.shareStore.keep = 0;
   await runKeepVersionRound(owner, helpersByUri, 1, ["HelperA", "HelperB"]);
-  owner.shareStore.keep = 1;
-  await runKeepVersionRound(owner, helpersByUri, 2, ["HelperA"]);
-  console.log("  [Owner]  v2 reached HelperA only  ✓");
-  await runKeepVersionRound(owner, helpersByUri, 3, ["HelperA", "HelperB"]);
 
-  const asked = owner.shareStore.keepVersionCalls
-    .filter((c) => c.secretId === secretId.toString())
-    .map((c) => c.version);
-  if (asked.join(",") !== "1,2,3") {
-    throw new Error(`keepVersion must be asked once per round; got versions [${asked.join(", ")}]`);
+  const { events } = await runRefusedRound(owner, helpersByUri, 2, ["HelperB"]);
+  const complete = events.find(
+    (e): e is Extract<DeRecEvent, { type: "SharingComplete" }> => e.type === "SharingComplete",
+  );
+  if (complete?.version !== 2 || complete.threshold_met !== false) {
+    throw new Error(`v2 must close with threshold_met=false; got ${JSON.stringify(events)}`);
   }
-  console.log("  keepVersion asked once per round with the version being sent  ✓");
+  const rounds = (await owner.stateStore.loadAll(secretId.toString(), 3)).map(
+    (bytes) => JSON.parse(utf8Decode(bytes)) as { version?: number; threshold_met?: boolean },
+  );
+  if (rounds.find((r) => r.version === 2)?.threshold_met !== false) {
+    throw new Error(`the owner's state store must keep v2's round with threshold_met=false; got ${JSON.stringify(rounds)}`);
+  }
+  console.log("  [Owner]  HelperB refused v2 → SharingComplete(threshold_met=false), outcome kept in the state store  ✓");
 
+  await runKeepVersionRound(owner, helpersByUri, 3, ["HelperA", "HelperB"]);
   for (const [helper, label, channelId] of helpersByUri.values()) {
     await assertHeldVersions(helper, label, secretId, channelId, [1, 3]);
-    console.log(`  [${label}] holds exactly [1, 3] after the v3 round  ✓`);
+    console.log(`  [${label}] v3 carried keepVersion 1: holds exactly [1, 3]  ✓`);
   }
 
-  console.log("\n✓ Owner keepVersion across a missed round passed.\n");
-}
-
-/**
- * A `keepVersion` equal to or greater than the version being shared fails
- * `start(ProtectSecret)` with `invalid_keep_version` before anything is sent.
- */
-async function runInvalidKeepVersionFlow(): Promise<void> {
-  console.log("=== [Protocol] Invalid keepVersion Fails the Round ===\n");
-
-  const secretId = 47n;
-  const { owner, helpersByUri } = await pairKeepVersionHelpers(secretId, 41n, 42n);
-  await runKeepVersionRound(owner, helpersByUri, 1, ["HelperA", "HelperB"]);
-
-  owner.shareStore.keep = 2;
-  let error: DeRecError | undefined;
-  try {
-    await owner.protocol.start(FlowKind.ProtectSecret, {
-      secrets: [{ id: new Uint8Array([3]), name: "kept", data: utf8Encode("round-2") }],
-      description: "round 2",
-    });
-  } catch (e) {
-    error = e as DeRecError;
-  }
-  if (error?.code !== "invalid_keep_version" || error.category !== "sharing") {
-    throw new Error(`keepVersion 2 for v2 must fail with invalid_keep_version, got ${JSON.stringify(error)}`);
-  }
-  const sent = owner.transport.drain();
-  if (sent.length !== 0) {
-    throw new Error(`a round with an invalid keepVersion must send nothing; sent ${sent.length}`);
-  }
-  console.log("  [Owner]  keepVersion 2 for v2 → invalid_keep_version, nothing sent  ✓");
-
-  console.log("\n✓ Invalid keepVersion flow passed.\n");
+  console.log("\n✓ Owner keepVersion after a round short of threshold passed.\n");
 }
 
 /**
@@ -2162,25 +2157,14 @@ async function runSupersededShareRequestFlow(): Promise<void> {
 
   const secretId = 0x6565n;
   const { owner, helpersByUri } = await pairKeepVersionHelpers(secretId, 63n, 64n);
-  owner.shareStore.keep = 0;
   await runKeepVersionRound(owner, helpersByUri, 1, ["HelperA", "HelperB"]);
 
-  await owner.protocol.start(FlowKind.ProtectSecret, {
-    secrets: [{ id: new Uint8Array([3]), name: "kept", data: utf8Encode("round-2") }],
-    description: "round 2",
-  });
-  let v2ForA: Uint8Array | undefined;
-  for (const { endpoint, message } of owner.transport.drain()) {
-    const [helper, label] = helpersByUri.get(endpoint.uri)!;
-    if (label === "HelperA") v2ForA = message;
-    requireEvent(await processAll(helper, message), "ShareStored", label);
-    await owner.protocol.process(drainOne(helper, label));
-  }
+  const v2ForA = (await runRefusedRound(owner, helpersByUri, 2, ["HelperB"])).sent.get("HelperA");
   if (!v2ForA) throw new Error("v2 was sent to HelperA");
 
   await runKeepVersionRound(owner, helpersByUri, 3, ["HelperA", "HelperB"]);
   const [helperA, , channelA] = helpersByUri.get("https://helper-a.example.com")!;
-  await assertHeldVersions(helperA, "HelperA", secretId, channelA, [3]);
+  await assertHeldVersions(helperA, "HelperA", secretId, channelA, [1, 3]);
 
   const events = await helperA.protocol.process(v2ForA);
   const [ignored] = events;
@@ -2192,9 +2176,9 @@ async function runSupersededShareRequestFlow(): Promise<void> {
   ) {
     throw new Error(`v2 delivered again must be MessageIgnored(Superseded); got ${JSON.stringify(events)}`);
   }
-  await assertHeldVersions(helperA, "HelperA", secretId, channelA, [3]);
+  await assertHeldVersions(helperA, "HelperA", secretId, channelA, [1, 3]);
   if (helperA.transport.drain().length !== 0) throw new Error("a superseded request is not answered");
-  console.log("  [HelperA] v2 delivered after v3 → MessageIgnored(Superseded), still holds [3]  ✓");
+  console.log("  [HelperA] v2 delivered after v3 → MessageIgnored(Superseded), still holds [1, 3]  ✓");
 
   console.log("Superseded share request flow passed.\n");
 }
@@ -6934,8 +6918,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runBackwardCompatibilityFlow();
   await runMaxSubsharesFlow();
   await runHelperKeepVersionFlow();
-  await runOwnerKeepVersionMissedRoundFlow();
-  await runInvalidKeepVersionFlow();
+  await runOwnerKeepVersionAfterShortRoundFlow();
   await runSupersededShareRequestFlow();
   await runLegacyMessageFlow();
   await runShareStoreRefusalFlow();

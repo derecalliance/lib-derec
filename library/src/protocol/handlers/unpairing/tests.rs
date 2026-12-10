@@ -69,7 +69,7 @@ async fn seed_owner_channel(
             SECRET_ID,
             ChannelRecord::Helper(HelperChannel {
                 channel_id,
-                transports: vec![endpoint("https://owner.example")],
+                transports: endpoint("https://owner.example").into(),
                 communication_info: HashMap::new(),
                 peer_role: SenderKind::Owner,
                 status: ChannelStatus::Paired,
@@ -426,7 +426,7 @@ async fn seed_helper_channel(
             SECRET_ID,
             ChannelRecord::Helper(HelperChannel {
                 channel_id,
-                transports: vec![endpoint("https://helper.example")],
+                transports: endpoint("https://helper.example").into(),
                 communication_info: HashMap::from([(
                     DEREC_PROTOCOL_VERSION_KEY.to_owned(),
                     "1.0".to_owned(),

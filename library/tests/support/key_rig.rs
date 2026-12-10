@@ -15,11 +15,11 @@ use std::collections::HashMap;
 use derec_library::protocol::types::secret::decode_secret;
 use derec_library::protocol::types::{
     ChannelRecord, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole, Secret, SecretValue,
-    StateItem, UserSecret,
+    SharingRoundState, StateItem, UserSecret,
 };
 use derec_library::protocol::{
     AutoAcceptPolicy, DeRecChannelStore as _, DeRecEvent, DeRecFlow, DeRecProtocol,
-    DeRecProtocolBuilder, DeRecSecretStore as _, KeyRotation, SecretKind,
+    DeRecProtocolBuilder, DeRecSecretStore as _, DeRecStateStore as _, KeyRotation, SecretKind,
 };
 use derec_library::types::{ChannelId, ReplicaId, SharedKey};
 use derec_proto::{SenderKind, TransportProtocol};
@@ -209,7 +209,7 @@ impl Party {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id,
-                    transports: endpoint(uri),
+                    transports: endpoint(uri).try_into().expect("an endpoint"),
                     communication_info: rotating_peer(),
                     peer_role,
                     status: ChannelStatus::Paired,
@@ -240,8 +240,8 @@ impl Party {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id,
-                        replica_id: ReplicaId(*replica_id),
-                        transports: endpoint(uri),
+                        replica_id: ReplicaId::new(*replica_id).expect("non-zero replica id"),
+                        transports: endpoint(uri).try_into().expect("an endpoint"),
                         communication_info: rotating_peer(),
                         role: *role,
                         status: ChannelStatus::Paired,
@@ -287,8 +287,32 @@ impl Party {
         }
     }
 
-    pub fn keep(&self, keep: u32) {
-        *self.shares.keep.lock().unwrap() = Some(keep);
+    /// Record the rounds of `versions` as closed short of their threshold,
+    /// so no later round keeps them.
+    pub async fn fell_short(&self, versions: impl IntoIterator<Item = u32>) {
+        let items: Vec<StateItem> = versions
+            .into_iter()
+            .map(|version| {
+                StateItem::SharingRound(Box::new(SharingRoundState {
+                    version,
+                    pending: Default::default(),
+                    confirmed: Default::default(),
+                    failed: Default::default(),
+                    pending_replicas: Default::default(),
+                    synced_replicas: Default::default(),
+                    behind_replicas: Default::default(),
+                    started_at: 0,
+                    keep_version: None,
+                    threshold: None,
+                    threshold_met: Some(false),
+                }))
+            })
+            .collect();
+        self.state
+            .clone()
+            .save_many(SECRET_ID, items)
+            .await
+            .expect("round outcomes saved");
     }
 
     pub fn stored_versions(&self, channel_id: ChannelId) -> Vec<u32> {

@@ -5,9 +5,8 @@
 
 #[cfg(doc)]
 use super::HelperChannel;
-use super::{ChannelStatus, ReplicaRole};
+use super::{ChannelStatus, ReplicaRole, Transports};
 use crate::models::{ChannelId, ReplicaId};
-use derec_proto::TransportProtocol;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -38,7 +37,7 @@ pub struct ReplicaMember {
     /// Every endpoint this member advertised. See
     /// [`HelperChannel::transports`] for the ordering and compatibility
     /// contract.
-    pub transports: Vec<TransportProtocol>,
+    pub transports: Transports,
     #[cfg_attr(feature = "serde", serde(default))]
     pub communication_info: HashMap<String, String>,
     pub role: ReplicaRole,

@@ -65,10 +65,11 @@ fn process(floor: ProtocolVersion) -> Vec<DeRecEvent> {
                 legacy.secret_id,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: legacy.channel,
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: "https://owner.example/derec".to_owned(),
                         protocol: Protocol::Https.into(),
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,

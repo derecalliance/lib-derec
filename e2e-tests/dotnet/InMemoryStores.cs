@@ -225,20 +225,6 @@ internal sealed class InMemoryShareStore : IShareStore
         }
     }
 
-    /// <summary>
-    /// Overrides the answer <see cref="KeepVersion"/> gives; unset, the
-    /// store keeps the previous version.
-    /// </summary>
-    public uint? Keep { get; set; }
-
-    public List<(ulong SecretId, uint Version)> KeepVersionCalls { get; } = new();
-
-    public uint KeepVersion(ulong secretId, uint version)
-    {
-        KeepVersionCalls.Add((secretId, version));
-        return Keep ?? version - 1;
-    }
-
     public void RecordVerification(ulong secretId, ulong channelId, uint version)
     {
         if (RefuseVerifications) throw new ShareStoreRefusedException(ShareStoreRefusal.TooFrequent);

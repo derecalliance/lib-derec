@@ -46,7 +46,7 @@ async fn seed_helper(
             SECRET_ID,
             ChannelRecord::Helper(HelperChannel {
                 channel_id: CHANNEL,
-                transports: vec![endpoint()],
+                transports: endpoint().into(),
                 communication_info,
                 peer_role: SenderKind::Helper,
                 status: ChannelStatus::Paired,
@@ -64,8 +64,8 @@ async fn seed_member(channels: &mut InMemChannelStore, replica_id: u64, stored: 
             SECRET_ID,
             ChannelRecord::Replica(ReplicaMember {
                 channel_id: GROUP_CHANNEL,
-                replica_id: ReplicaId(replica_id),
-                transports: vec![endpoint()],
+                replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                transports: endpoint().into(),
                 communication_info: info(stored),
                 role: ReplicaRole::Destination,
                 status: ChannelStatus::Paired,
@@ -179,7 +179,7 @@ fn a_group_message_raises_only_its_author() {
             &mut rig.stores(),
             &lf.local(),
             GROUP_CHANNEL,
-            Some(ReplicaId(2)),
+            Some(ReplicaId::new(2).expect("non-zero replica id")),
             version(1, 0),
         )
         .await
@@ -366,7 +366,7 @@ fn a_request_answered_as_request_failed_still_raises() {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![endpoint()],
+                    transports: endpoint().into(),
                     communication_info: owner_info,
                     peer_role: SenderKind::Owner,
                     status: ChannelStatus::Paired,

@@ -18,6 +18,7 @@
 
 use super::{
     CHANNEL_RECORD_SCHEMA_VERSION, ChannelStatus, HelperChannel, ReplicaMember, ReplicaRole,
+    Transports,
 };
 use crate::models::{ChannelId, ReplicaId};
 use derec_proto::{SenderKind, TransportProtocol};
@@ -33,7 +34,7 @@ fn endpoints(
     transport: Option<TransportProtocol>,
     transports: Option<Vec<TransportProtocol>>,
     record: &'static str,
-) -> Result<Vec<TransportProtocol>, String> {
+) -> Result<Transports, String> {
     let resolved = match (transports, transport) {
         (Some(list), _) => list,
         (None, Some(one)) => vec![one],
@@ -45,14 +46,13 @@ fn endpoints(
             ));
         }
     };
-    if resolved.is_empty() {
-        return Err(format!(
+    Transports::new(resolved).map_err(|_| {
+        format!(
             "{record} has an empty `transports` list. A recorded channel always has at \
              least one endpoint — the library refuses to record a peer whose endpoints \
              were all filtered away"
-        ));
-    }
-    Ok(resolved)
+        )
+    })
 }
 
 /// The weight of a record stored before `weight` existed.
@@ -100,7 +100,7 @@ impl From<HelperChannel> for HelperChannelWire {
             schema_version: CHANNEL_RECORD_SCHEMA_VERSION,
             channel_id: value.channel_id,
             transport: None,
-            transports: Some(value.transports),
+            transports: Some(value.transports.into_vec()),
             communication_info: value.communication_info,
             peer_role: value.peer_role,
             status: value.status,
@@ -156,7 +156,7 @@ impl From<ReplicaMember> for ReplicaMemberWire {
             channel_id: value.channel_id,
             replica_id: value.replica_id,
             transport: None,
-            transports: Some(value.transports),
+            transports: Some(value.transports.into_vec()),
             communication_info: value.communication_info,
             role: value.role,
             status: value.status,

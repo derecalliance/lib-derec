@@ -108,7 +108,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                 .map(ChannelRecord::Helper),
             ChannelQuery::Replica { replica_id, .. } => self
                 .member_rows
-                .get(&(secret_id, replica_id.0))
+                .get(&(secret_id, replica_id.get()))
                 .cloned()
                 .map(ChannelRecord::Replica),
         };
@@ -130,7 +130,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                     self.helper_rows.insert((secret_id, h.channel_id.0), h);
                 }
                 ChannelRecord::Replica(r) => {
-                    self.member_rows.insert((secret_id, r.replica_id.0), r);
+                    self.member_rows.insert((secret_id, r.replica_id.get()), r);
                 }
             }
         }
@@ -145,7 +145,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                 .is_some(),
             ChannelQuery::Replica { replica_id, .. } => self
                 .member_rows
-                .remove(&(secret_id, replica_id.0))
+                .remove(&(secret_id, replica_id.get()))
                 .is_some(),
         };
         Box::pin(std::future::ready(Ok(removed)))
@@ -161,7 +161,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                     self.helper_rows.remove(&(secret_id, channel_id.0));
                 }
                 ChannelQuery::Replica { replica_id, .. } => {
-                    self.member_rows.remove(&(secret_id, replica_id.0));
+                    self.member_rows.remove(&(secret_id, replica_id.get()));
                 }
             }
         }
@@ -470,10 +470,6 @@ impl DeRecShareStore for InMemoryShareStore {
                     .any(|(channel_id, versions)| *c == channel_id.0 && versions.contains(v)))
         });
         Box::pin(std::future::ready(Ok(())))
-    }
-
-    fn keep_version(&self, _: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        Box::pin(std::future::ready(Ok(version.saturating_sub(1))))
     }
 }
 

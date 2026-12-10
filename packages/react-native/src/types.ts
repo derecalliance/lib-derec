@@ -369,6 +369,12 @@ export interface ShareStore {
    * once the incoming share is persisted, every version stored on the
    * channel other than the incoming one and `keepVersion` is removed.
    * Shares under other channels or partitions must be left untouched.
+   *
+   * An owner uses it the same way on its own rows: once a helper confirms a
+   * version, the owner removes its rows for that channel other than the
+   * confirmed version and the round's `keepVersion`, since the helper no
+   * longer holds them. The library chooses `keepVersion`: the newest older
+   * version whose round did not fall short of its threshold.
    */
   removeVersions(
     secretId: string,
@@ -387,27 +393,6 @@ export interface ShareStore {
     secretId: string,
     entries: [channelId: string, versions: number[]][],
   ): Promise<void>;
-  /**
-   * Owner only: the one older version every helper keeps after the owner
-   * distributes `version`. Asked once per sharing round, before anything is
-   * sent, including the rounds the library starts itself; the answer
-   * becomes `keepVersion` for every helper.
-   *
-   * Resolve to an integer in `0..=4294967295`. A helper that stores
-   * `version` keeps it and the returned version, and deletes every other
-   * version it holds; `0` keeps no other version. An answer equal to or
-   * greater than `version` fails the round with `invalid_keep_version`
-   * before anything is sent.
-   *
-   * Return the last valid version: the newest one whose `SharingComplete`
-   * reported `threshold_met`. A version whose round is still open is
-   * deleted from every helper that stores `version` unless it is the one
-   * returned here. Only the application knows which versions committed.
-   * When a helper confirms `version`, the library also removes this
-   * device's rows for that channel other than `version` and the returned
-   * version.
-   */
-  keepVersion(secretId: string, version: number): Promise<number>;
   /**
    * Record a verification challenge the helper is about to answer for
    * `(secretId, channelId, version)`. Called once per accepted challenge,

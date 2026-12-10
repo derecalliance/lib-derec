@@ -23,7 +23,7 @@ use crate::protocol::peer_capabilities::roster_communication_info;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{
     ChannelQuery, ChannelShare, ReplicaFilter, ReplicaMember, ReplicaRole, ReplicaSecretPayload,
-    Share, UserSecret,
+    Share, Transports, UserSecret,
 };
 use crate::protocol::{
     ChannelKey, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecShareStore,
@@ -77,7 +77,7 @@ pub(in crate::protocol) async fn complete_handover<S: StoreSet>(
     };
     let own_on_channel = stores
         .channels
-        .load(secret_id, member(ReplicaId(own_id)))
+        .load(secret_id, member(own_id))
         .await?
         .and_then(|record| record.as_replica().cloned())
         .is_some_and(|own| own.channel_id == channel_id);
@@ -121,7 +121,7 @@ pub(in crate::protocol) async fn complete_handover<S: StoreSet>(
     tracing::info!(
         ephemeral_channel_id = ephemeral.0,
         group_channel_id = channel_id.0,
-        replica_id = author.0,
+        replica_id = author.get(),
         "admitted member moved onto the group channel"
     );
     Ok(true)
@@ -172,7 +172,7 @@ pub(in crate::protocol) async fn release_handover<S: StoreSet>(
     tracing::info!(
         handover_channel_id = handover.0,
         group_channel_id = channel_id.0,
-        replica_id = member.replica_id.0,
+        replica_id = member.replica_id.get(),
         "admitting member reached this device on the group channel; handover channel dropped"
     );
     Ok(())
@@ -296,22 +296,36 @@ impl PayloadFault {
 pub(in crate::protocol) struct Checked<'a> {
     secret: &'a Secret,
     shares: &'a [ChannelShare],
-    /// One key, at its epoch, per entry of `secret.helpers`, in order.
-    helper_keys: Vec<ChannelKey>,
+    /// One per entry of `secret.helpers`, in order.
+    helpers: Vec<CheckedHelper>,
     group: Option<CheckedGroup>,
+}
+
+/// A roster helper's key, at its epoch, and its endpoints.
+struct CheckedHelper {
+    key: ChannelKey,
+    transports: Transports,
 }
 
 struct CheckedGroup {
     channel_id: ChannelId,
     key: ChannelKey,
-    /// One `(id, role)` per entry of the roster's members, in order.
-    members: Vec<(ReplicaId, ReplicaRole)>,
+    /// One per entry of the roster's members, in order.
+    members: Vec<CheckedMember>,
+}
+
+struct CheckedMember {
+    replica_id: ReplicaId,
+    role: ReplicaRole,
+    transports: Transports,
 }
 
 /// Check every part of an inbound copy of the secret that hydration writes.
 ///
 /// - A recorded threshold is at least `2`.
 /// - Each helper's `shared_key` and the group's are 32 bytes.
+/// - Each helper and each member names at least one endpoint: a channel
+///   with none looks paired and cannot be reached.
 /// - Each member carries a non-reserved id and a known role.
 /// - Each share map entry names a Helper the roster lists — the roster is
 ///   authoritative, and a share filed against a Helper this device has no
@@ -329,7 +343,7 @@ pub(in crate::protocol) fn check<'a>(
         return Err(PayloadFault::format("roster threshold must be at least 2"));
     }
 
-    let helper_keys = secret
+    let helpers = secret
         .helpers
         .iter()
         .map(|helper| {
@@ -337,9 +351,14 @@ pub(in crate::protocol) fn check<'a>(
                 helper.shared_key.as_slice().try_into().map_err(|_| {
                     PayloadFault::format("roster helper shared_key must be 32 bytes")
                 })?;
-            Ok(ChannelKey::new(helper.key_epoch, key))
+            let transports = Transports::new(helper.transports.clone())
+                .map_err(|_| PayloadFault::format("roster helper names no endpoint"))?;
+            Ok(CheckedHelper {
+                key: ChannelKey::new(helper.key_epoch, key),
+                transports,
+            })
         })
-        .collect::<std::result::Result<Vec<ChannelKey>, PayloadFault>>()?;
+        .collect::<std::result::Result<Vec<CheckedHelper>, PayloadFault>>()?;
 
     for share in shares {
         if !secret
@@ -374,7 +393,13 @@ pub(in crate::protocol) fn check<'a>(
                     let role = ReplicaRole::from_i32(member.role).ok_or(PayloadFault::format(
                         "roster member carries an unknown role",
                     ))?;
-                    Ok((id, role))
+                    let transports = Transports::new(member.transports.clone())
+                        .map_err(|_| PayloadFault::format("roster member names no endpoint"))?;
+                    Ok(CheckedMember {
+                        replica_id: id,
+                        role,
+                        transports,
+                    })
                 })
                 .collect::<std::result::Result<Vec<_>, PayloadFault>>()?;
             Some(CheckedGroup {
@@ -388,7 +413,7 @@ pub(in crate::protocol) fn check<'a>(
     Ok(Checked {
         secret,
         shares,
-        helper_keys,
+        helpers,
         group,
     })
 }
@@ -487,7 +512,7 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
         .into_iter()
         .map(|h| (h.channel_id, h))
         .collect();
-    for (helper, key) in secret.helpers.iter().zip(&checked.helper_keys) {
+    for (helper, checked_helper) in secret.helpers.iter().zip(&checked.helpers) {
         let channel_id = ChannelId(helper.channel_id);
         let mut communication_info = roster_communication_info(&helper.communication_info);
         if let Some(row) = stored_helpers.get(&channel_id) {
@@ -495,7 +520,7 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
         }
         records.push(ChannelRecord::Helper(HelperChannel {
             channel_id,
-            transports: helper.transports.clone(),
+            transports: checked_helper.transports.clone(),
             communication_info,
             peer_role: SenderKind::Helper,
             status: ChannelStatus::Paired,
@@ -504,7 +529,7 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
         }));
         rings.push((
             channel_id,
-            seated_ring(stores, secret_id, channel_id, key, version).await?,
+            seated_ring(stores, secret_id, channel_id, &checked_helper.key, version).await?,
         ));
     }
     if let Some((group, roster)) = group {
@@ -515,7 +540,9 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
             .into_iter()
             .map(|m| (m.replica_id, m))
             .collect();
-        for (member, (replica_id, role)) in roster.members.iter().zip(&group.members) {
+        for (member, checked_member) in roster.members.iter().zip(&group.members) {
+            let replica_id = &checked_member.replica_id;
+            let role = &checked_member.role;
             let handover_channel = if arrived_on != group.channel_id && *replica_id == sender {
                 Some(arrived_on)
             } else {
@@ -531,7 +558,7 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
             records.push(ChannelRecord::Replica(ReplicaMember {
                 channel_id: group.channel_id,
                 replica_id: *replica_id,
-                transports: member.transports.clone(),
+                transports: checked_member.transports.clone(),
                 communication_info,
                 // The roster is authoritative, including for this device's
                 // own row: a joiner's provisional role from pairing is
@@ -683,7 +710,7 @@ async fn on_request<S: StoreSet>(
     // receives updates from every other member over the same channel.
     // The payload is authoritative; the channel record is the fallback
     // for writers that predate the field.
-    let from_replica_id = request.replica_id.unwrap_or(channel.replica_id.0);
+    let from_replica_id = request.replica_id.unwrap_or(channel.replica_id.get());
     // Two ids, deliberately distinct. `secret_id` names the secret **on the
     // wire** — the sender's — and is echoed back in the acknowledgement and in
     // the events this returns. Every *store* access uses `local.secret_id`,
@@ -883,7 +910,7 @@ async fn on_request<S: StoreSet>(
                 partition,
                 ChannelQuery::Replica {
                     channel_id: channel.channel_id,
-                    replica_id: ReplicaId(id),
+                    replica_id: id,
                 },
             )
             .await?
@@ -1074,7 +1101,7 @@ async fn answer<S: StoreSet>(
         version: request.version,
         timestamp: Some(timestamp),
         secret_id: request.secret_id,
-        replica_id: local.replica_id,
+        replica_id: local.replica_id.map(u64::from),
     };
     let envelope_bytes = DeRecMessageBuilder::channel()
         .channel_id(ack_channel)
@@ -1090,7 +1117,7 @@ async fn answer<S: StoreSet>(
     // that is treated as no reply-to at all.
     let reply_to = filter_reply_to(local.policy, &reply_to_owned(request));
     let endpoint = if reply_to.is_empty() {
-        channel.transports.clone()
+        channel.transports.to_vec()
     } else {
         reply_to
     };
@@ -1123,7 +1150,7 @@ fn on_response(
     // Every member answers on the same channel, so the responder names
     // itself in the payload. Fall back to the channel's counterparty for
     // responders that predate the field.
-    let from_replica_id = response.replica_id.unwrap_or(channel.replica_id.0);
+    let from_replica_id = response.replica_id.unwrap_or(channel.replica_id.get());
     let (status, memo) = response
         .result
         .as_ref()
@@ -1168,9 +1195,11 @@ fn promotion_event(local: &Local<'_>, was_source: bool, secret: &Secret) -> Opti
     let now_source = secret.replicas.as_ref().is_some_and(|g| {
         g.members
             .iter()
-            .any(|m| m.replica_id == id && m.role == ReplicaRole::Source as i32)
+            .any(|m| m.replica_id == id.get() && m.role == ReplicaRole::Source as i32)
     });
-    now_source.then_some(DeRecEvent::ReplicaSourceChanged { replica_id: id })
+    now_source.then_some(DeRecEvent::ReplicaSourceChanged {
+        replica_id: id.get(),
+    })
 }
 
 #[cfg(test)]
@@ -1198,6 +1227,9 @@ mod tests {
     use prost::Message;
     use std::collections::HashMap;
 
+    /// A sender that is no member of any roster these tests hydrate.
+    const NO_SENDER: ReplicaId = ReplicaId::new(0xDEAD).unwrap();
+
     const SECRET_ID: u64 = 0xB0B;
     const GROUP_CHANNEL: ChannelId = ChannelId(9001);
 
@@ -1219,8 +1251,8 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP_CHANNEL,
-                    replica_id: ReplicaId(replica_id),
-                    transports: vec![endpoint(uri)],
+                    replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                    transports: endpoint(uri).into(),
                     communication_info: current_version_info(),
                     role,
                     status: ChannelStatus::Paired,
@@ -1302,7 +1334,7 @@ mod tests {
             super::hydrate(
                 &mut rig.stores(),
                 &lf.local(),
-                (ChannelId(0), ReplicaId(0)),
+                (ChannelId(0), NO_SENDER),
                 4,
                 &super::check(&secret, &[]).expect("a well-formed roster"),
                 String::new(),
@@ -1343,7 +1375,7 @@ mod tests {
                     SECRET_ID,
                     ChannelQuery::Replica {
                         channel_id: ChannelId(21),
-                        replica_id: ReplicaId(0xCAFE),
+                        replica_id: ReplicaId::new(0xCAFE).expect("non-zero replica id"),
                     },
                 )
                 .await
@@ -1394,7 +1426,7 @@ mod tests {
             super::hydrate(
                 &mut rig.stores(),
                 &lf.local(),
-                (ChannelId(0), ReplicaId(0)),
+                (ChannelId(0), NO_SENDER),
                 4,
                 &super::check(&secret, &[]).expect("a well-formed roster"),
                 String::new(),
@@ -1450,7 +1482,7 @@ mod tests {
             super::hydrate(
                 &mut rig.stores(),
                 &lf.local(),
-                (ChannelId(0), ReplicaId(0)),
+                (ChannelId(0), NO_SENDER),
                 4,
                 &super::check(&secret, &[]).expect("a well-formed roster"),
                 String::new(),
@@ -1507,7 +1539,7 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(11),
-                        transports: vec![endpoint("https://helper.example")],
+                        transports: endpoint("https://helper.example").into(),
                         communication_info: versioned("0.1"),
                         peer_role: SenderKind::Helper,
                         status: ChannelStatus::Paired,
@@ -1544,7 +1576,7 @@ mod tests {
             super::hydrate(
                 &mut rig.stores(),
                 &lf.local(),
-                (ChannelId(0), ReplicaId(0)),
+                (ChannelId(0), NO_SENDER),
                 4,
                 &super::check(&secret, &[]).expect("a well-formed roster"),
                 String::new(),
@@ -1613,7 +1645,7 @@ mod tests {
             super::hydrate(
                 &mut rig.stores(),
                 &lf.local(),
-                (ChannelId(0), ReplicaId(0)),
+                (ChannelId(0), NO_SENDER),
                 4,
                 &super::check(&secret, &shares).expect("a well-formed roster"),
                 String::new(),
@@ -1651,11 +1683,12 @@ mod tests {
             let channel = ReplicaMember {
                 channel_id: ChannelId(5001),
                 // The member row the response arrived against is Alice-2 …
-                replica_id: ReplicaId(CHANNEL_PEER),
-                transports: vec![TransportProtocol {
+                replica_id: ReplicaId::new(CHANNEL_PEER).expect("non-zero replica id"),
+                transports: TransportProtocol {
                     uri: "https://alice-2.example".to_owned(),
                     protocol: Protocol::Https as i32,
-                }],
+                }
+                .into(),
                 communication_info: HashMap::new(),
                 status: ChannelStatus::Paired,
                 created_at: 0,
@@ -1735,7 +1768,7 @@ mod tests {
                     SECRET_ID,
                     ChannelQuery::Replica {
                         channel_id: GROUP_CHANNEL,
-                        replica_id: ReplicaId(OWNER),
+                        replica_id: ReplicaId::new(OWNER).expect("non-zero replica id"),
                     },
                 )
                 .await
@@ -2350,7 +2383,7 @@ mod tests {
                     SECRET_ID,
                     ChannelQuery::Replica {
                         channel_id: GROUP_CHANNEL,
-                        replica_id: ReplicaId(OWNER),
+                        replica_id: ReplicaId::new(OWNER).expect("non-zero replica id"),
                     },
                 )
                 .await
@@ -2506,7 +2539,7 @@ mod tests {
                     SECRET_ID,
                     ChannelQuery::Replica {
                         channel_id: GROUP_CHANNEL,
-                        replica_id: ReplicaId(OWNER),
+                        replica_id: ReplicaId::new(OWNER).expect("non-zero replica id"),
                     },
                 )
                 .await
@@ -2588,6 +2621,136 @@ mod tests {
         });
     }
 
+    /// Send this device a roster whose helper and member carry the given
+    /// endpoints, and return what it reports.
+    async fn receive_roster(
+        rig: &mut StoreRig,
+        helper_transports: Vec<TransportProtocol>,
+        member_transports: Vec<TransportProtocol>,
+    ) -> Vec<DeRecEvent> {
+        use crate::protocol::types::{HelperInfo, ReplicaInfo, Replicas};
+
+        const OWNER: u64 = 1001;
+        const SELF_ID: u64 = 1002;
+
+        let lf = LocalFixture::with_replica(SECRET_ID, SELF_ID);
+        seed_member(
+            &mut rig.channels,
+            OWNER,
+            ReplicaRole::Source,
+            "https://owner",
+        )
+        .await;
+        let channel = rig
+            .channels
+            .load(
+                SECRET_ID,
+                ChannelQuery::Replica {
+                    channel_id: GROUP_CHANNEL,
+                    replica_id: ReplicaId::new(OWNER).expect("non-zero replica id"),
+                },
+            )
+            .await
+            .expect("load")
+            .and_then(|r| r.as_replica().cloned())
+            .expect("seeded member");
+
+        let payload = ReplicaSecretPayload {
+            secret: Some(Secret {
+                helpers: vec![HelperInfo {
+                    channel_id: 77,
+                    transports: helper_transports,
+                    shared_key: vec![0xAA; 32],
+                    communication_info: HashMap::new(),
+                    weight: 1,
+                    key_epoch: 0,
+                }],
+                secrets: Vec::new(),
+                replicas: Some(Replicas {
+                    channel_id: GROUP_CHANNEL.0,
+                    members: vec![ReplicaInfo {
+                        replica_id: OWNER,
+                        transports: member_transports,
+                        role: ReplicaRole::Source as i32,
+                        communication_info: HashMap::new(),
+                    }],
+                    shared_key: vec![0x42; 32],
+                    key_epoch: 0,
+                }),
+                threshold: None,
+            }),
+            shares: Vec::new(),
+            shared_key: Vec::new(),
+            version: 1,
+            author_replica_id: None,
+        };
+
+        super::on_request(
+            &mut rig.stores(),
+            &lf.local(),
+            &channel,
+            StoreShareRequestMessage {
+                secret_id: SECRET_ID,
+                share: Message::encode_to_vec(&payload),
+                version: 1,
+                version_description: String::new(),
+                share_algorithm: 0,
+                keep_version: 0,
+                replica_id: Some(OWNER),
+                reply_to_transports: Vec::new(),
+                timestamp: None,
+            },
+            &crate::protocol::ChannelKey::new(0, crate::types::SharedKey::new([0x11; 32])),
+            7,
+            None,
+        )
+        .await
+        .expect("a refusal is an outcome, not an error")
+    }
+
+    /// A roster helper with no endpoint is refused: its channel would look
+    /// paired and be unreachable, and the record could not be read back.
+    #[test]
+    fn a_roster_helper_with_no_endpoint_is_refused() {
+        run_async(async {
+            let mut rig = StoreRig::new();
+
+            let events =
+                receive_roster(&mut rig, Vec::new(), vec![endpoint("https://owner")]).await;
+
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [DeRecEvent::ReplicaSecretRefused { status, .. }]
+                        if *status == StatusEnum::FormatError as i32
+                ),
+                "got {events:?}"
+            );
+            assert!(rig.channels.helper_rows.lock().unwrap().is_empty());
+        });
+    }
+
+    /// A roster member with no endpoint is refused, for the same reason.
+    #[test]
+    fn a_roster_member_with_no_endpoint_is_refused() {
+        run_async(async {
+            let mut rig = StoreRig::new();
+
+            let events =
+                receive_roster(&mut rig, vec![endpoint("https://helper")], Vec::new()).await;
+
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [DeRecEvent::ReplicaSecretRefused { status, .. }]
+                        if *status == StatusEnum::FormatError as i32
+                ),
+                "got {events:?}"
+            );
+            assert!(rig.channels.helper_rows.lock().unwrap().is_empty());
+        });
+    }
+
     /// A payload whose own version contradicts the request's is refused.
     ///
     /// On a push the sender writes both, so a disagreement leaves no way to
@@ -2616,7 +2779,7 @@ mod tests {
                     SECRET_ID,
                     ChannelQuery::Replica {
                         channel_id: GROUP_CHANNEL,
-                        replica_id: ReplicaId(OWNER),
+                        replica_id: ReplicaId::new(OWNER).expect("non-zero replica id"),
                     },
                 )
                 .await
@@ -2972,8 +3135,8 @@ mod tests {
                 // The publisher reads the answer as a refusal of its sync.
                 let responder = ReplicaMember {
                     channel_id: GROUP_CHANNEL,
-                    replica_id: ReplicaId(SELF_ID),
-                    transports: vec![endpoint("https://self")],
+                    replica_id: ReplicaId::new(SELF_ID).expect("non-zero replica id"),
+                    transports: endpoint("https://self").into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Destination,
                     status: ChannelStatus::Paired,
@@ -3111,8 +3274,8 @@ mod tests {
                         SECRET_ID,
                         ChannelRecord::Replica(ReplicaMember {
                             channel_id: EPHEMERAL,
-                            replica_id: ReplicaId(replica_id),
-                            transports: vec![endpoint(uri)],
+                            replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                            transports: endpoint(uri).into(),
                             communication_info: current_version_info(),
                             role,
                             status: ChannelStatus::Paired,

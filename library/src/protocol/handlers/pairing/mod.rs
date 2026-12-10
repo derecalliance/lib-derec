@@ -65,6 +65,7 @@ use crate::protocol::peer_capabilities::{
     Advertisement, PeerCapabilities, rotation_refusal, version_refusal,
 };
 use crate::protocol::stores::{StoreSet, Stores};
+use crate::protocol::types::Transports;
 use crate::protocol::types::{
     ChannelQuery, ChannelStatus, HelperFilter, MissingPolicy, ReplicaFilter, ReplicaRole,
 };
@@ -80,7 +81,7 @@ use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_proto::communication_info_key_value::Value;
 use derec_proto::{
     CommunicationInfo, CommunicationInfoKeyValue, ContactMessage, MessageBody, PairRequestMessage,
-    PrePairRequestMessage, SenderKind, StatusEnum, TransportProtocol,
+    PrePairRequestMessage, SenderKind, StatusEnum,
 };
 use prost_types::Timestamp;
 use std::collections::HashMap;
@@ -575,7 +576,7 @@ async fn persist_start_record<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
     channel_id: ChannelId,
-    peer_endpoints: Vec<TransportProtocol>,
+    peer_endpoints: Transports,
     peer_communication_info: HashMap<String, String>,
     own_kind: SenderKind,
 ) -> Result<()> {
@@ -614,7 +615,7 @@ pub(in crate::protocol) async fn claim_own_member<S: StoreSet>(
     role: ReplicaRole,
 ) -> Result<()> {
     use crate::protocol::types::{ChannelRecord, ReplicaMember};
-    let replica_id = ReplicaId::try_from(local.replica_id.ok_or(Error::ReplicaIdNotConfigured)?)?;
+    let replica_id = local.replica_id.ok_or(Error::ReplicaIdNotConfigured)?;
 
     let holds_a_group = stores
         .channels
@@ -641,7 +642,7 @@ pub(in crate::protocol) async fn claim_own_member<S: StoreSet>(
             ChannelRecord::Replica(ReplicaMember {
                 channel_id,
                 replica_id,
-                transports: local.own_transports.to_vec(),
+                transports: local.own_endpoints()?,
                 communication_info: own_communication_info(local),
                 role,
                 status: ChannelStatus::Paired,
@@ -691,13 +692,13 @@ async fn reject_start_on_channel_in_use<S: StoreSet>(
 
 fn require_replica_id_for_kind(
     local_kind: SenderKind,
-    configured_replica_id: Option<u64>,
+    configured_replica_id: Option<ReplicaId>,
 ) -> Result<Option<u64>> {
     if !local_kind.is_replica() {
         return Ok(None);
     }
     configured_replica_id
-        .map(Some)
+        .map(|id| Some(id.get()))
         .ok_or(Error::ReplicaIdNotConfigured)
 }
 
@@ -716,7 +717,7 @@ async fn replica_id_is_taken<S: StoreSet>(
         .replicas_matching(
             local.secret_id,
             ReplicaFilter {
-                ids: vec![ReplicaId(candidate)],
+                ids: vec![ReplicaId::new(candidate).expect("non-zero replica id")],
                 ..Default::default()
             },
         )

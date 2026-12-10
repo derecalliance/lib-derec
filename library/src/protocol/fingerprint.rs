@@ -181,7 +181,7 @@ impl<
             )
             .await?;
         for mut member in members {
-            if Some(member.replica_id.0) != self.replica_id {
+            if Some(member.replica_id) != self.replica_id {
                 confirmed_peer_role = Some(member.role);
             }
             member.status = ChannelStatus::Paired;
@@ -369,7 +369,7 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![endpoint()],
+                    transports: endpoint().into(),
                     communication_info: HashMap::new(),
                     status,
                     created_at: now_secs(),
@@ -507,8 +507,8 @@ mod tests {
                         SECRET_ID,
                         ChannelRecord::Replica(ReplicaMember {
                             channel_id: CHANNEL,
-                            replica_id: ReplicaId(id),
-                            transports: vec![endpoint()],
+                            replica_id: ReplicaId::new(id).expect("non-zero replica id"),
+                            transports: endpoint().into(),
                             communication_info: HashMap::new(),
                             role,
                             status: ChannelStatus::Pending,
@@ -531,7 +531,7 @@ mod tests {
             let singles = *channels.save_calls.lock().unwrap();
 
             let mut protocol = build(channels.clone(), secrets.clone());
-            protocol.replica_id = Some(OWN);
+            protocol.replica_id = crate::types::ReplicaId::new(OWN);
             let fingerprint = protocol
                 .get_fingerprint(CHANNEL)
                 .await
@@ -570,8 +570,8 @@ mod tests {
                         SECRET_ID,
                         ChannelRecord::Replica(ReplicaMember {
                             channel_id: CHANNEL,
-                            replica_id: ReplicaId(id),
-                            transports: vec![endpoint()],
+                            replica_id: ReplicaId::new(id).expect("non-zero replica id"),
+                            transports: endpoint().into(),
                             communication_info: HashMap::new(),
                             role,
                             status: ChannelStatus::Pending,
@@ -593,7 +593,7 @@ mod tests {
                 .expect("seed shared key");
 
             let mut protocol = build(channels.clone(), secrets.clone());
-            protocol.replica_id = Some(OWN);
+            protocol.replica_id = crate::types::ReplicaId::new(OWN);
             let err = protocol
                 .verify_fingerprint(CHANNEL, "not-the-fingerprint")
                 .await
@@ -670,8 +670,8 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: CHANNEL,
-                        replica_id: ReplicaId(JOINER),
-                        transports: vec![endpoint()],
+                        replica_id: ReplicaId::new(JOINER).expect("non-zero replica id"),
+                        transports: endpoint().into(),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Destination,
                         status: ChannelStatus::Pending,
@@ -731,7 +731,7 @@ mod tests {
                     SECRET_ID,
                     ChannelQuery::Replica {
                         channel_id: CHANNEL,
-                        replica_id: ReplicaId(JOINER),
+                        replica_id: ReplicaId::new(JOINER).expect("non-zero replica id"),
                     },
                 )
                 .await
@@ -752,9 +752,10 @@ mod tests {
     }
 
     /// The publish a confirmation triggers is an ordinary sharing round, so
-    /// the application's `keepVersion` governs it like any other.
+    /// it sends the protocol's `keepVersion` like any other: v4 has no
+    /// recorded outcome, so v5 keeps it.
     #[test]
-    fn the_confirmation_publish_sends_the_app_keep_version() {
+    fn the_confirmation_publish_sends_the_keep_version() {
         run_async(async {
             use crate::protocol::tests::RecordingTransport;
             const OTHER: ChannelId = ChannelId(78);
@@ -766,7 +767,7 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: OTHER,
-                        transports: vec![endpoint()],
+                        transports: endpoint().into(),
                         communication_info: HashMap::new(),
                         status: ChannelStatus::Paired,
                         created_at: now_secs(),
@@ -799,7 +800,6 @@ mod tests {
                 .await
                 .expect("seed snapshot");
             let shares = InMemShareStore::default();
-            *shares.keep.lock().unwrap() = Some(2);
             let transport = RecordingTransport::default();
 
             let mut protocol = DeRecProtocolBuilder::new(SECRET_ID)
@@ -822,10 +822,6 @@ mod tests {
                 .await
                 .expect("verify_fingerprint");
 
-            assert_eq!(
-                *shares.keep_version_calls.lock().unwrap(),
-                vec![(SECRET_ID, 5)]
-            );
             let keep_versions: Vec<u32> = transport
                 .sent_envelopes()
                 .iter()
@@ -839,7 +835,7 @@ mod tests {
                     .keep_version
                 })
                 .collect();
-            assert_eq!(keep_versions, vec![2, 2]);
+            assert_eq!(keep_versions, vec![4, 4]);
         });
     }
 }

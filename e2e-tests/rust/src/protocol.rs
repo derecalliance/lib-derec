@@ -60,7 +60,6 @@ pub async fn run_all() {
     run_sharing_flow().await;
     run_helper_keep_version_flow().await;
     run_owner_keep_version_across_a_missed_round_flow().await;
-    run_invalid_keep_version_flow().await;
     run_verification_flow().await;
     run_replica_mirror_then_verify_flow().await;
     run_replica_roster_describes_every_member_flow().await;
@@ -148,7 +147,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                 .map(ChannelRecord::Helper),
             ChannelQuery::Replica { replica_id, .. } => self
                 .member_rows
-                .get(&(secret_id, replica_id.0))
+                .get(&(secret_id, replica_id.get()))
                 .cloned()
                 .map(ChannelRecord::Replica),
         };
@@ -170,7 +169,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                     self.helper_rows.insert((secret_id, h.channel_id.0), h);
                 }
                 ChannelRecord::Replica(r) => {
-                    self.member_rows.insert((secret_id, r.replica_id.0), r);
+                    self.member_rows.insert((secret_id, r.replica_id.get()), r);
                 }
             }
         }
@@ -185,7 +184,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                 .is_some(),
             ChannelQuery::Replica { replica_id, .. } => self
                 .member_rows
-                .remove(&(secret_id, replica_id.0))
+                .remove(&(secret_id, replica_id.get()))
                 .is_some(),
         };
         Box::pin(future::ready(Ok(removed)))
@@ -201,7 +200,7 @@ impl DeRecChannelStore for InMemoryChannelStore {
                     self.helper_rows.remove(&(secret_id, channel_id.0));
                 }
                 ChannelQuery::Replica { replica_id, .. } => {
-                    self.member_rows.remove(&(secret_id, replica_id.0));
+                    self.member_rows.remove(&(secret_id, replica_id.get()));
                 }
             }
         }
@@ -397,8 +396,6 @@ struct InMemoryShareStore {
     refuse_saves: bool,
     refuse_verifications: bool,
     fail_saves: bool,
-    keep: Option<u32>,
-    keep_version_calls: Mutex<Vec<u32>>,
     removed: Vec<Vec<u32>>,
 }
 
@@ -556,12 +553,6 @@ impl DeRecShareStore for InMemoryShareStore {
                 .retain(|(c, s, v), _| !(*c == cid && *s == secret_id && versions.contains(v)));
         }
         Box::pin(std::future::ready(Ok(())))
-    }
-
-    fn keep_version(&self, _: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        self.keep_version_calls.lock().unwrap().push(version);
-        let keep = self.keep.unwrap_or(version.saturating_sub(1));
-        Box::pin(future::ready(Ok(keep)))
     }
 
     fn record_verification(&mut self, _: u64, _: ChannelId, _: u32) -> ShareStoreFuture<'_, ()> {
@@ -1927,7 +1918,7 @@ async fn run_replica_id_wiring_flow() {
             .await
             .expect("roster load");
         assert!(
-            roster.iter().all(|m| m.replica_id.0 != own_id),
+            roster.iter().all(|m| m.replica_id.get() != own_id),
             "{label} holds no own row before confirming: {roster:?}"
         );
     }
@@ -1952,7 +1943,7 @@ async fn run_replica_id_wiring_flow() {
     let member = |roster: &[ReplicaMember], id: u64| -> ReplicaMember {
         roster
             .iter()
-            .find(|m| m.replica_id.0 == id)
+            .find(|m| m.replica_id.get() == id)
             .unwrap_or_else(|| panic!("roster must contain a row for replica {id:#x}"))
             .clone()
     };
@@ -2104,7 +2095,7 @@ async fn run_protect_secret_with_replica_targets_flow() {
             owner_sid,
             ChannelQuery::Replica {
                 channel_id: replica_channel,
-                replica_id: ReplicaId(replica_id),
+                replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
             },
         )
         .await
@@ -2682,9 +2673,9 @@ async fn held_versions(helper: &Peer, channel_id: ChannelId) -> Vec<u32> {
 }
 
 /// A Helper applies each request's `keepVersion` through
-/// `DeRecShareStore::remove_versions`. The owner keeps the version before for
-/// v1 to v3 and names v2 for v4, so v4 leaves every helper holding exactly v2
-/// and v4, and v3 reaches the helper's store as the version to remove.
+/// `DeRecShareStore::remove_versions`. HelperB refuses v3, so v3 falls short
+/// and v4 keeps v2: every helper ends up holding exactly v2 and v4, and v3
+/// reaches HelperA's store as the version to remove.
 async fn run_helper_keep_version_flow() {
     println!("=== Protocol helper keepVersion flow test ===");
 
@@ -2695,7 +2686,7 @@ async fn run_helper_keep_version_flow() {
     let channel_b = pair(&mut owner, &mut helper_b, ChannelId(22)).await;
 
     for round in 1..=4 {
-        owner.protocol.share_store.keep = (round == 4).then_some(2);
+        helper_b.protocol.share_store.refuse_saves = round == 3;
         start_protect_round(&mut owner, round).await;
         pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
     }
@@ -2707,18 +2698,17 @@ async fn run_helper_keep_version_flow() {
             "[{}] must keep exactly versions [2, 4]",
             helper.label
         );
-        assert!(
-            helper.protocol.share_store.removed.contains(&vec![3]),
-            "[{}] remove_versions must reach the store with [3]",
-            helper.label
-        );
-        println!("  [{}] v4 keepVersion 2 removed v3  ✓", helper.label);
     }
+    assert!(
+        helper_a.protocol.share_store.removed.contains(&vec![3]),
+        "[helper-a] remove_versions must reach the store with [3]"
+    );
+    println!("  v3 fell short, so v4 kept v2 and removed v3 from helper-a  ✓");
 
     println!("Protocol helper keepVersion flow test passed.");
 }
 
-/// v2 reaches only HelperA and never becomes valid, so the owner keeps v1
+/// HelperB refuses v2, so v2's round falls short and the owner keeps v1
 /// when it sends v3. HelperA drops v2 and HelperB had nothing to drop: both
 /// end up holding exactly v1 and v3.
 async fn run_owner_keep_version_across_a_missed_round_flow() {
@@ -2730,36 +2720,20 @@ async fn run_owner_keep_version_across_a_missed_round_flow() {
     let channel_a = pair(&mut owner, &mut helper_a, ChannelId(31)).await;
     let channel_b = pair(&mut owner, &mut helper_b, ChannelId(32)).await;
 
-    owner.protocol.share_store.keep = Some(0);
     assert_eq!(start_protect_round(&mut owner, 1).await, 1);
     pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
 
-    owner.protocol.share_store.keep = Some(1);
+    helper_b.protocol.share_store.refuse_saves = true;
     assert_eq!(start_protect_round(&mut owner, 2).await, 2);
-    for (endpoint, bytes) in owner.drain() {
-        if endpoint.uri == helper_a.uri {
-            deliver(&mut helper_a, &bytes).await;
-        }
-    }
-    pump_many(&mut [&mut owner, &mut helper_a]).await;
+    pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
+    helper_b.protocol.share_store.refuse_saves = false;
     assert_eq!(held_versions(&helper_a, channel_a).await, vec![1, 2]);
     assert_eq!(held_versions(&helper_b, channel_b).await, vec![1]);
-    println!("  v2 reached HelperA only  ✓");
+    println!("  v2 stored by HelperA only, so its round fell short  ✓");
 
     assert_eq!(start_protect_round(&mut owner, 3).await, 3);
     pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
 
-    assert_eq!(
-        *owner
-            .protocol
-            .share_store
-            .keep_version_calls
-            .lock()
-            .unwrap(),
-        vec![1, 2, 3],
-        "keep_version must be asked once per round with the version being sent"
-    );
-    println!("  keep_version asked once per round with the version being sent  ✓");
     for (helper, channel_id) in [(&helper_a, channel_a), (&helper_b, channel_b)] {
         assert_eq!(
             held_versions(helper, channel_id).await,
@@ -2774,51 +2748,6 @@ async fn run_owner_keep_version_across_a_missed_round_flow() {
     }
 
     println!("Protocol owner keepVersion across a missed round flow test passed.");
-}
-
-/// A `keepVersion` that is not below the version being sent fails the round
-/// before any helper is written to.
-async fn run_invalid_keep_version_flow() {
-    println!("=== Protocol invalid keepVersion flow test ===");
-
-    let mut owner = Peer::with_secret_id("owner", "https://owner.example.com", 45);
-    let mut helper_a = Peer::new("helper-a", "https://helper-a.example.com");
-    let mut helper_b = Peer::new("helper-b", "https://helper-b.example.com");
-    pair(&mut owner, &mut helper_a, ChannelId(41)).await;
-    pair(&mut owner, &mut helper_b, ChannelId(42)).await;
-
-    start_protect_round(&mut owner, 1).await;
-    pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
-
-    owner.protocol.share_store.keep = Some(2);
-    let err = owner
-        .protocol
-        .start(DeRecFlow::ProtectSecret {
-            secrets: vec![UserSecret {
-                id: vec![3],
-                name: "kept".to_owned(),
-                data: b"round-2".to_vec(),
-            }],
-            description: None,
-            weights: HashMap::new(),
-            threshold: None,
-        })
-        .await
-        .expect_err("a keepVersion equal to the new version must fail the round");
-    assert!(
-        matches!(
-            err,
-            Error::Sharing(SharingError::InvalidKeepVersion {
-                keep_version: 2,
-                version: 2,
-            })
-        ),
-        "unexpected error: {err:?}"
-    );
-    assert!(owner.drain().is_empty(), "no envelope may be sent");
-    println!("  keepVersion 2 for v2 refused before anything was sent  ✓");
-
-    println!("Protocol invalid keepVersion flow test passed.");
 }
 
 /// An Owner challenges its Helpers to prove they still hold the shares it
@@ -3368,7 +3297,7 @@ async fn run_replica_roster_describes_every_member_flow() {
     ] {
         let member = stored
             .iter()
-            .find(|m| m.replica_id == ReplicaId(replica_id))
+            .find(|m| m.replica_id == ReplicaId::new(replica_id).expect("non-zero replica id"))
             .unwrap_or_else(|| panic!("destination holds no row for {replica_id:#x}"));
         assert_eq!(
             describe(&member.transports, &member.communication_info),
@@ -7656,7 +7585,7 @@ async fn run_abandoned_replica_pairing_flow() {
         .replicas(
             a_sid,
             ReplicaFilter {
-                ids: vec![ReplicaId(A_ID)],
+                ids: vec![ReplicaId::new(A_ID).expect("non-zero replica id")],
                 ..Default::default()
             },
         )
@@ -7745,7 +7674,7 @@ async fn run_contact_on_the_group_channel_flow() {
             a_sid,
             ChannelRecord::Helper(HelperChannel {
                 channel_id: group_channel,
-                transports: Vec::new(),
+                transports: seeded_endpoint().into(),
                 communication_info: HashMap::new(),
                 status: ChannelStatus::Pending,
                 created_at: 0,
@@ -8301,9 +8230,9 @@ async fn run_update_channel_info_flow() {
     println!("Protocol UpdateChannelInfo flow test passed.");
 }
 
-/// A Helper that dropped v2 under v3's `keepVersion` does not store v2 again
-/// when v2's request is delivered once more: it is ignored as `Superseded`,
-/// unanswered.
+/// A Helper that dropped v2 under v4's `keepVersion` (v3) does not store v2
+/// again when v2's request is delivered once more: it is ignored as
+/// `Superseded`, unanswered.
 async fn run_superseded_share_request_flow() {
     println!("=== Protocol superseded share request flow ===");
 
@@ -8312,7 +8241,6 @@ async fn run_superseded_share_request_flow() {
     let mut helper_b = Peer::new("helper-b", "https://helper-b.example.com");
     let channel_a = pair(&mut owner, &mut helper_a, ChannelId(63)).await;
     pair(&mut owner, &mut helper_b, ChannelId(64)).await;
-    owner.protocol.share_store.keep = Some(0);
 
     assert_eq!(start_protect_round(&mut owner, 1).await, 1);
     pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
@@ -8334,9 +8262,11 @@ async fn run_superseded_share_request_flow() {
     let v2_for_a = v2_for_a.expect("v2 was sent to helper-a");
     pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
 
-    assert_eq!(start_protect_round(&mut owner, 3).await, 3);
-    pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
-    assert_eq!(held_versions(&helper_a, channel_a).await, vec![3]);
+    for round in 3..=4 {
+        assert_eq!(start_protect_round(&mut owner, round).await, round);
+        pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
+    }
+    assert_eq!(held_versions(&helper_a, channel_a).await, vec![3, 4]);
 
     let events = helper_a
         .protocol
@@ -8351,12 +8281,14 @@ async fn run_superseded_share_request_flow() {
         ),
         "v2 delivered again must be MessageIgnored(Superseded), got {events:?}"
     );
-    assert_eq!(held_versions(&helper_a, channel_a).await, vec![3]);
+    assert_eq!(held_versions(&helper_a, channel_a).await, vec![3, 4]);
     assert!(
         helper_a.drain().is_empty(),
         "a superseded request is not answered"
     );
-    println!("  [helper-a] v2 delivered after v3 → MessageIgnored(Superseded), still holds [3]  ✓");
+    println!(
+        "  [helper-a] v2 delivered after v4 → MessageIgnored(Superseded), still holds [3, 4]  ✓"
+    );
 
     println!("Protocol superseded share request flow test passed.");
 }
@@ -9757,7 +9689,7 @@ async fn roster_ids(peer: &Peer, secret_id: u64) -> Vec<u64> {
         .await
         .expect("replicas")
         .iter()
-        .map(|m| m.replica_id.0)
+        .map(|m| m.replica_id.get())
         .collect();
     ids.sort_unstable();
     ids
@@ -9967,7 +9899,9 @@ async fn run_legacy_message_and_minimum_version_flow() {
                         transports: vec![TransportProtocol {
                             uri: "https://owner.example.com".to_owned(),
                             protocol: Protocol::Https.into(),
-                        }],
+                        }]
+                        .try_into()
+                        .expect("non-empty endpoints"),
                         communication_info: HashMap::new(),
                         status: ChannelStatus::Paired,
                         created_at: 0,
@@ -10083,7 +10017,7 @@ async fn member_channel(peer: &Peer, secret_id: u64, replica_id: u64) -> Channel
         .await
         .expect("replicas")
         .into_iter()
-        .find(|m| m.replica_id.0 == replica_id)
+        .find(|m| m.replica_id.get() == replica_id)
         .expect("member row")
         .channel_id
 }
@@ -10101,7 +10035,7 @@ async fn member_handover_channel(
         .await
         .expect("replicas")
         .into_iter()
-        .find(|m| m.replica_id.0 == replica_id)
+        .find(|m| m.replica_id.get() == replica_id)
         .expect("member row")
         .handover_channel
 }
@@ -10710,8 +10644,8 @@ fn seeded_endpoint() -> TransportProtocol {
 fn seeded_member(channel_id: u64, replica_id: u64) -> ChannelRecord {
     ChannelRecord::Replica(ReplicaMember {
         channel_id: ChannelId(channel_id),
-        replica_id: ReplicaId(replica_id),
-        transports: vec![seeded_endpoint()],
+        replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+        transports: seeded_endpoint().into(),
         communication_info: HashMap::new(),
         role: ReplicaRole::Destination,
         status: ChannelStatus::Pending,
@@ -10723,7 +10657,7 @@ fn seeded_member(channel_id: u64, replica_id: u64) -> ChannelRecord {
 fn seeded_helper(channel_id: u64, status: ChannelStatus) -> ChannelRecord {
     ChannelRecord::Helper(HelperChannel {
         channel_id: ChannelId(channel_id),
-        transports: vec![seeded_endpoint()],
+        transports: seeded_endpoint().into(),
         communication_info: HashMap::new(),
         status,
         created_at: 1_700_000_000,
@@ -10804,7 +10738,7 @@ async fn run_fingerprint_mismatch_flow() {
             node.protocol.secret_id(),
             ChannelQuery::Replica {
                 channel_id: ChannelId(5151),
-                replica_id: ReplicaId(0xcafe),
+                replica_id: ReplicaId::new(0xcafe).expect("non-zero replica id"),
             },
         )
         .await
@@ -10865,7 +10799,7 @@ async fn run_expired_pending_pairing_loses_its_key_flow() {
                 sid,
                 ChannelQuery::Replica {
                     channel_id: ChannelId(6162),
-                    replica_id: ReplicaId(0xbeef),
+                    replica_id: ReplicaId::new(0xbeef).expect("non-zero replica id"),
                 },
             )
             .await

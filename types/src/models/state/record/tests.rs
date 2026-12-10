@@ -35,6 +35,7 @@ fn every_kind() -> Vec<StateItem> {
             started_at: 100,
             keep_version: None,
             threshold: None,
+            threshold_met: None,
         })),
         StateItem::PendingUnpair {
             channel_id: ChannelId(10),
@@ -208,6 +209,7 @@ fn a_sharing_round_row_round_trips_its_keep_version() {
         started_at: 100,
         keep_version: Some(2),
         threshold: None,
+        threshold_met: None,
     };
     let item = StateItem::SharingRound(Box::new(round.clone()));
     let json = serde_json::to_string(&StateItemRecord::from(&item)).expect("encodes");
@@ -267,6 +269,7 @@ fn a_sharing_round_row_round_trips_its_threshold() {
         started_at: 100,
         keep_version: None,
         threshold: Some(3),
+        threshold_met: None,
     };
     let item = StateItem::SharingRound(Box::new(round.clone()));
     let json = serde_json::to_value(StateItemRecord::from(&item)).expect("encodes");
@@ -298,12 +301,43 @@ fn a_sharing_round_row_without_a_threshold_decodes_as_none() {
         started_at: 100,
         keep_version: None,
         threshold: None,
+        threshold_met: None,
     };
     let json = serde_json::to_value(StateItemRecord::from(&StateItem::SharingRound(Box::new(
         round,
     ))))
     .expect("encodes");
     assert!(json.get("threshold").is_none(), "{json}");
+}
+
+#[test]
+fn a_sharing_round_row_round_trips_its_outcome() {
+    for threshold_met in [None, Some(false), Some(true)] {
+        let round = SharingRoundState {
+            version: 4,
+            pending: Default::default(),
+            confirmed: Default::default(),
+            failed: Default::default(),
+            pending_replicas: Default::default(),
+            synced_replicas: Default::default(),
+            behind_replicas: Default::default(),
+            started_at: 100,
+            keep_version: None,
+            threshold: None,
+            threshold_met,
+        };
+        let item = StateItem::SharingRound(Box::new(round.clone()));
+        let json = serde_json::to_value(StateItemRecord::from(&item)).expect("encodes");
+        match threshold_met {
+            Some(met) => assert_eq!(json["threshold_met"], met, "{json}"),
+            None => assert!(json.get("threshold_met").is_none(), "{json}"),
+        }
+        let back: StateItemRecord = serde_json::from_value(json).expect("decodes");
+        match back.into_item().expect("valid row") {
+            StateItem::SharingRound(decoded) => assert_eq!(*decoded, round),
+            other => panic!("decoded as {other:?}"),
+        }
+    }
 }
 
 #[test]

@@ -6,6 +6,7 @@ package native
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -707,6 +708,56 @@ func TestDecodeStateItem_SharingRoundWithoutKeepVersion(t *testing.T) {
 	}
 	if strings.Contains(string(wire), "keep_version") {
 		t.Fatalf("absent keep_version must not be written, got %s", wire)
+	}
+}
+
+// A closed sharing round's outcome round-trips as a JSON boolean, both
+// ways; an open round carries none and writes none back, so it stays open.
+func TestStateItemRoundTrip_SharingRoundThresholdMet(t *testing.T) {
+	ver := uint32(2)
+	sa := uint64(100)
+	for _, met := range []bool{true, false} {
+		wire, err := EncodeStateItem(StateItem{
+			Kind:         StateKindSharingRound,
+			Version:      &ver,
+			StartedAt:    &sa,
+			ThresholdMet: &met,
+		})
+		if err != nil {
+			t.Fatalf("EncodeStateItem: %v", err)
+		}
+		if want := fmt.Sprintf(`"threshold_met":%t`, met); !strings.Contains(string(wire), want) {
+			t.Fatalf("threshold_met must be written as a boolean, want %s in %s", want, wire)
+		}
+		got, err := DecodeStateItem(wire)
+		if err != nil {
+			t.Fatalf("DecodeStateItem: %v", err)
+		}
+		if got.ThresholdMet == nil || *got.ThresholdMet != met {
+			t.Fatalf("ThresholdMet = %v, want %t", got.ThresholdMet, met)
+		}
+		again, err := EncodeStateItem(got)
+		if err != nil {
+			t.Fatalf("EncodeStateItem: %v", err)
+		}
+		if string(again) != string(wire) {
+			t.Fatalf("load then save changed the row: %s -> %s", wire, again)
+		}
+	}
+
+	open, err := DecodeStateItem([]byte(`{"kind":3,"version":5,"started_at":"1","pending":[],"confirmed":[],"failed":[]}`))
+	if err != nil {
+		t.Fatalf("DecodeStateItem: %v", err)
+	}
+	if open.ThresholdMet != nil {
+		t.Fatalf("an open round must decode with no outcome, got %v", *open.ThresholdMet)
+	}
+	wire, err := EncodeStateItem(open)
+	if err != nil {
+		t.Fatalf("EncodeStateItem: %v", err)
+	}
+	if strings.Contains(string(wire), "threshold_met") {
+		t.Fatalf("an open round must not write threshold_met, got %s", wire)
 	}
 }
 

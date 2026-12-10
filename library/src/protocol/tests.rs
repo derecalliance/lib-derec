@@ -66,7 +66,7 @@ impl InMemChannelStore {
                 self.member_rows
                     .lock()
                     .unwrap()
-                    .insert((sid, r.replica_id.0), r);
+                    .insert((sid, r.replica_id.get()), r);
             }
         }
     }
@@ -86,7 +86,7 @@ impl DeRecChannelStore for InMemChannelStore {
                 .member_rows
                 .lock()
                 .unwrap()
-                .get(&(sid, replica_id.0))
+                .get(&(sid, replica_id.get()))
                 .cloned()
                 .map(ChannelRecord::Replica),
         };
@@ -124,7 +124,7 @@ impl DeRecChannelStore for InMemChannelStore {
                 .member_rows
                 .lock()
                 .unwrap()
-                .remove(&(sid, replica_id.0))
+                .remove(&(sid, replica_id.get()))
                 .is_some(),
         };
         Box::pin(future::ready(Ok(removed)))
@@ -143,7 +143,7 @@ impl DeRecChannelStore for InMemChannelStore {
                     helpers.remove(&(sid, channel_id.0));
                 }
                 ChannelQuery::Replica { replica_id, .. } => {
-                    members.remove(&(sid, replica_id.0));
+                    members.remove(&(sid, replica_id.get()));
                 }
             }
         }
@@ -326,15 +326,6 @@ impl DeRecSecretStore for InMemSecretStore {
 pub(crate) struct InMemShareStore {
     #[allow(clippy::type_complexity)]
     pub(crate) data: Arc<Mutex<HashMap<(u64, u64, u32), Share>>>,
-    /// What [`DeRecShareStore::keep_version`] answers on every call; when
-    /// unset it answers `version - 1`, the version distributed before.
-    pub(crate) keep: Arc<Mutex<Option<u32>>>,
-    /// Every `(secret_id, version)` [`DeRecShareStore::keep_version`] was
-    /// asked about, in call order.
-    pub(crate) keep_version_calls: Arc<Mutex<Vec<(u64, u32)>>>,
-    /// When set, every [`DeRecShareStore::keep_version`] fails with a backend
-    /// error.
-    pub(crate) keep_version_error: Arc<Mutex<bool>>,
     /// How many times the single-channel [`DeRecShareStore::load`] and the
     /// bulk [`DeRecShareStore::load_many`] were called.
     pub(crate) load_calls: Arc<Mutex<usize>>,
@@ -461,20 +452,6 @@ impl DeRecShareStore for InMemShareStore {
         });
         Box::pin(std::future::ready(Ok(())))
     }
-    fn keep_version(&self, sid: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        self.keep_version_calls.lock().unwrap().push((sid, version));
-        if *self.keep_version_error.lock().unwrap() {
-            return Box::pin(future::ready(Err(ShareStoreError::Backend(
-                "share store backend unavailable".to_owned().into(),
-            ))));
-        }
-        let keep = self
-            .keep
-            .lock()
-            .unwrap()
-            .unwrap_or(version.saturating_sub(1));
-        Box::pin(future::ready(Ok(keep)))
-    }
 }
 
 /// An in-memory share store that can be told to refuse (or fail) the
@@ -597,9 +574,6 @@ impl DeRecShareStore for RefusingShareStore {
     ) -> ShareStoreFuture<'_, ()> {
         self.inner.remove_versions_many(secret_id, entries)
     }
-    fn keep_version(&self, secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        self.inner.keep_version(secret_id, version)
-    }
     fn record_verification(
         &mut self,
         secret_id: u64,
@@ -679,6 +653,8 @@ pub(crate) struct InMemPersistedStateStore {
     /// When set, every `save`, `save_many`, `remove` and `remove_many` fails
     /// with a backend error and changes nothing.
     pub(crate) fail_writes: Arc<Mutex<bool>>,
+    /// When set, every `load_all` fails with a backend error.
+    pub(crate) fail_load_all: Arc<Mutex<bool>>,
     /// How many times `save`, `save_many` and `remove_many` were called.
     pub(crate) save_calls: Arc<Mutex<usize>>,
     pub(crate) save_many_calls: Arc<Mutex<usize>>,
@@ -737,6 +713,11 @@ impl DeRecStateStore for InMemPersistedStateStore {
     }
     fn load_all(&self, sid: u64, kind: StateKind) -> StateStoreFuture<'_, Vec<StateItem>> {
         *self.load_all_calls.lock().unwrap().entry(kind).or_default() += 1;
+        if *self.fail_load_all.lock().unwrap() {
+            return Box::pin(future::ready(Err(
+                crate::protocol::StateStoreError::Backend("state store backend unavailable".into()),
+            )));
+        }
         let v: Vec<StateItem> = self
             .data
             .lock()
@@ -1011,7 +992,9 @@ impl LocalFixture {
     pub(crate) fn local(&self) -> Local<'_> {
         Local {
             secret_id: self.secret_id,
-            replica_id: self.replica_id,
+            replica_id: self
+                .replica_id
+                .map(|id| crate::types::ReplicaId::new(id).expect("non-zero replica id")),
             own_transports: &self.own_transports,
             policy: self.policy,
             communication_info: &self.communication_info,

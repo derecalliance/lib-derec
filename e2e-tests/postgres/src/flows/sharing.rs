@@ -207,7 +207,7 @@ pub async fn run() {
         assert_eq!(
             versions,
             vec![3, 4],
-            "{name}: the store's keep_version keeps the version before, so v4 carries keepVersion 3 and v1 and v2 are removed"
+            "{name}: every round met its threshold, so v4 carries keepVersion 3 and v1 and v2 are removed"
         );
 
         let mut store = store;

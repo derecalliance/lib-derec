@@ -24,6 +24,7 @@ use crate::protocol::context::{Local, PairingConfig};
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::ChannelQuery;
 use crate::protocol::types::PairingKeyMaterialExt;
+use crate::protocol::types::Transports;
 use crate::protocol::{
     DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecTransport, PairingKeyMaterial,
     PendingAction, SecretKind, SecretValue,
@@ -36,7 +37,7 @@ use crate::{
 };
 use derec_proto::{
     ContactMessage, ContactMode, DeRecResult, MessageBody, PrePairRequestMessage,
-    PrePairResponseMessage, SenderKind, StatusEnum, TransportProtocol,
+    PrePairResponseMessage, SenderKind, StatusEnum,
 };
 use prost::Message;
 use std::collections::HashMap;
@@ -51,7 +52,7 @@ pub(super) async fn start<S: StoreSet>(
     channel_id: ChannelId,
     contact: ContactMessage,
     peer_communication_info: HashMap<String, String>,
-    endpoints: Vec<TransportProtocol>,
+    endpoints: Transports,
     kind: SenderKind,
     trace_id: u64,
 ) -> Result<u64> {

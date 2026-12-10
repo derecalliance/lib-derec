@@ -343,20 +343,6 @@ async fn remove_channel() {
 }
 
 #[tokio::test]
-async fn keep_version_returns_kept_version() {
-    let Some(stores) = test_stores().await else {
-        return;
-    };
-    let store = PgShareStore::new(stores.clone());
-
-    assert_eq!(store.keep_version(SECRET, 5).await.expect("keep"), 4);
-    assert_eq!(store.keep_version(SECRET, 1).await.expect("keep"), 0);
-    assert_eq!(store.keep_version(SECRET, 0).await.expect("keep"), 0);
-
-    drop_schema(&stores).await;
-}
-
-#[tokio::test]
 async fn record_verification() {
     let Some(stores) = test_stores().await else {
         return;

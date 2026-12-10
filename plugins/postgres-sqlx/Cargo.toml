@@ -36,4 +36,5 @@ tls-native-tls = ["sqlx/tls-native-tls"]
 [dev-dependencies]
 derec-library = { path = "../../library" }
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1.44"
 uuid = { version = "1.24.0", features = ["v4"] }

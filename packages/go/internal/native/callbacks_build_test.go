@@ -79,7 +79,6 @@ func TestBuildCallbacks_PopulatesAllSixStructs(t *testing.T) {
 	checkNonZero("Share.RemoveChannel", built.Share.RemoveChannel)
 	checkNonZero("Share.RemoveVersions", built.Share.RemoveVersions)
 	checkNonZero("Share.RemoveVersionsMany", built.Share.RemoveVersionsMany)
-	checkNonZero("Share.KeepVersion", built.Share.KeepVersion)
 	checkNonZero("Share.RecordVerification", built.Share.RecordVerification)
 	checkNonZero("Share.FreeBuffer", built.Share.FreeBuffer)
 
@@ -438,7 +437,6 @@ func TestBuildCallbacks_ManyInstancesDoNotExhaustCallbackTable(t *testing.T) {
 		checkNonZero("Share.RemoveChannel", built.Share.RemoveChannel)
 		checkNonZero("Share.RemoveVersions", built.Share.RemoveVersions)
 		checkNonZero("Share.RemoveVersionsMany", built.Share.RemoveVersionsMany)
-		checkNonZero("Share.KeepVersion", built.Share.KeepVersion)
 		checkNonZero("Share.RecordVerification", built.Share.RecordVerification)
 		checkNonZero("Share.FreeBuffer", built.Share.FreeBuffer)
 

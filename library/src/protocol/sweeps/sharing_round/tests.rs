@@ -114,9 +114,6 @@ mod proof_cleanup {
             }
             self.inner.remove_versions_many(secret_id, entries)
         }
-        fn keep_version(&self, secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-            self.inner.keep_version(secret_id, version)
-        }
     }
 
     type CountingTestProtocol = DeRecProtocol<
@@ -181,6 +178,7 @@ mod proof_cleanup {
                     started_at: now_secs(),
                     keep_version: None,
                     threshold: None,
+                    threshold_met: None,
                 })),
             )
             .await
@@ -325,11 +323,11 @@ mod proof_cleanup {
         });
     }
 
-    /// A completed round whose removal fails is not reported complete: the
-    /// stored round still waits on the helper, and reporting it now would
-    /// report it twice.
+    /// A completed round whose outcome cannot be written is not reported
+    /// complete: the stored round still waits on the helper, and reporting it
+    /// now would report it twice.
     #[test]
-    fn a_round_that_cannot_be_removed_does_not_complete() {
+    fn a_round_whose_outcome_cannot_be_written_does_not_complete() {
         run_async(async {
             let shares = InMemShareStore::default();
             seed_proof(&shares, 9001, 4);
@@ -347,7 +345,7 @@ mod proof_cleanup {
             protocol
                 .update_sharing_round(&mut events)
                 .await
-                .expect_err("the round cannot be removed");
+                .expect_err("the round's outcome cannot be written");
 
             assert!(sharing_complete(&events).is_empty(), "got {events:?}");
             let round = stored_round(&protocol, 4).expect("the round stays stored");
@@ -361,7 +359,10 @@ mod proof_cleanup {
                 .expect("the rounds are settled");
 
             assert_eq!(sharing_complete(&events), vec![false]);
-            assert!(stored_round(&protocol, 4).is_none());
+            assert_eq!(
+                stored_round(&protocol, 4).and_then(|round| round.threshold_met),
+                Some(false)
+            );
         });
     }
 
@@ -401,7 +402,10 @@ mod proof_cleanup {
                 .expect("the rounds are settled");
 
             assert_eq!(sharing_complete(&events), vec![true]);
-            assert!(stored_round(&protocol, 4).is_none());
+            assert_eq!(
+                stored_round(&protocol, 4).and_then(|round| round.threshold_met),
+                Some(true)
+            );
         });
     }
 
@@ -469,6 +473,7 @@ mod proof_cleanup {
                         started_at: now_secs().saturating_sub(600),
                         keep_version: None,
                         threshold: None,
+                        threshold_met: None,
                     })),
                 )
                 .await
@@ -552,12 +557,15 @@ mod proof_cleanup {
                     .load(SECRET_ID, StateKey::SharingRound { version: 4 })
                     .await
                     .expect("load")
-                    .is_none(),
+                    .is_some_and(|item| matches!(
+                        item,
+                        StateItem::SharingRound(round) if round.threshold_met.is_some()
+                    )),
                 "the round closed: both channels are settled"
             );
             assert!(!has_proof(&shares, 9002, 4));
 
-            // The round row is gone, so this reply is late: nothing matches
+            // The round is closed, so this reply is late: nothing matches
             // it, and it must not resurrect the proof that was just removed.
             let mut late = vec![DeRecEvent::ShareConfirmed {
                 channel_id: ChannelId(9002),
@@ -655,6 +663,7 @@ mod proof_cleanup {
                         started_at: now_secs().saturating_sub(600),
                         keep_version: None,
                         threshold: None,
+                        threshold_met: None,
                     })),
                 )
                 .await
@@ -694,6 +703,7 @@ mod proof_cleanup {
                         started_at: now_secs(),
                         keep_version: None,
                         threshold: None,
+                        threshold_met: None,
                     })),
                 )
                 .await
@@ -824,6 +834,7 @@ mod weighted_tally {
                     started_at: now_secs(),
                     keep_version: None,
                     threshold: round_threshold,
+                    threshold_met: None,
                 })),
             )
             .await
@@ -993,11 +1004,11 @@ mod keep_version_proof {
     use derec_proto::{DeRecResult, MessageBody, StoreShareResponseMessage};
     use prost::Message as _;
 
-    const SECRET_ID: u64 = 0x4EE9;
-    const A: u64 = 31;
-    const B: u64 = 32;
+    pub(super) const SECRET_ID: u64 = 0x4EE9;
+    pub(super) const A: u64 = 31;
+    pub(super) const B: u64 = 32;
 
-    type TestProtocol = DeRecProtocol<
+    pub(super) type TestProtocol = DeRecProtocol<
         InMemChannelStore,
         InMemShareStore,
         InMemSecretStore,
@@ -1014,19 +1025,45 @@ mod keep_version_proof {
         crate::types::SharedKey::new([channel as u8; 32])
     }
 
+    /// Every store an owner is built on. Clones share their data, so a second
+    /// owner built on the same value sees what the first one wrote, as a
+    /// restarted process does.
+    #[derive(Default, Clone)]
+    pub(super) struct OwnerStores {
+        pub(super) channels: InMemChannelStore,
+        pub(super) secrets: InMemSecretStore,
+        pub(super) shares: InMemShareStore,
+        pub(super) user_secrets: InMemUserSecretStore,
+        pub(super) state: InMemPersistedStateStore,
+    }
+
     async fn owner(shares: InMemShareStore, transport: RecordingTransport) -> TestProtocol {
-        let mut channels = InMemChannelStore::default();
-        let mut secrets = InMemSecretStore::default();
+        let stores = OwnerStores {
+            shares,
+            ..OwnerStores::default()
+        };
+        owner_on(&stores, transport).await
+    }
+
+    /// An owner with Helpers `A` and `B` paired and a threshold of 2, built on
+    /// `stores`.
+    pub(super) async fn owner_on(
+        stores: &OwnerStores,
+        transport: RecordingTransport,
+    ) -> TestProtocol {
+        let mut channels = stores.channels.clone();
+        let mut secrets = stores.secrets.clone();
         for channel in [A, B] {
             channels
                 .save(
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(channel),
-                        transports: vec![derec_proto::TransportProtocol {
+                        transports: derec_proto::TransportProtocol {
                             uri: uri(channel),
                             protocol: derec_proto::Protocol::Https as i32,
-                        }],
+                        }
+                        .into(),
                         communication_info: std::collections::HashMap::new(),
                         peer_role: derec_proto::SenderKind::Helper,
                         status: ChannelStatus::Paired,
@@ -1047,10 +1084,10 @@ mod keep_version_proof {
         }
         DeRecProtocolBuilder::new(SECRET_ID)
             .with_channel_store(channels)
-            .with_share_store(shares)
+            .with_share_store(stores.shares.clone())
             .with_secret_store(secrets)
-            .with_user_secret_store(InMemUserSecretStore::default())
-            .with_state_store(InMemPersistedStateStore::default())
+            .with_user_secret_store(stores.user_secrets.clone())
+            .with_state_store(stores.state.clone())
             .with_transport(transport)
             .with_own_transports(["https://owner.example"])
             .with_threshold(2)
@@ -1060,7 +1097,7 @@ mod keep_version_proof {
 
     /// The channel each envelope sent so far went to, with the request it
     /// carried.
-    fn sent_requests(
+    pub(super) fn sent_requests(
         transport: &RecordingTransport,
     ) -> Vec<(u64, derec_proto::StoreShareRequestMessage)> {
         transport
@@ -1106,7 +1143,7 @@ mod keep_version_proof {
 
     /// Publish once and have each Helper answer with the status `status_of`
     /// gives its channel. Returns the version published.
-    async fn round(
+    pub(super) async fn round(
         protocol: &mut TestProtocol,
         transport: &RecordingTransport,
         status_of: impl Fn(u64) -> derec_proto::StatusEnum,
@@ -1150,18 +1187,17 @@ mod keep_version_proof {
         versions
     }
 
-    fn ok(_: u64) -> derec_proto::StatusEnum {
+    pub(super) fn ok(_: u64) -> derec_proto::StatusEnum {
         derec_proto::StatusEnum::Ok
     }
 
-    /// An application keeping no older version: once both Helpers confirm
-    /// v3 they hold only v3, and so does the owner. Verifying v1 is then a
-    /// local condition, not a question for the Helpers.
+    /// Once both Helpers confirm v3 under `keepVersion` 2 they hold only v2
+    /// and v3, and so does the owner. Verifying v1 is then a local
+    /// condition, not a question for the Helpers.
     #[test]
     fn confirmed_versions_other_than_the_keep_version_lose_their_proofs() {
         run_async(async {
             let shares = InMemShareStore::default();
-            *shares.keep.lock().unwrap() = Some(0);
             let transport = RecordingTransport::default();
             let mut protocol = owner(shares.clone(), transport.clone()).await;
 
@@ -1169,8 +1205,8 @@ mod keep_version_proof {
                 assert_eq!(round(&mut protocol, &transport, ok).await, expected);
             }
 
-            assert_eq!(versions_held(&shares, A), vec![3]);
-            assert_eq!(versions_held(&shares, B), vec![3]);
+            assert_eq!(versions_held(&shares, A), vec![2, 3]);
+            assert_eq!(versions_held(&shares, B), vec![2, 3]);
 
             transport.sent.lock().unwrap().clear();
             let events = protocol
@@ -1215,7 +1251,6 @@ mod keep_version_proof {
             round(&mut protocol, &transport, ok).await;
             assert_eq!(versions_held(&shares, B), vec![1, 2]);
 
-            *shares.keep.lock().unwrap() = Some(0);
             let version = round(&mut protocol, &transport, |channel| {
                 if channel == B {
                     derec_proto::StatusEnum::Fail
@@ -1226,7 +1261,7 @@ mod keep_version_proof {
             .await;
             assert_eq!(version, 3);
 
-            assert_eq!(versions_held(&shares, A), vec![3]);
+            assert_eq!(versions_held(&shares, A), vec![2, 3]);
             assert_eq!(
                 versions_held(&shares, B),
                 vec![1, 2],
@@ -1235,7 +1270,8 @@ mod keep_version_proof {
         });
     }
 
-    /// The `keepVersion` is still held by the Helper, so its proof stays.
+    /// The `keepVersion` is still held by the Helper, so its proof stays:
+    /// v2 fell short, so v3 keeps v1.
     #[test]
     fn the_keep_version_keeps_its_proof() {
         run_async(async {
@@ -1244,10 +1280,15 @@ mod keep_version_proof {
             let mut protocol = owner(shares.clone(), transport.clone()).await;
 
             round(&mut protocol, &transport, ok).await;
-            *shares.keep.lock().unwrap() = Some(1);
-            for _ in 2..=3 {
-                round(&mut protocol, &transport, ok).await;
-            }
+            round(&mut protocol, &transport, |channel| {
+                if channel == B {
+                    derec_proto::StatusEnum::Fail
+                } else {
+                    derec_proto::StatusEnum::Ok
+                }
+            })
+            .await;
+            round(&mut protocol, &transport, ok).await;
 
             assert_eq!(versions_held(&shares, A), vec![1, 3]);
             assert_eq!(versions_held(&shares, B), vec![1, 3]);
@@ -1283,6 +1324,7 @@ mod keep_version_proof {
                     started_at: now_secs(),
                     keep_version,
                     threshold: None,
+                    threshold_met: None,
                 })),
             )
             .await
@@ -1467,6 +1509,258 @@ mod keep_version_proof {
                 .expect("the rounds are settled");
 
             assert_eq!(versions_held(&shares, A), vec![1, 2, 3]);
+        });
+    }
+}
+
+/// The `keepVersion` each round sends is the protocol's rule, not the
+/// application's: the newest version below the one being published whose
+/// round did not fall short of its threshold. A version whose outcome this
+/// owner never saw (a round still open, or a version another replica member
+/// published) may be the newest recoverable one, so it is kept too.
+mod keep_version_rule {
+    use super::keep_version_proof::{
+        B, OwnerStores, SECRET_ID, TestProtocol, ok, owner_on, round, sent_requests,
+    };
+    use super::*;
+    use crate::protocol::tests::{RecordingTransport, run_async};
+    use crate::protocol::types::{StateKind, UserSecret, UserSecrets};
+    use crate::protocol::{DeRecFlow, DeRecUserSecretStore};
+
+    /// `B` refuses, so with a threshold of 2 the round falls short.
+    fn short(channel: u64) -> StatusEnum {
+        if channel == B {
+            StatusEnum::Fail
+        } else {
+            StatusEnum::Ok
+        }
+    }
+
+    /// Publish once, have each Helper answer as `status_of` says, and return
+    /// the version published with the `keepVersion` it carried.
+    async fn publish(
+        protocol: &mut TestProtocol,
+        transport: &RecordingTransport,
+        status_of: impl Fn(u64) -> StatusEnum,
+    ) -> (u32, u32) {
+        let version = round(protocol, transport, status_of).await;
+        (version, sent_keep_version(transport))
+    }
+
+    /// Publish once and leave the round open: no Helper answers.
+    async fn publish_unanswered(
+        protocol: &mut TestProtocol,
+        transport: &RecordingTransport,
+    ) -> u32 {
+        transport.sent.lock().unwrap().clear();
+        protocol
+            .start(DeRecFlow::ProtectSecret {
+                secrets: vec![UserSecret {
+                    id: b"id".to_vec(),
+                    name: "name".to_owned(),
+                    data: b"data".to_vec(),
+                }],
+                description: None,
+                weights: std::collections::HashMap::new(),
+                threshold: None,
+            })
+            .await
+            .expect("publish");
+        sent_requests(transport)[0].1.version
+    }
+
+    /// The `keepVersion` of the requests sent so far, which every Helper of a
+    /// round receives alike.
+    fn sent_keep_version(transport: &RecordingTransport) -> u32 {
+        let requests = sent_requests(transport);
+        let keep = requests[0].1.keep_version;
+        assert!(
+            requests
+                .iter()
+                .all(|(_, request)| request.keep_version == keep),
+            "every helper of a round gets the same keepVersion"
+        );
+        keep
+    }
+
+    #[test]
+    fn the_first_version_keeps_nothing() {
+        run_async(async {
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&OwnerStores::default(), transport.clone()).await;
+
+            assert_eq!(publish(&mut protocol, &transport, ok).await, (1, 0));
+        });
+    }
+
+    #[test]
+    fn a_committed_version_is_kept() {
+        run_async(async {
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&OwnerStores::default(), transport.clone()).await;
+
+            publish(&mut protocol, &transport, ok).await;
+
+            assert_eq!(publish(&mut protocol, &transport, ok).await, (2, 1));
+        });
+    }
+
+    /// v2 never reached threshold, so the secret still recovers from v1:
+    /// keeping v2 would let every Helper that stores v3 delete v1.
+    #[test]
+    fn a_version_that_fell_short_is_skipped() {
+        run_async(async {
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&OwnerStores::default(), transport.clone()).await;
+
+            publish(&mut protocol, &transport, ok).await;
+            publish(&mut protocol, &transport, short).await;
+
+            assert_eq!(publish(&mut protocol, &transport, ok).await, (3, 1));
+        });
+    }
+
+    #[test]
+    fn consecutive_short_versions_skip_back_to_the_last_commit() {
+        run_async(async {
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&OwnerStores::default(), transport.clone()).await;
+
+            publish(&mut protocol, &transport, ok).await;
+            publish(&mut protocol, &transport, short).await;
+            publish(&mut protocol, &transport, short).await;
+
+            assert_eq!(publish(&mut protocol, &transport, ok).await, (4, 1));
+        });
+    }
+
+    #[test]
+    fn nothing_is_kept_when_no_version_committed() {
+        run_async(async {
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&OwnerStores::default(), transport.clone()).await;
+
+            publish(&mut protocol, &transport, short).await;
+            publish(&mut protocol, &transport, short).await;
+
+            assert_eq!(publish(&mut protocol, &transport, ok).await, (3, 0));
+        });
+    }
+
+    /// v2's round is still open when v3 starts: it may yet commit, so it is
+    /// kept rather than skipped back to v1.
+    #[test]
+    fn a_version_whose_round_is_still_open_is_kept() {
+        run_async(async {
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&OwnerStores::default(), transport.clone()).await;
+
+            publish(&mut protocol, &transport, ok).await;
+            assert_eq!(publish_unanswered(&mut protocol, &transport).await, 2);
+
+            assert_eq!(publish(&mut protocol, &transport, ok).await, (3, 2));
+        });
+    }
+
+    /// v3 was published by another replica member, so this owner never saw
+    /// its round end. It may be the newest recoverable version, so it is kept
+    /// even though the last round this owner saw commit is v1.
+    #[test]
+    fn a_version_another_member_published_is_kept() {
+        run_async(async {
+            let stores = OwnerStores::default();
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&stores, transport.clone()).await;
+
+            publish(&mut protocol, &transport, ok).await;
+            publish(&mut protocol, &transport, short).await;
+            stores
+                .user_secrets
+                .clone()
+                .save_latest(
+                    SECRET_ID,
+                    UserSecrets {
+                        version: 3,
+                        secrets: Vec::new(),
+                        description: None,
+                        author_replica_id: Some(7),
+                        threshold: None,
+                    },
+                )
+                .await
+                .expect("another member's version");
+
+            assert_eq!(publish(&mut protocol, &transport, ok).await, (4, 3));
+        });
+    }
+
+    /// The outcomes live in the stores, not in the instance: an owner rebuilt
+    /// on the same stores still skips the version that fell short.
+    #[test]
+    fn outcomes_survive_a_restart() {
+        run_async(async {
+            let stores = OwnerStores::default();
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&stores, transport.clone()).await;
+            publish(&mut protocol, &transport, ok).await;
+            publish(&mut protocol, &transport, short).await;
+            drop(protocol);
+
+            let mut restarted = owner_on(&stores, transport.clone()).await;
+
+            assert_eq!(publish(&mut restarted, &transport, ok).await, (3, 1));
+        });
+    }
+
+    /// A round that closed reports `SharingComplete` once; settling again
+    /// finds nothing open.
+    #[test]
+    fn a_closed_round_is_not_settled_again() {
+        run_async(async {
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&OwnerStores::default(), transport.clone()).await;
+            publish(&mut protocol, &transport, ok).await;
+            publish(&mut protocol, &transport, short).await;
+
+            let mut events = Vec::new();
+            protocol
+                .update_sharing_round(&mut events)
+                .await
+                .expect("the rounds are settled");
+
+            assert!(events.is_empty(), "got {events:?}");
+        });
+    }
+
+    /// The record stays bounded: once v3 commits, nothing below it can be the
+    /// answer any more, so no round below v3 is left in the state store.
+    #[test]
+    fn rounds_below_the_newest_commit_are_dropped() {
+        run_async(async {
+            let stores = OwnerStores::default();
+            let transport = RecordingTransport::default();
+            let mut protocol = owner_on(&stores, transport.clone()).await;
+            publish(&mut protocol, &transport, ok).await;
+            publish(&mut protocol, &transport, short).await;
+            publish(&mut protocol, &transport, ok).await;
+
+            let mut versions: Vec<u32> = stores
+                .state
+                .load_all(SECRET_ID, StateKind::SharingRound)
+                .await
+                .expect("rounds load")
+                .into_iter()
+                .filter_map(|item| match item {
+                    StateItem::SharingRound(round) => Some(round.version),
+                    _ => None,
+                })
+                .collect();
+            versions.sort_unstable();
+
+            assert!(
+                versions.iter().all(|&version| version >= 3),
+                "rounds left: {versions:?}"
+            );
         });
     }
 }

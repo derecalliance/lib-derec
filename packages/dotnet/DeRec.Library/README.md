@@ -1036,7 +1036,7 @@ setters, plus an `ITransport`:
   refuse it under its channel; write them in one statement or transaction
   when your backend can. `RemoveVersionsMany` drops the versions each
   `(ChannelId, Versions)` entry names under its channel in one call, skipping
-  versions not stored. On an owner, `KeepVersion` chooses the one older
+  versions not stored. On an owner, the library chooses the one older
   version helpers keep besides the version being shared; see below.
 - `IUserSecretStore` — the latest user-facing secret snapshot per
   `secretId`.
@@ -1085,13 +1085,12 @@ App-side responsibilities (mirrors the other SDKs):
   same-connection answer needs matching: pick the reply that echoes the
   request's trace id with `Envelope.ReadTraceId`. See
   [Transports](https://derec-alliance.gitbook.io/docs/protocol-specification/transports).
-- On an owner, `IShareStore.KeepVersion` chooses the one older version
-  helpers keep besides the version being shared: return the newest version
-  whose `SharingCompleteEvent` reported `ThresholdMet`, or `0` to keep no
-  other version. An answer equal to or greater than the version being shared
-  fails the round with `DeRecCode.InvalidKeepVersion` (67) before anything is
-  sent; see
-  [`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecShareStore.html#tymethod.keep_version).
+- On an owner, the library chooses the one older version helpers keep
+  besides the version being shared: the newest older version whose sharing
+  round met its threshold. A closed round keeps its `IStateStore` row with
+  its outcome in `StateItem.ThresholdMet` for this, so store every field as
+  given; see
+  [the owner's keep version](https://github.com/derecalliance/lib-derec/tree/main/library#the-owners-keep-version).
 - After pairing, link old↔new channel IDs on the helper side
   (`channelStore.LinkChannel(secretId, oldId, newId)`) so recovery can fan
   out on the new pair while still surfacing shares stored under the old one.
