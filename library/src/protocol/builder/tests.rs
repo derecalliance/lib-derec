@@ -12,6 +12,7 @@ use crate::protocol::tests::{
     NoopTransport,
 };
 use crate::protocol::types::SecretValue;
+use crate::protocol::{DeRecStores, IntoDeRecStores};
 use derec_proto::Protocol;
 use std::future;
 use std::time::Duration;
@@ -167,9 +168,6 @@ fn protocol_new_rejects_zero_threshold() {
             _: &[(ChannelId, Vec<u32>)],
         ) -> ShareStoreFuture<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
-        }
-        fn keep_version(&self, _: u64, _: u32) -> ShareStoreFuture<'_, u32> {
-            Box::pin(future::ready(Ok(0)))
         }
     }
 
@@ -377,9 +375,6 @@ fn build_rejects_zero_threshold_via_invalid_input() {
         ) -> ShareStoreFuture<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
-        fn keep_version(&self, _: u64, _: u32) -> ShareStoreFuture<'_, u32> {
-            Box::pin(future::ready(Ok(0)))
-        }
     }
     struct NoopSecretStore;
     impl DeRecSecretStore for NoopSecretStore {
@@ -575,9 +570,6 @@ fn build_rejects_malformed_own_transport_via_transport_error() {
             _: &[(ChannelId, Vec<u32>)],
         ) -> ShareStoreFuture<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
-        }
-        fn keep_version(&self, _: u64, _: u32) -> ShareStoreFuture<'_, u32> {
-            Box::pin(future::ready(Ok(0)))
         }
     }
     struct NoopSecretStore;
@@ -779,9 +771,6 @@ fn single_own_transport_becomes_a_one_element_list() {
         ) -> ShareStoreFuture<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
-        fn keep_version(&self, _: u64, _: u32) -> ShareStoreFuture<'_, u32> {
-            Box::pin(future::ready(Ok(0)))
-        }
     }
     struct NoopSecretStore;
     impl DeRecSecretStore for NoopSecretStore {
@@ -981,9 +970,6 @@ fn own_transports_preserve_caller_order() {
         ) -> ShareStoreFuture<'_, ()> {
             Box::pin(std::future::ready(Ok(())))
         }
-        fn keep_version(&self, _: u64, _: u32) -> ShareStoreFuture<'_, u32> {
-            Box::pin(future::ready(Ok(0)))
-        }
     }
     struct NoopSecretStore;
     impl DeRecSecretStore for NoopSecretStore {
@@ -1115,6 +1101,34 @@ fn build_rejects_an_empty_own_transport_list() {
         Err(Error::InvalidInput(_)) => {}
         Err(other) => panic!("expected InvalidInput, got {other:?}"),
         Ok(_) => panic!("an application serving no endpoint must not build"),
+    }
+}
+
+/// `0` is the wire's absent-value sentinel, so a device configured with it
+/// would be indistinguishable from one that announced no identity.
+#[test]
+fn build_rejects_a_replica_id_of_zero() {
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemSecretStore, InMemShareStore, InMemStateStore,
+        InMemUserSecretStore, NoopTransport,
+    };
+    use crate::types::InvalidReplicaId;
+
+    let built = DeRecProtocolBuilder::new(0)
+        .with_channel_store(InMemChannelStore::default())
+        .with_share_store(InMemShareStore::default())
+        .with_secret_store(InMemSecretStore::default())
+        .with_user_secret_store(InMemUserSecretStore::default())
+        .with_transport(NoopTransport)
+        .with_state_store(InMemStateStore)
+        .with_own_transports(["https://me.example"])
+        .with_threshold(2)
+        .with_replica_id(0)
+        .build();
+    match built {
+        Err(Error::InvalidInput(message)) => assert_eq!(message, InvalidReplicaId::MESSAGE),
+        Err(other) => panic!("expected InvalidInput, got {other:?}"),
+        Ok(_) => panic!("a device configured with the reserved replica id must not build"),
     }
 }
 
@@ -1476,6 +1490,41 @@ fn with_stores_builds_like_the_five_setters() {
             assert!(matches!(pairing_contact, SecretValue::PairingContact(_)));
         }
     });
+}
+
+/// A type other than [`DeRecStores`] that implements [`IntoDeRecStores`]
+/// is accepted by `with_stores` with no other store setter.
+#[test]
+fn with_stores_accepts_a_custom_into_derec_stores() {
+    struct Bundle;
+
+    impl IntoDeRecStores for Bundle {
+        type Channels = InMemChannelStore;
+        type Shares = InMemShareStore;
+        type Secrets = InMemSecretStore;
+        type UserSecrets = InMemUserSecretStore;
+        type State = InMemStateStore;
+
+        fn into_stores(
+            self,
+        ) -> DeRecStores<Self::Channels, Self::Shares, Self::Secrets, Self::UserSecrets, Self::State>
+        {
+            DeRecStores {
+                channels: InMemChannelStore::default(),
+                shares: InMemShareStore::default(),
+                secrets: InMemSecretStore::default(),
+                user_secrets: InMemUserSecretStore::default(),
+                state: InMemStateStore,
+            }
+        }
+    }
+
+    DeRecProtocolBuilder::new(0)
+        .with_stores(Bundle)
+        .with_transport(NoopTransport)
+        .with_own_transports(["https://owner.example/derec"])
+        .build()
+        .expect("build from a custom bundle");
 }
 
 /// Calling `with_stores` and then an individual setter replaces only
@@ -1906,7 +1955,10 @@ fn with_config_own_transports_build_in_order() {
         .expect("a full config builds");
     assert_eq!(protocol.threshold, 4);
     assert_eq!(protocol.max_subshares, Some(12));
-    assert_eq!(protocol.replica_id, Some(9_007_199_254_740_993));
+    assert_eq!(
+        protocol.replica_id,
+        crate::types::ReplicaId::new(9_007_199_254_740_993)
+    );
     assert_eq!(protocol.own_transports[0].protocol, Protocol::Grpc as i32);
     assert_eq!(protocol.own_transports[1].protocol, Protocol::Https as i32);
 }

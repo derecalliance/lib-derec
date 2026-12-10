@@ -119,7 +119,7 @@ impl Rig {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![endpoint(OWNER_URI)],
+                    transports: endpoint(OWNER_URI).into(),
                     communication_info: HashMap::from([(
                         DEREC_PROTOCOL_VERSION_KEY.to_owned(),
                         CURRENT.to_string(),
@@ -152,8 +152,8 @@ impl Rig {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP,
-                    replica_id: ReplicaId(replica_id),
-                    transports: vec![endpoint(uri)],
+                    replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                    transports: endpoint(uri).into(),
                     communication_info: HashMap::new(),
                     role,
                     status,
@@ -1308,8 +1308,8 @@ async fn failing_handover(rig: &Rig, respond: bool) -> Vec<DeRecEvent> {
             SECRET_ID,
             ChannelRecord::Replica(ReplicaMember {
                 channel_id: EPHEMERAL,
-                replica_id: ReplicaId(SOURCE_ID),
-                transports: vec![endpoint(SOURCE_URI)],
+                replica_id: ReplicaId::new(SOURCE_ID).expect("non-zero replica id"),
+                transports: endpoint(SOURCE_URI).into(),
                 communication_info: HashMap::new(),
                 role: ReplicaRole::Source,
                 status: ChannelStatus::Paired,

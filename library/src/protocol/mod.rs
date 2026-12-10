@@ -211,15 +211,15 @@ pub(crate) mod sweeps;
 pub(crate) mod tests;
 
 pub(crate) use crate::types::ChannelKey;
-pub use builder::{DEFAULT_THRESHOLD, DeRecProtocolBuilder, DeRecStores};
+pub use builder::{DEFAULT_THRESHOLD, DeRecProtocolBuilder};
 pub use config::KeyRotation;
 pub use derec_primitives::keychain::ChannelKeyDerive;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 pub use derec_types::traits::{
     ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
-    DeRecTransport, DeRecUserSecretStore, SecretStoreFuture, ShareStoreFuture, StateStoreFuture,
-    TransportFuture,
+    DeRecStores, DeRecTransport, DeRecUserSecretStore, IntoDeRecStores, SecretStoreFuture,
+    ShareStoreFuture, StateStoreFuture, TransportFuture,
 };
 pub use error::{
     ChannelStoreError, ProcessError, Refusal, SecretStoreError, ShareStoreError, StateStoreError,
@@ -246,6 +246,7 @@ pub use handlers::restore::RestoreError;
 
 use crate::protocol::types::Timeouts;
 use crate::protocol_version::ProtocolVersion;
+use crate::types::ReplicaId;
 use crate::utils::now_secs;
 
 /// Internal state of the single secret container managed by the protocol.
@@ -369,7 +370,7 @@ pub struct DeRecProtocol<
     /// pairings). `None` disables replica flows entirely — any attempt to
     /// initiate or accept a replica-mode pairing returns
     /// [`Error::ReplicaIdNotConfigured`](crate::Error::ReplicaIdNotConfigured).
-    pub(crate) replica_id: Option<u64>,
+    pub(crate) replica_id: Option<ReplicaId>,
     /// Configured via [`DeRecProtocolBuilder::with_parameter_range`](crate::protocol::DeRecProtocolBuilder::with_parameter_range).
     ///
     /// `Some(range)` advertises the local node's acceptable bounds in

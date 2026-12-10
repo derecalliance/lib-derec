@@ -129,7 +129,7 @@ impl<
                 )
                 .await?;
                 events.extend(self.auto_publish_after_replica_removal().await?);
-                if self.replica_id == Some(replica_id) {
+                if self.replica_id.is_some_and(|own| own == replica_id) {
                     events.push(self.leave_replica_group().await?);
                 }
                 Ok(events)
@@ -444,7 +444,7 @@ impl<
             .iter()
             .filter_map(|(rid, r)| {
                 r.as_ref().err().map(|e| DeRecEvent::ReplicaSyncFailed {
-                    replica_id: rid.0,
+                    replica_id: rid.get(),
                     version,
                     reason: ReplicaSyncFailureReason::DispatchFailed,
                     error: e.to_string(),
@@ -467,6 +467,7 @@ impl<
                         started_at: now_secs(),
                         keep_version: result.keep_version,
                         threshold: result.threshold,
+                        threshold_met: None,
                     })),
                 )
                 .await?;
@@ -718,10 +719,11 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id,
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: format!("https://helper-{cid}.example"),
                         protocol: Protocol::Https as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     peer_role: SenderKind::Helper,
                     status: ChannelStatus::Paired,
@@ -863,10 +865,11 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(12),
-                        transports: vec![TransportProtocol {
+                        transports: TransportProtocol {
                             uri: "https://helper-12.example".to_owned(),
                             protocol: Protocol::Https as i32,
-                        }],
+                        }
+                        .into(),
                         communication_info: HashMap::new(),
                         peer_role: SenderKind::Helper,
                         status: ChannelStatus::Pending,

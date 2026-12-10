@@ -779,10 +779,11 @@ mod tests {
                     HELPER_PARTITION,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: CHANNEL,
-                        transports: vec![TransportProtocol {
+                        transports: TransportProtocol {
                             uri: "https://owner.example".to_owned(),
                             protocol: Protocol::Https as i32,
-                        }],
+                        }
+                        .into(),
                         communication_info: Default::default(),
                         status: ChannelStatus::Paired,
                         created_at: 1,
@@ -1373,7 +1374,7 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id,
-                        transports: vec![endpoint(uri)],
+                        transports: endpoint(uri).into(),
                         communication_info: Default::default(),
                         status: ChannelStatus::Paired,
                         created_at: 1,

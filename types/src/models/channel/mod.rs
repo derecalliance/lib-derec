@@ -11,6 +11,7 @@ mod record;
 mod replica;
 mod role;
 mod status;
+mod transports;
 #[cfg(feature = "serde")]
 mod wire;
 
@@ -21,6 +22,7 @@ pub use record::ChannelRecord;
 pub use replica::ReplicaMember;
 pub use role::ReplicaRole;
 pub use status::ChannelStatus;
+pub use transports::{EmptyTransports, Transports};
 
 /// Schema version stamped onto every channel record this build writes.
 ///

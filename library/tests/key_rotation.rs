@@ -366,7 +366,7 @@ fn a_member_with_rotation_disabled_freezes_every_channel() {
         }
 
         for member in source.channels.member_rows.lock().unwrap().values_mut() {
-            if member.replica_id.0 == D1 {
+            if member.replica_id.get() == D1 {
                 member
                     .communication_info
                     .insert("derec.key_rotation".to_owned(), "disabled".to_owned());
@@ -429,7 +429,7 @@ async fn restored_at_v1_while_helpers_are_at_16() -> (Party, Vec<(ChannelId, Par
         owner.protect().await;
         owner.drop_sent();
     }
-    owner.keep(1);
+    owner.fell_short(2..=15).await;
     round(&owner, &helpers).await;
     for (channel_id, helper) in &helpers {
         let ring = helper.ring(*channel_id);
@@ -462,7 +462,9 @@ fn restoring_a_kept_older_version_still_talks_to_helpers() {
     run_async(async {
         let (restored, helpers) = restored_at_v1_while_helpers_are_at_16().await;
 
-        restored.keep(1);
+        // The restored device knows only V1 as recoverable: V2 to V16 are
+        // recorded short, so V17 keeps V1.
+        restored.fell_short(2..=16).await;
         restored.protect().await;
         for (_, helper) in &helpers {
             let sent = restored.take_sent_to(helper.uri);
@@ -571,7 +573,9 @@ fn an_auto_accepted_verification_is_answered_under_the_request_epoch() {
 fn a_store_share_accepted_under_an_older_epoch_pins_that_epoch() {
     run_async(async {
         let (restored, helpers) = restored_at_v1_while_helpers_are_at_16().await;
-        restored.keep(1);
+        // The restored device knows only V1 as recoverable: V2 to V16 are
+        // recorded short, so V17 keeps V1.
+        restored.fell_short(2..=16).await;
         restored.protect().await;
         let (channel_id, helper) = &helpers[0];
         let by_hand = Party {

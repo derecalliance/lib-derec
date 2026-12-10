@@ -101,7 +101,7 @@ impl Rig {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id,
-                    transports: vec![endpoint(channel_id)],
+                    transports: endpoint(channel_id).into(),
                     communication_info: HashMap::new(),
                     peer_role: SenderKind::Helper,
                     status,

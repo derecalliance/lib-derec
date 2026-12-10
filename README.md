@@ -27,7 +27,8 @@ lib-derec/
 ├── primitives     # Stateless producers and readers for every protocol message
 ├── library        # Main SDK exposed to application developers
 ├── interop        # C ABI and WebAssembly bindings every other SDK is built from (not published)
-├── smoke-tests/      # End-to-end tests for every SDK
+├── plugins/       # Ready-made store implementations (derec-postgres-sqlx: Postgres on sqlx)
+├── e2e-tests/      # End-to-end tests for every SDK
 ├── packages/      # Package wrappers for each SDK supported
 ```
 
@@ -121,26 +122,27 @@ including Node-only dependencies.
 
 ## End-to-end test coverage
 
-End-to-end smoke tests live under `smoke-tests/` and exercise every primitive
+End-to-end e2e tests live under `e2e-tests/` and exercise every primitive
 flow plus the high-level `DeRecProtocol` orchestrator (Owner↔Helper pair,
 ProtectSecret, Verification, Discovery, Recovery, replica secret sync) across
 every SDK:
 
-- `smoke-tests/rust` — Rust primitive + protocol tests. Run with `cargo run -p derec-rust-binding-smoke-test`.
-- `smoke-tests/nodejs` — Node.js WASM tests. `cd smoke-tests/nodejs && npm install && npx tsc && node index.js`.
-- `smoke-tests/web` — Browser WASM tests in headless Chromium (Playwright). Run with `smoke-tests/web/run_test.sh`; the first run downloads the browser. `npm run dev` in `smoke-tests/web` still opens the suite in a browser for debugging.
-- `smoke-tests/dotnet` — .NET P/Invoke tests against the C ABI, including the orchestrator. `cd smoke-tests/dotnet && dotnet run`.
-- `smoke-tests/react-native` — React Native JSI tests against the C ABI on an iOS simulator
+- `e2e-tests/rust` — Rust primitive + protocol tests. Run with `cargo run -p derec-rust-e2e-test`.
+- `e2e-tests/nodejs` — Node.js WASM tests. `cd e2e-tests/nodejs && npm install && npx tsc && node index.js`.
+- `e2e-tests/web` — Browser WASM tests in headless Chromium (Playwright). Run with `e2e-tests/web/run_test.sh`; the first run downloads the browser. `npm run dev` in `e2e-tests/web` still opens the suite in a browser for debugging.
+- `e2e-tests/dotnet` — .NET P/Invoke tests against the C ABI, including the orchestrator. `cd e2e-tests/dotnet && dotnet run`.
+- `e2e-tests/react-native` — React Native JSI tests against the C ABI on an iOS simulator
   and an Android emulator, including the orchestrator. Run with
-  `smoke-tests/react-native/run_test.sh` (booted devices are not required; it starts them).
-- `smoke-tests/go` — Go purego (no cgo) tests against the C ABI, including the orchestrator. `cd smoke-tests/go && go run .`.
-- `smoke-tests/grpc` — Reference gRPC transport. The library defines the `DeRecTransport` gRPC service contract but never implements it or opens a socket; this crate is a worked, no-binding implementation of that seam. Run with `cargo run -p derec-grpc-transport-smoke-test`.
+  `e2e-tests/react-native/run_test.sh` (booted devices are not required; it starts them).
+- `e2e-tests/go` — Go purego (no cgo) tests against the C ABI, including the orchestrator. `cd e2e-tests/go && go run .`.
+- `e2e-tests/grpc` — Reference gRPC transport. The library defines the `DeRecTransport` gRPC service contract but never implements it or opens a socket; this crate is a worked, no-binding implementation of that seam. Run with `cargo run -p derec-grpc-transport-e2e-test`.
 
 Two reference storage backends implementing all six store traits over a real
 database also live here and run the full protocol suite:
 
-- `smoke-tests/sqlite` — SQLite-backed stores. `cd smoke-tests/sqlite && cargo run`.
-- `smoke-tests/postgres` — Postgres-backed stores (needs a Postgres reachable at `DATABASE_URL`, default `postgres://postgres:postgres@localhost:15432/derec_test`). `cd smoke-tests/postgres && cargo run`.
+- `e2e-tests/sqlite` — SQLite-backed stores. `cd e2e-tests/sqlite && cargo run`.
+- `e2e-tests/postgres` — Postgres-backed stores (needs a Postgres reachable at `DATABASE_URL`, default `postgres://postgres:postgres@localhost:15432/derec_test`). `cd e2e-tests/postgres && cargo run`.
+- `e2e-tests/postgres-sqlx` — the same Postgres flows run through the `derec-postgres-sqlx` plugin instead of hand-written stores, against its own Postgres container. `cd e2e-tests/postgres-sqlx && docker compose up -d --wait && DATABASE_URL=postgres://postgres:postgres@localhost:15433/derec_test cargo run` (`DATABASE_URL` is required).
 
 ## Replica feature
 

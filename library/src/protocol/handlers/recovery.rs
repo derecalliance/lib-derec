@@ -396,7 +396,10 @@ pub(in crate::protocol) fn failure_response(
         version: request.version,
         // Answer on the path the request arrived on: a member asking gets a
         // member's answer, a helper exchange stays helper-bound.
-        replica_id: local.replica_id.filter(|_| request.replica_id.is_some()),
+        replica_id: local
+            .replica_id
+            .filter(|_| request.replica_id.is_some())
+            .map(u64::from),
     })
 }
 
@@ -1127,8 +1130,8 @@ mod recovery_ids_tests {
         let record = match ReplicaRole::from_sender_kind(peer_role) {
             Some(role) => ChannelRecord::Replica(ReplicaMember {
                 channel_id: ChannelId(cid),
-                replica_id: ReplicaId(cid),
-                transports: vec![transport.clone()],
+                replica_id: ReplicaId::new(cid).expect("non-zero replica id"),
+                transports: transport.clone().into(),
                 communication_info: Default::default(),
                 role,
                 status,
@@ -1137,7 +1140,7 @@ mod recovery_ids_tests {
             }),
             None => ChannelRecord::Helper(HelperChannel {
                 channel_id: ChannelId(cid),
-                transports: vec![transport],
+                transports: transport.into(),
                 communication_info: Default::default(),
                 status,
                 created_at: 1,

@@ -11,7 +11,7 @@
 # generated Rust code.
 #
 # The build is isolated into its own target directory on purpose. The gRPC
-# smoke test enables `descriptor` as a build-dependency, so the shared
+# e2e test enables `descriptor` as a build-dependency, so the shared
 # target/debug/deps can hold an rlib built *with* the feature; finding that one
 # would fail this check for the wrong reason.
 

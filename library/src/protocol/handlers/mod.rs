@@ -346,7 +346,7 @@ async fn is_former_member_ack<S: StoreSet>(
     };
     let on_group_channel = stores
         .channels
-        .load(local.secret_id, row(ReplicaId(own)))
+        .load(local.secret_id, row(own))
         .await?
         .is_some_and(|own| own.channel_id() == channel_id);
     if !on_group_channel {
@@ -429,10 +429,11 @@ mod replica_id_discrimination_tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(9001),
-                        transports: vec![TransportProtocol {
+                        transports: TransportProtocol {
                             uri: "https://helper.example".to_owned(),
                             protocol: Protocol::Https as i32,
-                        }],
+                        }
+                        .into(),
                         communication_info: HashMap::new(),
                         peer_role: SenderKind::Helper,
                         status: ChannelStatus::Paired,
@@ -548,11 +549,12 @@ mod departed_member_tests {
                         SECRET_ID,
                         ChannelRecord::Replica(ReplicaMember {
                             channel_id: GROUP,
-                            replica_id: ReplicaId(id),
-                            transports: vec![TransportProtocol {
+                            replica_id: ReplicaId::new(id).expect("non-zero replica id"),
+                            transports: TransportProtocol {
                                 uri: "https://peer.example".to_owned(),
                                 protocol: Protocol::Https as i32,
-                            }],
+                            }
+                            .into(),
                             communication_info: HashMap::new(),
                             role,
                             status: ChannelStatus::Paired,
@@ -627,10 +629,11 @@ mod departed_member_tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: HELPER,
-                        transports: vec![TransportProtocol {
+                        transports: TransportProtocol {
                             uri: "https://helper.example".to_owned(),
                             protocol: Protocol::Https as i32,
-                        }],
+                        }
+                        .into(),
                         communication_info: HashMap::new(),
                         peer_role: SenderKind::Helper,
                         status: ChannelStatus::Paired,
@@ -744,7 +747,7 @@ mod timestamp_binding_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![endpoint(ORIGINAL_URI)],
+                    transports: endpoint(ORIGINAL_URI).into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: now_secs(),
@@ -967,7 +970,7 @@ mod replica_channel_binding_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: HELPER_CHANNEL,
-                    transports: vec![endpoint("https://helper.example")],
+                    transports: endpoint("https://helper.example").into(),
                     communication_info: HashMap::new(),
                     peer_role: SenderKind::Helper,
                     status: ChannelStatus::Paired,
@@ -990,8 +993,8 @@ mod replica_channel_binding_tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP_CHANNEL,
-                    replica_id: ReplicaId(MEMBER),
-                    transports: vec![endpoint("https://member.example")],
+                    replica_id: ReplicaId::new(MEMBER).expect("non-zero replica id"),
+                    transports: endpoint("https://member.example").into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Source,
                     status: ChannelStatus::Paired,
@@ -1148,8 +1151,8 @@ mod replica_channel_binding_tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id,
-                        replica_id: ReplicaId(replica_id),
-                        transports: vec![endpoint("https://joiner.example")],
+                        replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                        transports: endpoint("https://joiner.example").into(),
                         communication_info: HashMap::new(),
                         role,
                         status,
@@ -1428,7 +1431,7 @@ mod protocol_version_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![endpoint(ORIGINAL_URI)],
+                    transports: endpoint(ORIGINAL_URI).into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: now_secs(),

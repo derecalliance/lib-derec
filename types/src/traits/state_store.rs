@@ -27,15 +27,18 @@ const _: () = {
     require_send::<StateStoreFuture<'static, ()>>();
 };
 
-/// Durable storage for the orchestrator's in-flight protocol state.
+/// Durable storage for the orchestrator's protocol state.
 ///
 /// The `DeRecProtocol` orchestrator produces short-lived state during
 /// every flow — outstanding verification challenges, in-progress recovery
-/// accumulators, and pending unpair acknowledgements. In long-running
-/// processes this state can live in memory; in stateless deployments
-/// (serverless functions, load-balanced services with instance churn)
-/// the state must survive across process boundaries or replies will
-/// arrive to a live channel with nothing to bind them to.
+/// accumulators, and pending unpair acknowledgements — and keeps the outcome
+/// of each closed sharing round, which decides the `keepVersion` of later
+/// rounds. In long-running processes this state can live in memory; in
+/// stateless deployments (serverless functions, load-balanced services with
+/// instance churn) the state must survive across process boundaries or
+/// replies will arrive to a live channel with nothing to bind them to. Lost
+/// round outcomes are not an error: every older version then counts as one
+/// whose outcome is unknown, and the version before the new one is kept.
 ///
 /// Every backend chooses its own persistence layer — in-memory `HashMap`
 /// for local development and tests, SQLite for edge or single-process

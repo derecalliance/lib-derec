@@ -920,10 +920,6 @@ typedef struct SecretStoreCallbacks {
  * stored is skipped. The buffer is owned by the caller and valid only for the
  * duration of the call.
  *
- * `keep_version` writes the application's answer to `out_version`: the one
- * version, other than `version`, every helper keeps, or `0` to keep no
- * other version. Any non-zero return code is a backend failure.
- *
  * `save`, `save_many` and `record_verification` share a return-code
  * convention: `0` is success; `3`/`4`/`10` (the
  * [`DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED`](crate::ffi::error::DEREC_SHARE_STORE_REFUSED_SIZE_LIMIT_EXCEEDED) /
@@ -982,10 +978,6 @@ typedef struct ShareStoreCallbacks {
                                   uint64_t secret_id,
                                   const uint8_t *entries,
                                   size_t entries_len);
-  int32_t (*keep_version)(void *user_data,
-                          uint64_t secret_id,
-                          uint32_t version,
-                          uint32_t *out_version);
   int32_t (*record_verification)(void *user_data,
                                  uint64_t secret_id,
                                  uint64_t channel_id,

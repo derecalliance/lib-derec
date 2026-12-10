@@ -24,6 +24,7 @@ use derec_proto::TransportProtocol;
 
 use super::TransportPolicy;
 use crate::error::Error;
+use derec_types::models::Transports;
 
 impl TransportPolicy {
     /// Keep the advertised endpoints this library is willing to record.
@@ -49,7 +50,7 @@ impl TransportPolicy {
     pub fn admit_peer_endpoints(
         &self,
         advertised: Vec<&TransportProtocol>,
-    ) -> Result<Vec<TransportProtocol>, Error> {
+    ) -> Result<Transports, Error> {
         let offered = advertised.len();
 
         let mut seen: Vec<i32> = Vec::new();
@@ -96,10 +97,6 @@ impl TransportPolicy {
             .cloned()
             .collect();
 
-        if kept.is_empty() {
-            return Err(Error::NoUsableEndpoint { offered });
-        }
-
-        Ok(kept)
+        Transports::new(kept).map_err(|_| Error::NoUsableEndpoint { offered })
     }
 }

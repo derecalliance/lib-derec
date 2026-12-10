@@ -582,10 +582,10 @@ declared in `src/types.ts`:
   `loadMany` resolves to `[channelId, share]` pairs, each share paired with
   the channel it is stored under. `saveMany` saves every `[channelId, share]`
   pair in one call, each addressed the way `save`'s arguments are and refused
-  the same way; an empty list writes nothing. On an owner, `keepVersion` chooses the one older version helpers keep
-  besides the one being shared (`0` keeps none); an answer equal to or
-  greater than that version fails the round with `invalid_keep_version`; see
-  [`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecShareStore.html#tymethod.keep_version).
+  the same way; an empty list writes nothing. On an owner, the library
+  chooses the one older version helpers keep besides the one being shared:
+  the newest older version whose sharing round met its threshold; see
+  [the owner's keep version](https://github.com/derecalliance/lib-derec/tree/main/library#the-owners-keep-version).
 - **`SecretStore`** — small per-channel key material (shared keys, etc.),
   distinct from share bytes. `saveMany` saves every `[channelId, kind, value]`
   triple in one call, each addressed and encoded the way `save`'s arguments

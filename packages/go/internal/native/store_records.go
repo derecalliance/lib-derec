@@ -461,6 +461,9 @@ type stateItemWire struct {
 	// Threshold is SharingRound only. Absent on rows written before 0.0.9,
 	// which the library judges against the builder's threshold.
 	Threshold *uint32 `json:"threshold,omitempty"`
+	// ThresholdMet is SharingRound only: the outcome of a closed round.
+	// Absent while the round is open.
+	ThresholdMet *bool `json:"threshold_met,omitempty"`
 	// DropOnRejection is PendingUnpair only. Absent when false.
 	DropOnRejection *bool `json:"drop_on_rejection,omitempty"`
 }
@@ -545,6 +548,7 @@ func EncodeStateItem(item StateItem) ([]byte, error) {
 		w.BehindReplicas = &behindReplicas
 		w.KeepVersion = item.KeepVersion
 		w.Threshold = item.Threshold
+		w.ThresholdMet = item.ThresholdMet
 	case StateKindPendingReplicaDiscovery:
 		pendingReplicas := stringifyUint64s(item.PendingReplicas)
 		w.PendingReplicas = &pendingReplicas
@@ -609,6 +613,7 @@ func DecodeStateItem(data []byte) (StateItem, error) {
 	}
 	item.KeepVersion = w.KeepVersion
 	item.Threshold = w.Threshold
+	item.ThresholdMet = w.ThresholdMet
 	item.DropOnRejection = w.DropOnRejection
 	if w.Reported != nil {
 		item.Reported = make(map[uint64]uint32, len(*w.Reported))

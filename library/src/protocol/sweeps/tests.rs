@@ -70,12 +70,16 @@ mod sharing_round_outcome {
                     pending: helpers.iter().copied().map(ChannelId).collect(),
                     confirmed: HashSet::new(),
                     failed: HashSet::new(),
-                    pending_replicas: members.iter().copied().map(ReplicaId).collect(),
+                    pending_replicas: members
+                        .iter()
+                        .map(|&id| ReplicaId::new(id).expect("non-zero replica id"))
+                        .collect(),
                     synced_replicas: HashSet::new(),
                     behind_replicas: HashSet::new(),
                     started_at: now_secs(),
                     keep_version: None,
                     threshold: None,
+                    threshold_met: None,
                 })),
             )
             .await
@@ -140,8 +144,11 @@ mod sharing_round_outcome {
                     .load(SECRET_ID, StateKey::SharingRound { version: 7 })
                     .await
                     .expect("load")
-                    .is_none(),
-                "a completed round leaves no row"
+                    .is_some_and(|item| matches!(
+                        item,
+                        StateItem::SharingRound(round) if round.threshold_met.is_some()
+                    )),
+                "a completed round keeps only its outcome"
             );
 
             // v8 is untouched and still settles on its own answer.
@@ -165,8 +172,11 @@ mod sharing_round_outcome {
                     .load(SECRET_ID, StateKey::SharingRound { version: 8 })
                     .await
                     .expect("load")
-                    .is_none(),
-                "a completed round leaves no row"
+                    .is_some_and(|item| matches!(
+                        item,
+                        StateItem::SharingRound(round) if round.threshold_met.is_some()
+                    )),
+                "a completed round keeps only its outcome"
             );
         });
     }
@@ -249,12 +259,15 @@ mod sharing_round_outcome {
                         pending: [ChannelId(9001)].into_iter().collect(),
                         confirmed: [ChannelId(9002)].into_iter().collect(),
                         failed: HashSet::new(),
-                        pending_replicas: [ReplicaId(1002)].into_iter().collect(),
+                        pending_replicas: [ReplicaId::new(1002).expect("non-zero replica id")]
+                            .into_iter()
+                            .collect(),
                         synced_replicas: HashSet::new(),
                         behind_replicas: HashSet::new(),
                         started_at: now_secs().saturating_sub(600),
                         keep_version: None,
                         threshold: None,
+                        threshold_met: None,
                     })),
                 )
                 .await
@@ -290,8 +303,11 @@ mod sharing_round_outcome {
                     .load(SECRET_ID, StateKey::SharingRound { version: 3 })
                     .await
                     .expect("load")
-                    .is_none(),
-                "a closed round leaves no state row behind"
+                    .is_some_and(|item| matches!(
+                        item,
+                        StateItem::SharingRound(round) if round.threshold_met.is_some()
+                    )),
+                "a closed round keeps only its outcome"
             );
         });
     }
@@ -319,6 +335,7 @@ mod sharing_round_outcome {
                         started_at: now_secs().saturating_sub(600),
                         keep_version: None,
                         threshold: None,
+                        threshold_met: None,
                     })),
                 )
                 .await
@@ -355,7 +372,7 @@ mod sharing_round_outcome {
     }
 
     /// Rounds that complete in the same pass close together: one read of
-    /// their weights and one removal of their rows. They are reported in
+    /// their weights and one write of their outcomes. They are reported in
     /// version order.
     #[test]
     fn rounds_completing_together_close_in_one_pass() {
@@ -395,7 +412,7 @@ mod sharing_round_outcome {
                 .collect();
             assert_eq!(reported, ["complete v7", "complete v8"]);
             assert_eq!(*protocol.share_store.load_many_calls.lock().unwrap(), 1);
-            assert_eq!(*protocol.state_store.remove_many_calls.lock().unwrap(), 1);
+            assert_eq!(*protocol.state_store.save_many_calls.lock().unwrap(), 1);
             for version in [7u32, 8] {
                 assert!(
                     protocol
@@ -403,8 +420,11 @@ mod sharing_round_outcome {
                         .load(SECRET_ID, StateKey::SharingRound { version })
                         .await
                         .expect("load")
-                        .is_none(),
-                    "v{version} leaves no row"
+                        .is_some_and(|item| matches!(
+                            item,
+                            StateItem::SharingRound(round) if round.threshold_met.is_some()
+                        )),
+                    "v{version} keeps only its outcome"
                 );
             }
         });
@@ -654,10 +674,11 @@ mod sharing_round_outcome {
                         crate::protocol::types::ChannelRecord::Helper(
                             crate::protocol::types::HelperChannel {
                                 channel_id: ChannelId(77),
-                                transports: vec![derec_proto::TransportProtocol {
+                                transports: derec_proto::TransportProtocol {
                                     uri: "https://stale.example".to_owned(),
                                     protocol: derec_proto::Protocol::Https as i32,
-                                }],
+                                }
+                                .into(),
                                 communication_info: std::collections::HashMap::new(),
                                 peer_role: derec_proto::SenderKind::Helper,
                                 status: crate::protocol::types::ChannelStatus::Pending,
@@ -821,10 +842,13 @@ mod sharing_round_outcome {
                         failed: HashSet::new(),
                         pending_replicas: HashSet::new(),
                         synced_replicas: HashSet::new(),
-                        behind_replicas: HashSet::from([ReplicaId(1003)]),
+                        behind_replicas: HashSet::from([
+                            ReplicaId::new(1003).expect("non-zero replica id")
+                        ]),
                         started_at: now_secs(),
                         keep_version: None,
                         threshold: None,
+                        threshold_met: None,
                     })),
                 )
                 .await
@@ -1160,8 +1184,13 @@ mod sharing_round_outcome {
                     SECRET_ID,
                     StateItem::PendingReplicaDiscovery {
                         local_version: 3,
-                        pending: HashSet::from([ReplicaId(1003)]),
-                        reported: HashMap::from([(ReplicaId(1002), 2)]),
+                        pending: HashSet::from(
+                            [ReplicaId::new(1003).expect("non-zero replica id")],
+                        ),
+                        reported: HashMap::from([(
+                            ReplicaId::new(1002).expect("non-zero replica id"),
+                            2,
+                        )]),
                         started_at: now_secs().saturating_sub(600),
                     },
                 )
@@ -1206,7 +1235,9 @@ mod sharing_round_outcome {
                     SECRET_ID,
                     StateItem::PendingReplicaDiscovery {
                         local_version: 3,
-                        pending: HashSet::from([ReplicaId(1003)]),
+                        pending: HashSet::from(
+                            [ReplicaId::new(1003).expect("non-zero replica id")],
+                        ),
                         reported: HashMap::new(),
                         started_at: now_secs(),
                     },
@@ -1366,6 +1397,7 @@ mod timeout {
                         started_at: now_secs().saturating_sub(30),
                         keep_version: None,
                         threshold: None,
+                        threshold_met: None,
                     })),
                 )
                 .await

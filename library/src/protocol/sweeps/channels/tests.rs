@@ -32,7 +32,7 @@ async fn seed(channels: &mut InMemChannelStore, cid: u64, status: ChannelStatus,
             SECRET_ID,
             ChannelRecord::Helper(HelperChannel {
                 channel_id: ChannelId(cid),
-                transports: vec![endpoint()],
+                transports: endpoint().into(),
                 communication_info: std::collections::HashMap::new(),
                 status,
                 created_at: now_secs().saturating_sub(age_secs),
@@ -109,8 +109,8 @@ async fn seed_member(
             SECRET_ID,
             ChannelRecord::Replica(ReplicaMember {
                 channel_id: ChannelId(9000),
-                replica_id: crate::types::ReplicaId(replica_id),
-                transports: vec![endpoint()],
+                replica_id: crate::types::ReplicaId::new(replica_id).expect("non-zero replica id"),
+                transports: endpoint().into(),
                 communication_info: std::collections::HashMap::new(),
                 role: ReplicaRole::Destination,
                 status,
@@ -135,7 +135,7 @@ fn sweep_removes_expired_replica_members_but_never_this_device() {
         seed_member(&mut seeded, 9, ChannelStatus::Pending, 600).await;
 
         let mut protocol = build(channels.clone(), ExpiredChannelCleanup::Disabled, 300);
-        protocol.replica_id = Some(9);
+        protocol.replica_id = crate::types::ReplicaId::new(9);
         let removed = protocol
             .remove_expired_channels(60)
             .await
@@ -343,8 +343,8 @@ async fn seed_member_on(
             SECRET_ID,
             ChannelRecord::Replica(ReplicaMember {
                 channel_id: ChannelId(channel_id),
-                replica_id: crate::types::ReplicaId(replica_id),
-                transports: vec![endpoint()],
+                replica_id: crate::types::ReplicaId::new(replica_id).expect("non-zero replica id"),
+                transports: endpoint().into(),
                 communication_info: std::collections::HashMap::new(),
                 role: ReplicaRole::Destination,
                 status,
@@ -486,7 +486,7 @@ fn an_expired_own_row_with_no_peer_left_goes_with_the_key() {
         seed_key(&mut s, 9100).await;
 
         let mut protocol = build_with_secrets(channels.clone(), secrets.clone());
-        protocol.replica_id = Some(9);
+        protocol.replica_id = crate::types::ReplicaId::new(9);
         protocol
             .remove_expired_channels(60)
             .await
@@ -507,7 +507,7 @@ fn a_fresh_own_row_awaiting_its_peer_survives() {
         seed_member_on(&mut c, 9100, 9, ChannelStatus::Pending, 0).await;
 
         let mut protocol = build_with_secrets(channels.clone(), secrets);
-        protocol.replica_id = Some(9);
+        protocol.replica_id = crate::types::ReplicaId::new(9);
         protocol
             .remove_expired_channels(60)
             .await
@@ -685,7 +685,7 @@ fn an_expired_pairing_on_the_group_channel_leaves_the_group_key() {
         seed_key(&mut s, 9000).await;
 
         let mut protocol = build_with_secrets(channels.clone(), secrets.clone());
-        protocol.replica_id = Some(9);
+        protocol.replica_id = crate::types::ReplicaId::new(9);
         protocol
             .remove_expired_channels(60)
             .await

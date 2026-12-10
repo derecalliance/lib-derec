@@ -43,6 +43,7 @@ use crate::protocol_version::ProtocolVersion;
 use crate::transport;
 use crate::transport::TransportPolicy;
 use crate::transport::TransportValidationError;
+use crate::types::ReplicaId;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 
@@ -55,23 +56,6 @@ pub const DEFAULT_THRESHOLD: usize = 3;
 pub struct BuilderSlotMissingMarker;
 
 pub struct BuilderSlotSetMarker<T>(T);
-
-/// The five stores [`DeRecProtocolBuilder::build`] requires, bundled for
-/// [`DeRecProtocolBuilder::with_stores`].
-///
-/// Each field matches the store its corresponding `with_*_store` setter
-/// takes: `channels` is [`with_channel_store`](DeRecProtocolBuilder::with_channel_store),
-/// `shares` is [`with_share_store`](DeRecProtocolBuilder::with_share_store),
-/// `secrets` is [`with_secret_store`](DeRecProtocolBuilder::with_secret_store),
-/// `user_secrets` is [`with_user_secret_store`](DeRecProtocolBuilder::with_user_secret_store),
-/// and `state` is [`with_state_store`](DeRecProtocolBuilder::with_state_store).
-pub struct DeRecStores<Cs, Sh, Ss, Us, St> {
-    pub channels: Cs,
-    pub shares: Sh,
-    pub secrets: Ss,
-    pub user_secrets: Us,
-    pub state: St,
-}
 
 /// Typestate builder for [`DeRecProtocol`].
 ///
@@ -103,7 +87,8 @@ pub struct DeRecStores<Cs, Sh, Ss, Us, St> {
 ///
 /// The five store setters can be replaced by one
 /// [`with_stores`](DeRecProtocolBuilder::with_stores) call taking a
-/// [`DeRecStores`] bundle.
+/// [`DeRecStores`](crate::protocol::DeRecStores) bundle, or any other
+/// [`IntoDeRecStores`](crate::protocol::IntoDeRecStores) implementor.
 pub struct DeRecProtocolBuilder<
     ChannelStore,
     ShareStore,
@@ -256,6 +241,7 @@ impl<
                 "max_subshares must be >= threshold; a lower cap fails every round that splits",
             ));
         }
+        let replica_id = self.replica_id.map(ReplicaId::try_from).transpose()?;
         // One resolution feeds both the build-time `check_own` below and the
         // runtime policy stored on the protocol, so the two never disagree
         // about which flag decided the posture.
@@ -295,7 +281,7 @@ impl<
         protocol.unpair_ack = self.unpair_ack;
         protocol.auto_reply_to = self.auto_reply_to;
         protocol.auto_accept = self.auto_accept;
-        protocol.replica_id = self.replica_id;
+        protocol.replica_id = replica_id;
         protocol.parameter_range = self.parameter_range;
         protocol.max_subshares = self.max_subshares;
         protocol.unsafe_connection = unsafe_connection;

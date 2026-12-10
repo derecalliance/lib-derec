@@ -675,7 +675,7 @@ channel's proof for the round's version is deleted, and a late
 A confirmation also deletes the proofs of versions the helper dropped. A
 helper that stores a version applies that round's `keepVersion` and deletes
 every other version it holds (see
-[the owner's keep version](#share-store-the-owners-keep-version)). So when a
+[the owner's keep version](#the-owners-keep-version)). So when a
 helper confirms, this device deletes its proofs for that channel other than
 the confirmed version and that round's `keepVersion`. A helper that rejects
 the round or never answers keeps its older versions, and this device keeps
@@ -1936,8 +1936,9 @@ event against that record, using `traceId` (above) where it needs an exact
 pairing. In particular, decide which versions committed from
 `SharingComplete { threshold_met }`, which counts each helper of the round at
 most once, rather than by counting `ShareConfirmed` events: a helper can send
-the same confirmation twice, or one nobody asked for. This is the answer
-[`keep_version`](#share-store-the-owners-keep-version) needs.
+the same confirmation twice, or one nobody asked for. The library uses the
+same outcome to choose
+[the owner's keep version](#the-owners-keep-version).
 
 ### `replyTo` — ephemeral response routing
 
@@ -2025,7 +2026,7 @@ what `ShareVerified.threshold` reports. `UserSecrets::threshold: Option<u32>`
 is the stored threshold the next publish splits at; persist it with the
 snapshot, including `None`.
 
-### Share store: the owner's keep version
+### The owner's keep version
 
 Every `StoreShareRequestMessage` carries a `keepVersion`: the one version,
 other than the one being shared, that the helper keeps. Once the incoming
@@ -2033,52 +2034,39 @@ share is stored, the helper deletes every other version it holds on that
 channel (through `remove_versions`). `keepVersion = 0` keeps no other version,
 so a helper holds at most two versions of a secret.
 
-The owner chooses it by asking its share store once per sharing round,
-before anything is sent, through
-[`DeRecShareStore::keep_version`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecShareStore.html#tymethod.keep_version)`(secret_id, version)`,
-where `version` is the version about to be distributed. Every round asks,
-whether the application started it with `ProtectSecret` or the library did
-(the pair-completion publish, and the publish when a `NoKeys` helper's
-fingerprint is confirmed), and every
-helper in the round receives the same answer. An answer equal to or greater
-than `version` fails the round with `SharingError::InvalidKeepVersion`
-(`invalid_keep_version`, code 67) before anything is sent; a helper that
-receives one refuses the request with `FORMAT_ERROR` and stores nothing.
+The library chooses it, once per sharing round and before anything is sent,
+and every helper in the round receives the same value: the newest older
+version whose round did not fall short of its threshold, or `0` when every
+older round did. A closed sharing round keeps its state-store row with its
+outcome (`threshold_met`) for this, so a state store must save that field back
+as it received it. A version with no closed round is kept too: its round may
+still be open, or another replica member published it, or recovery restored
+it, and any of those may be the version the secret recovers from. A helper
+that receives a `keepVersion` equal to or greater than the version being
+shared refuses the request with `FORMAT_ERROR` and stores nothing.
 
-Return the last version that is valid: the newest one whose
-`SharingComplete` reported `threshold_met`. The version being sent has not
-committed yet when `keep_version` is asked, and its round may never reach
-threshold, so the last committed version must stay. Only the application
-knows which versions committed; nothing in the stores records it.
-
-For example, an owner with seven helpers:
+For example, an owner with seven helpers and threshold four:
 
 1. Sends v1 with `keepVersion = 0`. Every helper stores it and answers.
-2. Sends v2 with `keepVersion = 1`. Only three helpers answer, so v2 never
-   reaches threshold. Those three hold v1 and v2.
+2. Sends v2 with `keepVersion = 1`. Only three helpers answer, so v2's round
+   closes short of its threshold. Those three hold v1 and v2.
 3. Sends v3 with `keepVersion = 1`, since v1 is still the last valid version.
    Every helper answers. The three that hold v2 delete it; the other four
    hold only v1, which they keep. Every helper ends with v1 and v3.
 
-A version whose round is still open when the next one starts is deleted from
-every helper that stores the next one, unless it is the version returned. A
-helper that receives a request older than the latest version it holds on the
-channel never deletes a newer share: a version it still holds is an identical
-re-send whose `keepVersion` is ignored, and one it does not hold is ignored as
-`MessageIgnored` with `IgnoreReason::Superseded`, unanswered, so a version
-already deleted is not stored again.
+A helper that receives a request older than the latest version it holds on
+the channel never deletes a newer share: a version it still holds is an
+identical re-send whose `keepVersion` is ignored, and one it does not hold is
+ignored as `MessageIgnored` with `IgnoreReason::Superseded`, unanswered, so a
+version already deleted is not stored again. Replica pushes never use a
+`keepVersion`, and a replica Destination never deletes a version because of
+one.
 
-A replica member publishing as the source cannot tell which versions it
-mirrored had committed on the previous source. Returning the newest version it
-mirrored is the closest it can get. Replica pushes never consult
-`keep_version`, and a replica Destination never deletes a version because of
-it.
-
-The answer governs this device's own rows too. When a helper confirms the
+The value governs this device's own rows too. When a helper confirms the
 round, the library deletes, through `remove_versions`, this device's proofs
-for that channel other than the confirmed version and the returned one,
-since the helper has deleted those shares. A helper that rejects the round
-keeps its older versions, and so does this device.
+for that channel other than the confirmed version and the kept one, since the
+helper has deleted those shares. A helper that rejects the round keeps its
+older versions, and so does this device.
 
 ### Transport: try the endpoints, deliver once
 
@@ -2241,7 +2229,7 @@ queue, custom relay, …).
 > on a build-dependency and pass `descriptor::transport_descriptor()` to
 > `compile_fds`; the [`derec-proto`
 > README](https://docs.rs/crate/derec-proto/latest) has the full recipe and
-> `smoke-tests/grpc` is a complete worked reference. No `.proto` file or
+> `e2e-tests/grpc` is a complete worked reference. No `.proto` file or
 > include path is involved. New transports can be added by extending the
 > protobuf enum.
 

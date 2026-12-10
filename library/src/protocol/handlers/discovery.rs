@@ -220,7 +220,10 @@ pub(in crate::protocol) fn failure_response(
         timestamp: Some(current_timestamp()),
         // Answer on the path the request arrived on: a member asking gets a
         // member's answer, a helper exchange stays helper-bound.
-        replica_id: local.replica_id.filter(|_| request.replica_id.is_some()),
+        replica_id: local
+            .replica_id
+            .filter(|_| request.replica_id.is_some())
+            .map(u64::from),
     })
 }
 
