@@ -110,7 +110,7 @@ async fn on_request<S: StoreSet>(
         timestamp: Some(timestamp),
         secret_id: local.secret_id,
         version: request.version,
-        replica_id: local.replica_id,
+        replica_id: local.replica_id.map(ReplicaId::get),
     };
 
     let envelope = DeRecMessageBuilder::channel()
@@ -127,7 +127,7 @@ async fn on_request<S: StoreSet>(
     // reply-to at all.
     let reply_to = filter_reply_to(local.policy, &reply_to_owned(request));
     let endpoint = if reply_to.is_empty() {
-        member.transports.clone()
+        member.transports.to_vec()
     } else {
         reply_to
     };
@@ -166,7 +166,7 @@ async fn on_response<S: StoreSet>(
         stores,
         local,
         arrived_on,
-        from.0,
+        from.get(),
         response.secret_id,
         response.version,
         &response.committed_de_rec_share,

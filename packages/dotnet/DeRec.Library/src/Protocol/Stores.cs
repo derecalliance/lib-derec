@@ -520,6 +520,13 @@ public interface IShareStore
     /// channel other than the incoming one and <c>keepVersion</c> is removed.
     /// Shares under other channels or partitions must be left untouched.
     /// </para>
+    /// <para>
+    /// An owner uses it the same way on its own rows: once a helper confirms
+    /// a version, the owner removes its rows for that channel other than the
+    /// confirmed version and the round's <c>keepVersion</c>, since the helper
+    /// no longer holds them. The library chooses <c>keepVersion</c>: the
+    /// newest older version whose round did not fall short of its threshold.
+    /// </para>
     /// </summary>
     void RemoveVersions(ulong secretId, ulong channelId, uint[] versions);
 
@@ -534,35 +541,6 @@ public interface IShareStore
     /// delete them in one statement or transaction should.
     /// </remarks>
     void RemoveVersionsMany(ulong secretId, IReadOnlyList<(ulong ChannelId, uint[] Versions)> entries);
-    /// <summary>
-    /// Owner only: the one older version every helper keeps after the owner
-    /// distributes <paramref name="version"/>. Called once per sharing
-    /// round, before anything is sent, including the rounds the library
-    /// starts itself; the answer becomes <c>keepVersion</c> for every helper.
-    /// <para>
-    /// A helper that stores <paramref name="version"/> keeps it and the
-    /// returned version, and removes every other version it holds. Return
-    /// <c>0</c> to keep no other version. An answer equal to or greater than
-    /// <paramref name="version"/> fails the round with
-    /// <see cref="DeRecCode.InvalidKeepVersion"/> before anything is
-    /// sent.
-    /// </para>
-    /// <para>
-    /// Return the last version that is valid: the newest one whose
-    /// <see cref="SharingCompleteEvent"/> reported <c>ThresholdMet</c>. If
-    /// <paramref name="version"/> never reaches threshold, that version is
-    /// what the secret recovers from, so helpers must still hold it. A
-    /// version whose round is still open is removed from every helper that
-    /// stores <paramref name="version"/>, unless it is the one returned here.
-    /// </para>
-    /// <para>
-    /// The answer also governs this store's owner-side rows: when a helper
-    /// confirms <paramref name="version"/>, the library removes this
-    /// device's rows for that channel other than <paramref name="version"/>
-    /// and the returned version through <see cref="RemoveVersions"/>.
-    /// </para>
-    /// </summary>
-    uint KeepVersion(ulong secretId, uint version);
     /// <summary>
     /// Records that the helper has seen a verification challenge for the
     /// share at <c>(secretId, channelId, version)</c>, called once per
@@ -828,6 +806,13 @@ public sealed record StateKey(StateKind Kind, ulong? ChannelId, ulong? SecretId,
 /// <see cref="StateKind.SharingRound"/>). A row without it is judged against
 /// the builder's threshold.
 /// </param>
+/// <param name="ThresholdMet">
+/// The round's outcome (only for <see cref="StateKind.SharingRound"/>): null
+/// while the round is open, and once it closes whether its confirmed Helpers
+/// held the threshold. A closed round keeps its row so the library can
+/// choose the <c>keepVersion</c> of later rounds; saving it back without
+/// this field would reopen the round.
+/// </param>
 /// <param name="DropOnRejection">
 /// <c>true</c> on a pending unpair whose channel is dropped whatever the
 /// Helper answers (only for <see cref="StateKind.PendingUnpair"/>). Null when
@@ -856,6 +841,7 @@ public sealed record StateItem(
     ulong[]? ShareChannels = null,
     uint? KeepVersion = null,
     uint? Threshold = null,
+    bool? ThresholdMet = null,
     bool? DropOnRejection = null)
 {
     public StateKey Key() => Kind switch
@@ -897,9 +883,11 @@ public sealed record StateItem(
         ulong[]? syncedReplicas = null,
         ulong[]? behindReplicas = null,
         uint? keepVersion = null,
-        uint? threshold = null) =>
+        uint? threshold = null,
+        bool? thresholdMet = null) =>
         new(StateKind.SharingRound, null, null, version, startedAt, null, null, pending, confirmed, failed,
-            pendingReplicas, syncedReplicas, behindReplicas, KeepVersion: keepVersion, Threshold: threshold);
+            pendingReplicas, syncedReplicas, behindReplicas, KeepVersion: keepVersion, Threshold: threshold,
+            ThresholdMet: thresholdMet);
     public static StateItem PendingReplicaDiscovery(
         uint localVersion,
         ulong[] pendingReplicas,

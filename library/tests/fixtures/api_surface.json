@@ -671,20 +671,6 @@
           ]
         },
         {
-          "rust": "keep_version",
-          "dotnet": "KeepVersion",
-          "go": "KeepVersion",
-          "ts": "keepVersion",
-          "rust_params": [
-            "secret_id",
-            "version"
-          ],
-          "params": [
-            "secret_id",
-            "version"
-          ]
-        },
-        {
           "rust": "record_verification",
           "dotnet": "RecordVerification",
           "go": "RecordVerification",

@@ -117,10 +117,11 @@ impl Rig {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: OWNER_URI.to_owned(),
                         protocol: derec_proto::Protocol::Https as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     peer_role,
                     status: ChannelStatus::Paired,

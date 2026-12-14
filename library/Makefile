@@ -16,17 +16,23 @@
 # Internal targets are prefixed `_` to keep them out of the tab-completion a
 # developer sees; nothing outside this file should depend on them.
 
-.PHONY: all check-descriptor _preflight _lint _docs _test-rust _build _packages \
-        _test-packaging _test-native _test-js _smoke _smoke-rust _verify-versions
+.PHONY: all check-descriptor _preflight _lint _docs _test-rust _test-plugins _build _packages \
+        _test-packaging _test-native _test-js _e2e _e2e-rust _verify-versions
 
 ROOT := ..
 VERSION := $(shell $(ROOT)/scripts/get-version.sh)
+
+# Postgres for the sqlx plugin's tests and e2e suite, started from
+# e2e-tests/postgres-sqlx/docker-compose.yml. Override either on the command
+# line to point the runs at another server.
+PG_SQLX_PORT ?= 15433
+PG_SQLX_URL ?= postgres://postgres:postgres@localhost:$(PG_SQLX_PORT)/derec_test
 
 define section
 	@printf '\n\033[1m── %s\033[0m\n' $(1)
 endef
 
-all: _preflight _lint _docs _test-rust _smoke-rust _build _packages _test-packaging _test-native _test-js _smoke check-descriptor _verify-versions
+all: _preflight _lint _docs _test-rust _test-plugins _e2e-rust _build _packages _test-packaging _test-native _test-js _e2e check-descriptor _verify-versions
 	$(call section,"Release build complete")
 	@printf 'Every package built and verified at version %s.\n' '$(VERSION)'
 	@printf 'Staged for publication:\n'
@@ -47,7 +53,7 @@ _preflight:
 	done
 	@test -n "$$ANDROID_NDK_HOME" || { echo "ANDROID_NDK_HOME is not set" >&2; exit 1; }
 	@test -d "$$ANDROID_NDK_HOME" || { echo "ANDROID_NDK_HOME does not exist: $$ANDROID_NDK_HOME" >&2; exit 1; }
-	@docker info >/dev/null 2>&1 || { echo "docker daemon is not running (needed by the Postgres smoke suite)" >&2; exit 1; }
+	@docker info >/dev/null 2>&1 || { echo "docker daemon is not running (needed by the Postgres e2e suite)" >&2; exit 1; }
 	@test -n '$(VERSION)' || { echo "scripts/get-version.sh produced no version" >&2; exit 1; }
 	@echo "tools present; building version $(VERSION)"
 
@@ -61,13 +67,14 @@ _lint:
 	cargo clippy -p derec-library --target wasm32-unknown-unknown -- -D warnings
 	cargo clippy -p derec-interop --target wasm32-unknown-unknown -- -D warnings
 	cargo shear
-	# The SQL smoke crates and the compatibility tests are their own Cargo
+	# The SQL e2e crates and the compatibility tests are their own Cargo
 	# projects, outside the workspace, so the runs above do not reach them.
-	cd $(ROOT)/smoke-tests/sqlite && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo shear
-	cd $(ROOT)/smoke-tests/postgres && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo shear
+	cd $(ROOT)/e2e-tests/sqlite && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo shear
+	cd $(ROOT)/e2e-tests/postgres && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo shear
+	cd $(ROOT)/e2e-tests/postgres-sqlx && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo shear
 	cd $(ROOT)/compat-tests && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings
 
-# Five crates publish to docs.rs, so a broken intra-doc link is as public as
+# Six crates publish to docs.rs, so a broken intra-doc link is as public as
 # a broken API. `-D warnings` makes rustdoc's lints fail the build the way
 # clippy's already do.
 #
@@ -85,7 +92,7 @@ _lint:
 #                    never runs for that target incidentally.
 #
 # Scoped to `-p derec-library` for wasm32: the workspace also holds a host-only
-# smoke-test binary that does not build for that target.
+# e2e-test binary that does not build for that target.
 _docs:
 	$(call section,"Documentation")
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
@@ -113,20 +120,30 @@ _test-rust:
 # releases share package names with the in-tree crates.
 	cd $(ROOT)/compat-tests && cargo test
 
-# The Rust smoke suites are binaries: `cargo test` compiles them and runs
+# Storage plugins run against a real Postgres in a throwaway container, torn
+# down whether the tests pass or not.
+_test-plugins:
+	$(call section,"Storage plugins")
+	cd $(ROOT)/e2e-tests/postgres-sqlx && PG_SQLX_PORT=$(PG_SQLX_PORT) docker compose up -d --wait && \
+	  { (cd $(abspath $(ROOT)) && DATABASE_URL=$(PG_SQLX_URL) cargo test -p derec-postgres-sqlx); rc=$$?; docker compose down; exit $$rc; }
+
+# The Rust e2e suites are binaries: `cargo test` compiles them and runs
 # zero tests, so only `cargo run` exercises them. The SQL crates are outside
 # the workspace and need their own runs. Postgres runs in a throwaway
 # container (tmpfs data dir), torn down whether the suite passes or not.
-_smoke-rust:
-	$(call section,"Rust binding smoke")
-	cd $(ROOT) && cargo run -p derec-rust-binding-smoke-test
-	$(call section,"gRPC transport smoke")
-	cd $(ROOT) && cargo run -p derec-grpc-transport-smoke-test
-	$(call section,"SQLite smoke")
-	cd $(ROOT)/smoke-tests/sqlite && cargo run
-	$(call section,"Postgres smoke")
-	cd $(ROOT)/smoke-tests/postgres && docker compose up -d --wait && \
+_e2e-rust:
+	$(call section,"Rust binding e2e")
+	cd $(ROOT) && cargo run -p derec-rust-e2e-test
+	$(call section,"gRPC transport e2e")
+	cd $(ROOT) && cargo run -p derec-grpc-transport-e2e-test
+	$(call section,"SQLite e2e")
+	cd $(ROOT)/e2e-tests/sqlite && cargo run
+	$(call section,"Postgres e2e")
+	cd $(ROOT)/e2e-tests/postgres && docker compose up -d --wait && \
 	  { cargo run; rc=$$?; docker compose down; exit $$rc; }
+	$(call section,"Postgres (sqlx plugin) e2e")
+	cd $(ROOT)/e2e-tests/postgres-sqlx && PG_SQLX_PORT=$(PG_SQLX_PORT) docker compose up -d --wait && \
+	  { DATABASE_URL=$(PG_SQLX_URL) cargo run; rc=$$?; docker compose down; exit $$rc; }
 
 _build:
 	$(call section,"Native build")
@@ -166,19 +183,19 @@ _test-native: _packages
 	# file Go's build graph does not see, so a cached run can report a stale
 	# pass after the fixture changes underneath it.
 	cd $(ROOT)/packages/go && CGO_ENABLED=0 go test -count=1 ./...
-	$(call section,"Go binding smoke")
-	cd $(ROOT)/smoke-tests/go && CGO_ENABLED=0 go run .
+	$(call section,"Go binding e2e")
+	cd $(ROOT)/e2e-tests/go && CGO_ENABLED=0 go run .
 	$(call section,"C++ tests")
 	$(ROOT)/packages/react-native/cpp/tests/run_tests.sh
-	$(call section,".NET binding smoke")
-	cd $(ROOT)/smoke-tests/dotnet && dotnet run --configuration Release
-	$(call section,"Node.js binding smoke")
-	cd $(ROOT)/smoke-tests/nodejs && ./run_test.sh
-	$(call section,"Web binding smoke")
+	$(call section,".NET binding e2e")
+	cd $(ROOT)/e2e-tests/dotnet && dotnet run --configuration Release
+	$(call section,"Node.js binding e2e")
+	cd $(ROOT)/e2e-tests/nodejs && ./run_test.sh
+	$(call section,"Web binding e2e")
 	# Headless Chromium against a served build: the page fetches the `.wasm`
 	# over HTTP and runs as an ES module, the path an application takes. The
 	# first run downloads the browser.
-	$(ROOT)/smoke-tests/web/run_test.sh
+	$(ROOT)/e2e-tests/web/run_test.sh
 
 _test-js: _packages
 	$(call section,"TypeScript tests")
@@ -188,9 +205,9 @@ _test-js: _packages
 # that has not run against a real JSI runtime has not been tested, and every
 # defect the React Native binding shipped with was invisible to every other
 # suite here.
-_smoke: _test-native _test-js
-	$(call section,"On-device smoke tests")
-	$(ROOT)/smoke-tests/react-native/run_test.sh
+_e2e: _test-native _test-js
+	$(call section,"On-device e2e tests")
+	$(ROOT)/e2e-tests/react-native/run_test.sh
 
 # The last thing standing between a green build and a wrong publish: every
 # staged artifact, and every version the crates pin each other by, must report

@@ -20,7 +20,7 @@ lib-derec/
 ├── types          # Data types and store/transport traits shared by every layer
 ├── primitives     # Stateless producers and readers for every protocol message
 ├── library        # Main SDK used by applications
-├── smoke-tests/      # Example bindings and integration samples
+├── e2e-tests/      # Example bindings and integration samples
 ```
 
 Crate responsibilities:

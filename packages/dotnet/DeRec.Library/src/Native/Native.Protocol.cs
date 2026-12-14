@@ -169,11 +169,6 @@ internal static class Protocol
         IntPtr userData, ulong secretId, IntPtr entries, UIntPtr entriesLen);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    internal delegate int ShareStoreKeepVersionDelegate(
-        IntPtr userData, ulong secretId, uint version,
-        out uint outVersion);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int ShareStoreRecordVerificationDelegate(
         IntPtr userData, ulong secretId, ulong channelId, uint version);
 
@@ -190,7 +185,6 @@ internal static class Protocol
         public IntPtr RemoveChannel;
         public IntPtr RemoveVersions;
         public IntPtr RemoveVersionsMany;
-        public IntPtr KeepVersion;
         public IntPtr RecordVerification;
         public IntPtr FreeBuffer;
     }

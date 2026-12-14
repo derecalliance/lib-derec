@@ -13,9 +13,7 @@ use crate::extensions::advertised_endpoints::reply_to_owned;
 use crate::extensions::channel_store::{ChannelStoreExt as _, send_channel_message};
 use crate::extensions::message_body::{MessageBodyExt as _, Route};
 use crate::extensions::secret_store::SecretStoreExt as _;
-use crate::primitives::sharing::request::{
-    SHARE_ALGORITHM_REPLICA_SECRET, SplitResult, validate_keep_version,
-};
+use crate::primitives::sharing::request::{SHARE_ALGORITHM_REPLICA_SECRET, SplitResult};
 use crate::protocol::context::{Exchange, Local, Round};
 use crate::protocol::error::RefusalReply;
 use crate::protocol::keychain::KeyRingChain;
@@ -25,10 +23,11 @@ use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::secret::encode_secret;
 use crate::protocol::types::{
     ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter,
-    ReplicaInfo, ReplicaMember, ReplicaSecretPayload, Replicas, UserSecrets,
+    ReplicaInfo, ReplicaMember, ReplicaSecretPayload, Replicas, StateItem, StateKind, UserSecrets,
 };
 use crate::protocol::{
-    ChannelKey, DeRecChannelStore, DeRecShareStore, DeRecTransport, DeRecUserSecretStore, KeyRing,
+    ChannelKey, DeRecChannelStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
+    DeRecUserSecretStore, KeyRing,
 };
 use crate::types::ReplicaId;
 use crate::{
@@ -48,7 +47,7 @@ use derec_proto::{
     StoreShareRequestMessage, StoreShareResponseMessage, TransportProtocol,
 };
 use prost::Message;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg_attr(
     feature = "logging",
@@ -313,7 +312,7 @@ async fn save_snapshot<S: StoreSet>(
                 version: plan.version,
                 secrets,
                 description,
-                author_replica_id: local.replica_id,
+                author_replica_id: local.replica_id.map(u64::from),
                 threshold: plan.recorded_threshold,
             },
         )
@@ -369,7 +368,7 @@ async fn load_replica_group<S: StoreSet>(
         .channels
         .replicas_matching(secret_id, ReplicaFilter::default())
         .await?;
-    stamp_own_row(local, &mut roster);
+    stamp_own_row(local, &mut roster)?;
     let channel = group_channel_of(local, &roster)?;
     let ring = match channel {
         Some(channel_id) => Some(
@@ -399,7 +398,7 @@ async fn load_replica_group<S: StoreSet>(
 fn group_follows_rotation(local: &Local<'_>, roster: &[ReplicaMember]) -> bool {
     roster
         .iter()
-        .filter(|member| Some(member.replica_id.0) != local.replica_id)
+        .filter(|member| Some(member.replica_id.get()) != local.replica_id.map(u64::from))
         .all(|member| PeerCapabilities::from(&member.communication_info).follows_rotation())
 }
 
@@ -591,7 +590,7 @@ async fn commit_and_send<S: StoreSet>(
             &built.secret,
             built.split_result.as_ref(),
             plan.version,
-            local.replica_id,
+            local.replica_id.map(u64::from),
         );
         let replica_results = distribute_composite_to_destinations(
             stores,
@@ -1093,7 +1092,7 @@ pub(in crate::protocol) fn failure_response(
         timestamp: Some(current_timestamp()),
         // Mirror the request's audience: only a replica-bound request is
         // rejected by a replica, and only then is a writer identity due.
-        replica_id: request.replica_id.and(local.replica_id),
+        replica_id: request.replica_id.and(local.replica_id.map(u64::from)),
     })
 }
 
@@ -1350,7 +1349,7 @@ pub(in crate::protocol) fn build_secret(
         .iter()
         .map(|(channel, ring)| HelperInfo {
             channel_id: channel.channel_id.0,
-            transports: channel.transports.clone(),
+            transports: channel.transports.to_vec(),
             shared_key: ring.current().key().as_bytes().to_vec(),
             communication_info: roster_communication_info(&channel.communication_info),
             weight: channel.weight,
@@ -1381,7 +1380,7 @@ fn group_channel_of(local: &Local<'_>, roster: &[ReplicaMember]) -> Result<Optio
         return Ok(None);
     }
     let own = local.replica_id.ok_or(Error::ReplicaIdNotConfigured)?;
-    if let Some(member) = roster.iter().find(|m| m.replica_id.0 == own) {
+    if let Some(member) = roster.iter().find(|m| m.replica_id == own) {
         return Ok(Some(member.channel_id));
     }
     if roster.iter().all(|m| m.status == ChannelStatus::Pending) {
@@ -1398,17 +1397,18 @@ fn group_channel_of(local: &Local<'_>, roster: &[ReplicaMember]) -> Result<Optio
 /// advertised, but the stored own row only records what was current when it
 /// was written. Stamping it here is what lets a roster name, and reach, the
 /// device that published it.
-fn stamp_own_row(local: &Local<'_>, roster: &mut [ReplicaMember]) {
+fn stamp_own_row(local: &Local<'_>, roster: &mut [ReplicaMember]) -> Result<()> {
     let Some(own) = local.replica_id else {
-        return;
+        return Ok(());
     };
-    if let Some(member) = roster.iter_mut().find(|m| m.replica_id.0 == own) {
-        member.transports = local.own_transports.to_vec();
+    if let Some(member) = roster.iter_mut().find(|m| m.replica_id == own) {
+        member.transports = local.own_endpoints()?;
         member.communication_info = own_communication_info(local);
         member
             .communication_info
             .extend(HashMap::from(local.advertisement()));
     }
+    Ok(())
 }
 
 /// Project the group onto the wire roster.
@@ -1431,8 +1431,8 @@ fn build_replicas(
         // recipient.
         .filter(|member| member.status == ChannelStatus::Paired)
         .map(|member| ReplicaInfo {
-            replica_id: member.replica_id.0,
-            transports: member.transports.clone(),
+            replica_id: member.replica_id.get(),
+            transports: member.transports.to_vec(),
             role: member.role as i32,
             communication_info: roster_communication_info(&member.communication_info),
         })
@@ -1485,18 +1485,40 @@ fn wrap_for_helper_split(secret: &Secret, threshold: usize) -> Vec<u8> {
 }
 
 /// The `keepVersion` every Helper receives in the round distributing
-/// `version`: the share store's
-/// [`keep_version`](crate::protocol::DeRecShareStore::keep_version), refused
-/// with [`SharingError::InvalidKeepVersion`]
-/// when it is not below `version` and not `0`.
+/// `version`: the newest older version whose round did not fall short of its
+/// threshold, or `0` when every older round did.
+///
+/// A version with no closed round here is kept too: its round is still open
+/// and may yet meet its threshold, or another replica member published it,
+/// or recovery restored it. Any of those may be the version the secret
+/// recovers from, and keeping an older one instead would let every Helper
+/// that stores `version` delete it.
 async fn resolve_keep_version<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     secret_id: u64,
     version: u32,
 ) -> Result<u32> {
-    let keep_version = stores.shares.keep_version(secret_id, version).await?;
-    validate_keep_version(keep_version, version).map_err(Error::from)?;
-    Ok(keep_version)
+    let fell_short: HashSet<u32> = stores
+        .state
+        .load_all(secret_id, StateKind::SharingRound)
+        .await?
+        .into_iter()
+        .filter_map(|item| match item {
+            StateItem::SharingRound(round) if round.threshold_met == Some(false) => {
+                Some(round.version)
+            }
+            _ => None,
+        })
+        .collect();
+    Ok(keep_version(version, &fell_short))
+}
+
+/// The newest version below `version` not in `fell_short`, or `0`.
+fn keep_version(version: u32, fell_short: &HashSet<u32>) -> u32 {
+    (1..version)
+        .rev()
+        .find(|candidate| !fell_short.contains(candidate))
+        .unwrap_or(0)
 }
 
 #[cfg_attr(feature = "logging", tracing::instrument(skip_all, fields(trace_id = round.trace_id, secret_id = local.secret_id)))]
@@ -1761,7 +1783,7 @@ async fn dispatch_composite_to_destination<S: StoreSet>(
         timestamp: Some(timestamp),
         secret_id: local.secret_id,
         reply_to_transports,
-        replica_id: local.replica_id,
+        replica_id: local.replica_id.map(u64::from),
     };
 
     let envelope_bytes = DeRecMessageBuilder::channel()
@@ -2410,10 +2432,11 @@ mod tests {
                 secret_id,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id,
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: "https://owner.example".to_owned(),
                         protocol: Protocol::Https as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -3088,7 +3111,7 @@ mod invalid_share_tests {
                 HELPER_SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![owner_endpoint()],
+                    transports: owner_endpoint().into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: now_secs(),
@@ -3602,7 +3625,7 @@ mod sealed_action_tests {
                     HELPER_SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: other,
-                        transports: vec![owner_endpoint()],
+                        transports: owner_endpoint().into(),
                         communication_info: HashMap::new(),
                         status: ChannelStatus::Paired,
                         created_at: now_secs(),
@@ -3742,18 +3765,20 @@ mod refused_reply_to_tests {
 #[cfg(test)]
 mod owner_keep_version_tests {
     use super::SharingRoundResult;
-    use crate::SharingError;
+    use crate::Result;
     use crate::primitives::sharing::request;
     use crate::protocol::context::{Exchange, Round};
     use crate::protocol::tests::{LocalFixture, StoreRig, run_async};
     use crate::protocol::types::{
-        ChannelRecord, ChannelStatus, HelperChannel, SecretValue, UserSecret, UserSecrets,
+        ChannelRecord, ChannelStatus, HelperChannel, SecretValue, SharingRoundState, StateItem,
+        UserSecret, UserSecrets,
     };
-    use crate::protocol::{DeRecChannelStore, DeRecSecretStore, DeRecUserSecretStore};
+    use crate::protocol::{
+        DeRecChannelStore, DeRecSecretStore, DeRecStateStore, DeRecUserSecretStore,
+    };
     use crate::types::{ChannelId, SharedKey};
-    use crate::{Error, Result};
     use derec_proto::{Protocol, SenderKind, StoreShareRequestMessage, TransportProtocol};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     const OWNER_SECRET_ID: u64 = 0x0E;
     const HELPER_SECRET_ID: u64 = 0x4E;
@@ -3786,7 +3811,7 @@ mod owner_keep_version_tests {
                     OWNER_SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(channel),
-                        transports: vec![endpoint(channel)],
+                        transports: endpoint(channel).into(),
                         communication_info: HashMap::new(),
                         status: ChannelStatus::Paired,
                         created_at: 0,
@@ -3878,77 +3903,19 @@ mod owner_keep_version_tests {
         requests.into_iter().map(|(_, r)| r.keep_version).collect()
     }
 
-    /// The application's `keepVersion` reaches every Helper in the round;
-    /// the store is asked once, not once per Helper.
+    /// Every Helper in the round gets the same `keepVersion`. v4 has no
+    /// recorded outcome here, so it may be the version the secret recovers
+    /// from and is kept.
     #[test]
-    fn the_app_keep_version_goes_to_every_helper() {
+    fn the_keep_version_goes_to_every_helper() {
         run_async(async {
             let mut rig = owner_rig().await;
             seed_latest_version(&mut rig, 4).await;
-            *rig.shares.keep.lock().unwrap() = Some(2);
 
             assert_eq!(publish(&mut rig).await, 5);
 
-            assert_eq!(sent_keep_versions(&rig), vec![2; HELPERS.len()]);
-            assert_eq!(
-                *rig.shares.keep_version_calls.lock().unwrap(),
-                vec![(OWNER_SECRET_ID, 5)]
-            );
+            assert_eq!(sent_keep_versions(&rig), vec![4; HELPERS.len()]);
         });
-    }
-
-    /// `0` goes out as is: the Helpers keep only the version being sent.
-    #[test]
-    fn a_zero_keep_version_goes_to_every_helper() {
-        run_async(async {
-            let mut rig = owner_rig().await;
-            seed_latest_version(&mut rig, 4).await;
-            *rig.shares.keep.lock().unwrap() = Some(0);
-
-            publish(&mut rig).await;
-
-            assert_eq!(sent_keep_versions(&rig), vec![0; HELPERS.len()]);
-        });
-    }
-
-    /// A `keepVersion` equal to or above the version being sent fails the
-    /// round before any Helper is written to, and leaves the snapshot as it
-    /// was.
-    #[test]
-    fn a_keep_version_not_below_the_new_version_fails_the_round() {
-        for keep_version in [5, 6] {
-            run_async(async {
-                let mut rig = owner_rig().await;
-                seed_latest_version(&mut rig, 4).await;
-                *rig.shares.keep.lock().unwrap() = Some(keep_version);
-
-                let err = try_publish(&mut rig)
-                    .await
-                    .err()
-                    .expect("the round is refused");
-
-                assert!(
-                    matches!(
-                        err,
-                        Error::Sharing(
-                            SharingError::InvalidKeepVersion {
-                                keep_version: k,
-                                version: 5,
-                            }
-                        ) if k == keep_version
-                    ),
-                    "{err:?}"
-                );
-                assert!(rig.transport.sent.lock().unwrap().is_empty());
-                let snapshot = rig
-                    .user_secrets
-                    .load_latest(OWNER_SECRET_ID)
-                    .await
-                    .unwrap()
-                    .expect("the seeded snapshot is kept");
-                assert_eq!(snapshot.version, 4);
-            });
-        }
     }
 
     async fn helper_rig(channel: u64) -> StoreRig {
@@ -3958,10 +3925,11 @@ mod owner_keep_version_tests {
                 HELPER_SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: ChannelId(channel),
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: "https://owner.example".to_owned(),
                         protocol: Protocol::Https as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -4004,6 +3972,30 @@ mod owner_keep_version_tests {
         }
     }
 
+    /// Record `version`'s round as closed, with `threshold_met` as its
+    /// outcome.
+    async fn close_round(rig: &mut StoreRig, version: u32, threshold_met: bool) {
+        rig.state
+            .save(
+                OWNER_SECRET_ID,
+                StateItem::SharingRound(Box::new(SharingRoundState {
+                    version,
+                    pending: HashSet::new(),
+                    confirmed: HashSet::new(),
+                    failed: HashSet::new(),
+                    pending_replicas: HashSet::new(),
+                    synced_replicas: HashSet::new(),
+                    behind_replicas: HashSet::new(),
+                    started_at: 0,
+                    keep_version: None,
+                    threshold: None,
+                    threshold_met: Some(threshold_met),
+                })),
+            )
+            .await
+            .expect("round outcome saved");
+    }
+
     fn held_versions(rig: &StoreRig) -> Vec<u32> {
         let mut versions: Vec<u32> = rig
             .shares
@@ -4030,15 +4022,14 @@ mod owner_keep_version_tests {
                 helpers.push((channel, helper_rig(channel).await));
             }
 
-            *owner.shares.keep.lock().unwrap() = Some(0);
             assert_eq!(publish(&mut owner).await, 1);
             deliver(&owner, &mut helpers).await;
 
-            *owner.shares.keep.lock().unwrap() = Some(1);
             assert_eq!(publish(&mut owner).await, 2);
             deliver_to(&owner, &mut helpers, &HELPERS[..1]).await;
             assert_eq!(held_versions(&helpers[0].1), vec![1, 2]);
             assert_eq!(held_versions(&helpers[1].1), vec![1]);
+            close_round(&mut owner, 2, false).await;
 
             assert_eq!(publish(&mut owner).await, 3);
             deliver(&owner, &mut helpers).await;
@@ -4127,8 +4118,8 @@ mod group_conformance_tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP_CHANNEL,
-                    replica_id: ReplicaId(replica_id),
-                    transports: vec![endpoint(uri)],
+                    replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                    transports: endpoint(uri).into(),
                     communication_info: HashMap::new(),
                     role,
                     status: ChannelStatus::Paired,
@@ -4190,7 +4181,7 @@ mod group_conformance_tests {
                 .await
                 .expect("targets load");
 
-            let ids: Vec<u64> = targets.iter().map(|(m, _)| m.replica_id.0).collect();
+            let ids: Vec<u64> = targets.iter().map(|(m, _)| m.replica_id.get()).collect();
             assert_eq!(
                 ids.len(),
                 2,
@@ -4237,8 +4228,8 @@ mod group_conformance_tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: PAIRING,
-                        replica_id: ReplicaId(1003),
-                        transports: vec![endpoint("https://alice-3")],
+                        replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                        transports: endpoint("https://alice-3").into(),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Destination,
                         status: ChannelStatus::Paired,
@@ -4282,7 +4273,7 @@ mod group_conformance_tests {
                         SECRET_ID,
                         crate::protocol::types::ChannelQuery::Replica {
                             channel_id: PAIRING,
-                            replica_id: ReplicaId(1003),
+                            replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
                         },
                     )
                     .await
@@ -4453,8 +4444,8 @@ mod group_conformance_tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: ChannelId(7001),
-                        replica_id: ReplicaId(1003),
-                        transports: vec![endpoint("https://alice-3")],
+                        replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                        transports: endpoint("https://alice-3").into(),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Destination,
                         status: ChannelStatus::Paired,
@@ -4497,7 +4488,7 @@ mod group_conformance_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: HELPER_CHANNEL,
-                    transports: vec![endpoint("https://helper")],
+                    transports: endpoint("https://helper").into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -4625,8 +4616,8 @@ mod group_conformance_tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: GROUP_CHANNEL,
-                        replica_id: ReplicaId(1003),
-                        transports: vec![endpoint("https://alice-3")],
+                        replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                        transports: endpoint("https://alice-3").into(),
                         communication_info: HashMap::from([(
                             "name".to_owned(),
                             "Alice-3".to_owned(),
@@ -4765,15 +4756,19 @@ mod group_conformance_tests {
         local.key_rotation = KeyRotation::Preferred;
         let mut roster = vec![ReplicaMember {
             channel_id: GROUP_CHANNEL,
-            replica_id: ReplicaId(1002),
-            transports: Vec::new(),
+            replica_id: ReplicaId::new(1002).expect("non-zero replica id"),
+            transports: derec_proto::TransportProtocol {
+                uri: "https://peer.example".to_owned(),
+                protocol: derec_proto::Protocol::Https as i32,
+            }
+            .into(),
             communication_info: HashMap::new(),
             role: ReplicaRole::Source,
             status: ChannelStatus::Paired,
             created_at: 0,
             handover_channel: None,
         }];
-        super::stamp_own_row(&local, &mut roster);
+        super::stamp_own_row(&local, &mut roster).expect("own endpoints");
         let row = super::roster_communication_info(&roster[0].communication_info);
         assert_eq!(row["derec.key_rotation"], "enabled");
         assert_eq!(row["derec.protocol_version"], "1.0");
@@ -4798,7 +4793,7 @@ mod group_conformance_tests {
             };
             let helper = HelperChannel {
                 channel_id: ChannelId(77),
-                transports: vec![endpoint("https://helper")],
+                transports: endpoint("https://helper").into(),
                 communication_info: stored("Helper"),
                 peer_role: SenderKind::Helper,
                 status: ChannelStatus::Paired,
@@ -4807,8 +4802,8 @@ mod group_conformance_tests {
             };
             let member = ReplicaMember {
                 channel_id: GROUP_CHANNEL,
-                replica_id: ReplicaId(1002),
-                transports: vec![endpoint("https://alice-2")],
+                replica_id: ReplicaId::new(1002).expect("non-zero replica id"),
+                transports: endpoint("https://alice-2").into(),
                 communication_info: stored("Alice-2"),
                 role: ReplicaRole::Source,
                 status: ChannelStatus::Paired,
@@ -4851,8 +4846,8 @@ mod group_conformance_tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: ChannelId(5002),
-                    replica_id: ReplicaId(replica_id),
-                    transports: vec![endpoint("https://joiner")],
+                    replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                    transports: endpoint("https://joiner").into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Destination,
                     status: ChannelStatus::Pending,
@@ -5113,7 +5108,7 @@ pub(in crate::protocol) async fn build_catch_up_payload<S: StoreSet>(
         .channels
         .replicas_matching(secret_id, ReplicaFilter::default())
         .await?;
-    stamp_own_row(local, &mut roster);
+    stamp_own_row(local, &mut roster)?;
     let group_channel = group_channel_of(local, &roster)?;
     let group_key = match group_channel {
         Some(channel_id) => stores
@@ -5263,7 +5258,10 @@ pub(in crate::protocol) async fn hydrate_catch_up<S: StoreSet>(
     replica::hydrate(
         stores,
         local,
-        (arrived_on, ReplicaId(from_replica_id)),
+        (
+            arrived_on,
+            ReplicaId::new(from_replica_id).expect("non-zero replica id"),
+        ),
         version,
         &checked,
         String::new(),
@@ -5352,7 +5350,7 @@ mod weighted_round_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: ChannelId(ch),
-                    transports: vec![endpoint(ch)],
+                    transports: endpoint(ch).into(),
                     communication_info: rotating_info(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -5564,8 +5562,8 @@ mod weighted_round_tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: ChannelId(GROUP_CHANNEL),
-                        replica_id: ReplicaId(1002),
-                        transports: vec![endpoint(GROUP_CHANNEL)],
+                        replica_id: ReplicaId::new(1002).expect("non-zero replica id"),
+                        transports: endpoint(GROUP_CHANNEL).into(),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Destination,
                         status: ChannelStatus::Paired,
@@ -6057,7 +6055,7 @@ mod weighted_round_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: ChannelId(channel),
-                    transports: vec![endpoint(channel)],
+                    transports: endpoint(channel).into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Pending,
                     created_at: now_secs(),
@@ -6451,7 +6449,7 @@ mod weighted_round_tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(53),
-                        transports: vec![endpoint(53)],
+                        transports: endpoint(53).into(),
                         communication_info: HashMap::new(),
                         status: ChannelStatus::Pending,
                         created_at: now_secs(),
@@ -6656,11 +6654,12 @@ mod weighted_round_tests {
                         SECRET_ID,
                         ChannelRecord::Replica(ReplicaMember {
                             channel_id: ChannelId(GROUP),
-                            replica_id: ReplicaId(replica_id),
-                            transports: vec![TransportProtocol {
+                            replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                            transports: TransportProtocol {
                                 uri: uri.to_owned(),
                                 protocol: Protocol::Https as i32,
-                            }],
+                            }
+                            .into(),
                             communication_info: HashMap::new(),
                             role,
                             status: ChannelStatus::Paired,
@@ -7346,11 +7345,11 @@ mod weighted_round_tests {
         run_async(async {
             let mut rig = protocol_rig(&[51, 52, 53], 2).await;
             protect_at(&mut rig, &[], Some(2)).await.expect("v1");
-            *rig.shares.keep_version_error.lock().unwrap() = true;
+            *rig.protocol.state_store.fail_load_all.lock().unwrap() = true;
 
             let result = protect_at(&mut rig, &[], Some(3)).await;
 
-            assert!(result.is_err(), "the keep-version read fails the round");
+            assert!(result.is_err(), "the round-outcome read fails the round");
             let snapshot = rig
                 .user_secrets
                 .load_latest(SECRET_ID)
@@ -7521,7 +7520,11 @@ mod round_phase_tests {
         (
             HelperChannel {
                 channel_id: ChannelId(channel),
-                transports: Vec::new(),
+                transports: derec_proto::TransportProtocol {
+                    uri: "https://peer.example".to_owned(),
+                    protocol: derec_proto::Protocol::Https as i32,
+                }
+                .into(),
                 communication_info,
                 status: ChannelStatus::Paired,
                 created_at: 0,
@@ -7543,8 +7546,12 @@ mod round_phase_tests {
         (
             ReplicaMember {
                 channel_id: GROUP,
-                replica_id: ReplicaId(replica_id),
-                transports: Vec::new(),
+                replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                transports: derec_proto::TransportProtocol {
+                    uri: "https://peer.example".to_owned(),
+                    protocol: derec_proto::Protocol::Https as i32,
+                }
+                .into(),
                 communication_info,
                 role: ReplicaRole::Destination,
                 status: ChannelStatus::Paired,
@@ -7781,7 +7788,7 @@ mod round_phase_tests {
         let fixture = LocalFixture::new(SECRET_ID);
         let mut local = fixture.local();
         local.key_rotation = KeyRotation::Preferred;
-        local.replica_id = Some(1);
+        local.replica_id = crate::types::ReplicaId::new(1);
         let roster = [member_with(1, HashMap::new()).0, member(2).0];
         let mut helpers = vec![helper(5, 1)];
         let mut moved = Vec::new();

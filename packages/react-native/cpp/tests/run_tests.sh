@@ -37,8 +37,8 @@ for src in "$HERE"/*Test.cpp; do
   "$OUT/$name" || status=1
 done
 # `*JsiTest.cpp` exercise JSI marshalling against a host Hermes build
-# (`HERMES_DIR`, defaulting to the smoke app's CocoaPods `hermes-engine`).
-HERMES_DIR="${HERMES_DIR:-$ROOT/smoke-tests/react-native/ios/Pods/hermes-engine/destroot}"
+# (`HERMES_DIR`, defaulting to the e2e app's CocoaPods `hermes-engine`).
+HERMES_DIR="${HERMES_DIR:-$ROOT/e2e-tests/react-native/ios/Pods/hermes-engine/destroot}"
 HERMES_FW="$HERMES_DIR/Library/Frameworks/macosx"
 for src in "$HERE"/*JsiTest.cpp; do
   [[ -e "$src" ]] || continue

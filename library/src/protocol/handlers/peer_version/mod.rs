@@ -70,7 +70,7 @@ pub(super) async fn raise<S: StoreSet>(
 
     Ok(Some(DeRecEvent::PeerVersionChanged {
         channel_id,
-        replica_id: author.map(|replica_id| replica_id.0),
+        replica_id: author.map(|replica_id| replica_id.get()),
         from,
         to: seen,
     }))

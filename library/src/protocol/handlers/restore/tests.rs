@@ -410,7 +410,7 @@ async fn member_record(
             secret_id,
             ChannelQuery::Replica {
                 channel_id: ChannelId(channel_id),
-                replica_id: ReplicaId(replica_id),
+                replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
             },
         )
         .await
@@ -638,10 +638,11 @@ fn a_channel_at_a_skipped_helpers_id_is_neither_a_conflict_nor_wiped() {
             (secret_id, 12),
             HelperChannel {
                 channel_id: ChannelId(12),
-                transports: vec![TransportProtocol {
+                transports: TransportProtocol {
                     uri: "https://repaired.example".to_owned(),
                     protocol: 0,
-                }],
+                }
+                .into(),
                 communication_info: HashMap::new(),
                 status: ChannelStatus::Paired,
                 created_at: 1,
@@ -836,10 +837,11 @@ fn seed_recovery_channels_into(
             (secret_id, rcid),
             HelperChannel {
                 channel_id: ChannelId(rcid),
-                transports: vec![TransportProtocol {
+                transports: TransportProtocol {
                     uri: format!("https://recovery-{rcid}.example"),
                     protocol: 0,
-                }],
+                }
+                .into(),
                 communication_info: HashMap::new(),
                 status: ChannelStatus::Paired,
                 created_at: 1,
@@ -1236,10 +1238,11 @@ fn restore_leaves_channels_where_this_device_is_the_helper() {
                 (secret_id, OWNER_CHANNEL),
                 HelperChannel {
                     channel_id: ChannelId(OWNER_CHANNEL),
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: "https://other-owner.example".to_owned(),
                         protocol: 0,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 1,
@@ -1349,10 +1352,11 @@ fn restore_succeeds_when_recovery_channel_unpair_cannot_be_delivered() {
             (secret_id, 99),
             HelperChannel {
                 channel_id: ChannelId(99),
-                transports: vec![TransportProtocol {
+                transports: TransportProtocol {
                     uri: "https://gone.example".to_owned(),
                     protocol: 0,
-                }],
+                }
+                .into(),
                 communication_info: HashMap::new(),
                 status: ChannelStatus::Paired,
                 created_at: 1,
@@ -1496,10 +1500,11 @@ async fn seed_paired_helper(rig: &mut TestRig, secret_id: u64, channel: u64) {
             secret_id,
             ChannelRecord::Helper(HelperChannel {
                 channel_id: ChannelId(channel),
-                transports: vec![TransportProtocol {
+                transports: TransportProtocol {
                     uri: format!("https://helper-{channel}.example"),
                     protocol: Protocol::Https as i32,
-                }],
+                }
+                .into(),
                 communication_info: HashMap::new(),
                 status: ChannelStatus::Paired,
                 created_at: 0,
@@ -1710,10 +1715,11 @@ fn restore_returns_conflict_on_canonical_id_collision() {
             (secret_id, 11),
             HelperChannel {
                 channel_id: ChannelId(11),
-                transports: vec![TransportProtocol {
+                transports: TransportProtocol {
                     uri: "https://collision.example".to_owned(),
                     protocol: 0,
-                }],
+                }
+                .into(),
                 communication_info: HashMap::new(),
                 status: ChannelStatus::Paired,
                 created_at: 1,
@@ -1797,7 +1803,7 @@ fn restore_does_not_overwrite_explicit_replica_id() {
             .restore(&fixture_secret(), 7, 7, &[])
             .await
             .unwrap();
-        assert_eq!(protocol.replica_id, Some(0x1234));
+        assert_eq!(protocol.replica_id, crate::types::ReplicaId::new(0x1234));
     });
 }
 

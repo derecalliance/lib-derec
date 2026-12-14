@@ -164,8 +164,8 @@ const (
 	CodeTooManySubshares int32 = 66
 	// CodeInvalidKeepVersion: the keepVersion of a sharing round is equal
 	// to or greater than the version being shared (0 keeps no other
-	// version and is always valid). Raised by Start(ProtectSecret), and by
-	// Sharing.Request.Produce, before anything is sent.
+	// version and is always valid). Raised by Sharing.Request.Produce
+	// before anything is sent.
 	CodeInvalidKeepVersion int32 = 67
 
 	CodeEmptyResponses            int32 = 80

@@ -101,10 +101,6 @@
 //!   removeVersions(secretId: string, channelId: string, versions: number[]): Promise<void>;
 //!   // `removeVersions` for each `[channelId, versions]` entry, in one call.
 //!   removeVersionsMany(secretId: string, entries: [channelId: string, versions: number[]][]): Promise<void>;
-//!   // Owner only: the one version, other than `version`, every Helper keeps
-//!   // after `version` is distributed: the last version that met threshold.
-//!   // `0` keeps no other version. Must be below `version`.
-//!   keepVersion(secretId: string, version: number): Promise<number>;
 //!   // Called once per accepted verification challenge on a helper channel.
 //!   // Reject or throw a `shareStoreRefusal(reason)` `Error` to refuse the
 //!   // verification; any other rejection or throw is a backend failure.
@@ -743,8 +739,8 @@ impl DeRecChannelStore for JsChannelStore {
         let obj = self.0.clone();
         let secret_str = secret_id.to_string();
         Box::pin(async move {
-            let ids: Vec<u64> = filter.ids.iter().map(|r| r.0).collect();
-            let exclude: Vec<u64> = filter.exclude.iter().map(|r| r.0).collect();
+            let ids: Vec<u64> = filter.ids.iter().map(|r| r.get()).collect();
+            let exclude: Vec<u64> = filter.exclude.iter().map(|r| r.get()).collect();
             let filter = encode_filter(&ids, &filter.status, filter.role.as_ref(), &exclude)?;
             list_records(&obj, "listReplicas", &secret_str, filter).await
         })
@@ -1174,30 +1170,6 @@ impl DeRecShareStore for JsShareStore {
                 .await
                 .map_err(|e| ShareStoreError::Backend(box_err(e)))?;
             Ok(())
-        })
-    }
-
-    fn keep_version(&self, secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        let obj = self.0.clone();
-        let secret_str = secret_id.to_string();
-        Box::pin(async move {
-            let args = Array::new();
-            args.push(&JsValue::from_str(&secret_str));
-            args.push(&JsValue::from_f64(f64::from(version)));
-            let promise_val = call_method(&obj, "keepVersion", &args)
-                .map_err(|e| ShareStoreError::Backend(box_err(e)))?;
-            let value = resolve_promise(promise_val)
-                .await
-                .map_err(|e| ShareStoreError::Backend(box_err(e)))?;
-            value
-                .as_f64()
-                .filter(|f| f.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(f))
-                .map(|f| f as u32)
-                .ok_or_else(|| {
-                    ShareStoreError::Backend(box_err(
-                        "keepVersion must return an integer in 0..=4294967295".to_string(),
-                    ))
-                })
         })
     }
 

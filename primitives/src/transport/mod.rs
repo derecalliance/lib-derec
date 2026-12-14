@@ -942,8 +942,8 @@ mod transport_policy_tests {
             .admit_peer_endpoints(vec![&first, &second])
             .expect("the first entry is usable");
         assert_eq!(
-            kept,
-            vec![first],
+            kept.as_slice(),
+            [first],
             "the earlier entry wins — the list is the peer's own preference order"
         );
     }
@@ -957,7 +957,7 @@ mod transport_policy_tests {
         let kept = STRICT
             .admit_peer_endpoints(vec![&https, &dup, &grpc])
             .expect("two usable protocols");
-        assert_eq!(kept, vec![https, grpc]);
+        assert_eq!(kept.as_slice(), [https, grpc]);
     }
 
     /// The scheme filter runs first, so a duplicate of a *dropped* entry is
@@ -971,7 +971,7 @@ mod transport_policy_tests {
         let kept = STRICT
             .admit_peer_endpoints(vec![&plaintext, &secure])
             .expect("the secure entry survives");
-        assert_eq!(kept, vec![secure]);
+        assert_eq!(kept.as_slice(), [secure]);
     }
 
     fn ep(uri: &str) -> derec_proto::TransportProtocol {

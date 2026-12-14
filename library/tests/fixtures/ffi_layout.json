@@ -1139,20 +1139,16 @@
           "offset": 72
         },
         {
-          "name": "keep_version",
+          "name": "record_verification",
           "offset": 80
         },
         {
-          "name": "record_verification",
-          "offset": 88
-        },
-        {
           "name": "free_buffer",
-          "offset": 96
+          "offset": 88
         }
       ],
       "name": "ShareStoreCallbacks",
-      "size": 104
+      "size": 96
     },
     {
       "align": 8,

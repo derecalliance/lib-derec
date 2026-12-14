@@ -31,7 +31,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${1:-$("$ROOT_DIR/scripts/get-version.sh")}"
 
-# Mirrors the versions `smoke-tests/grpc` builds against, so a failure here is
+# Mirrors the versions `e2e-tests/grpc` builds against, so a failure here is
 # about the published schema rather than about a tonic release this repository
 # has never compiled with.
 TONIC_VERSION="0.14.6"

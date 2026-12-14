@@ -1,6 +1,6 @@
 [package]
 name = "derec-interop"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -15,10 +15,10 @@ publish = false
 crate-type = ["cdylib", "rlib", "staticlib"]
 
 [dependencies]
-derec-library = { version = "1.0.0-alpha.4", path = "../library", features = ["serde"] }
-derec-cryptography = { version = "1.0.0-alpha.4", path = "../cryptography" }
-derec-proto = { version = "1.0.0-alpha.4", path = "../protobufs", features = ["serde"] }
-derec-types = { version = "1.0.0-alpha.4", path = "../types", features = ["serde"] }
+derec-library = { version = "1.0.0-alpha.5", path = "../library", features = ["serde"] }
+derec-cryptography = { version = "1.0.0-alpha.5", path = "../cryptography" }
+derec-proto = { version = "1.0.0-alpha.5", path = "../protobufs", features = ["serde"] }
+derec-types = { version = "1.0.0-alpha.5", path = "../types", features = ["serde"] }
 prost = "0.14.4"
 prost-types = "0.14.4"
 serde = { version = "1.0.229", features = ["derive"] }

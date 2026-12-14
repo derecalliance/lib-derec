@@ -3,7 +3,7 @@
 
 //! `fixtures/legacy_messages.json` holds a message the 0.0.11 release
 //! produced. It is accepted while the minimum protocol version admits 0.0,
-//! and ignored unread once the minimum is 0.1. Every SDK smoke suite runs the
+//! and ignored unread once the minimum is 0.1. Every SDK e2e suite runs the
 //! same two cases through its own binding.
 
 #[path = "support/protocol_doubles.rs"]
@@ -65,10 +65,11 @@ fn process(floor: ProtocolVersion) -> Vec<DeRecEvent> {
                 legacy.secret_id,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: legacy.channel,
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: "https://owner.example/derec".to_owned(),
                         protocol: Protocol::Https.into(),
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,

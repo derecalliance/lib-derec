@@ -27,7 +27,7 @@ static_assert(sizeof(ChannelStoreCallbacks) == 11 * sizeof(void*),
               "ChannelStoreCallbacks layout changed; update the bindings");
 static_assert(sizeof(SecretStoreCallbacks) == 8 * sizeof(void*),
               "SecretStoreCallbacks layout changed; update the bindings");
-static_assert(sizeof(ShareStoreCallbacks) == 13 * sizeof(void*),
+static_assert(sizeof(ShareStoreCallbacks) == 12 * sizeof(void*),
               "ShareStoreCallbacks layout changed; update the bindings");
 static_assert(sizeof(UserSecretStoreCallbacks) == 5 * sizeof(void*),
               "UserSecretStoreCallbacks layout changed; update the bindings");
@@ -384,29 +384,6 @@ CallResult toStateLoadAllResult(jsi::Runtime& rt, const jsi::Value& value) {
   }
   text += ']';
   return CallResult{0, std::vector<uint8_t>(text.begin(), text.end())};
-}
-
-/// `ShareStore.keepVersion(): Promise<number>`. Encodes the resolved version
-/// as 4 little-endian bytes so the calling function can rebuild
-/// `out_version`.
-///
-/// Anything other than an integer in `0..=4294967295` is a backend failure:
-/// reading it as `0` would silently tell helpers to keep no other version.
-CallResult toKeepVersionResult(jsi::Runtime&, const jsi::Value& value) {
-  if (!value.isNumber()) {
-    return CallResult{kBackendFailure, {}};
-  }
-  double raw = value.asNumber();
-  if (!(raw >= 0 && raw <= 4294967295.0) || raw != static_cast<double>(static_cast<uint32_t>(raw))) {
-    return CallResult{kBackendFailure, {}};
-  }
-  auto version = static_cast<uint32_t>(raw);
-  std::vector<uint8_t> bytes(4);
-  bytes[0] = static_cast<uint8_t>(version & 0xFF);
-  bytes[1] = static_cast<uint8_t>((version >> 8) & 0xFF);
-  bytes[2] = static_cast<uint8_t>((version >> 16) & 0xFF);
-  bytes[3] = static_cast<uint8_t>((version >> 24) & 0xFF);
-  return CallResult{0, bytes};
 }
 
 /// Reads the `refusal` property a `ShareStore.save`/`recordVerification`
@@ -1264,30 +1241,6 @@ extern "C" int32_t shareStoreRemoveVersionsMany(void* userData, uint64_t secretI
   return result.code;
 }
 
-/// `ShareStore.keepVersion(secretId, version) -> number`
-extern "C" int32_t shareStoreKeepVersion(void* userData, uint64_t secretId, uint32_t version,
-                                          uint32_t* outVersion) {
-  auto* self = static_cast<StoreBindings*>(userData);
-  auto keepAlive = self->shared_from_this();
-  CallResult result =
-      keepAlive->bridge().callSync([keepAlive, secretId, version](std::function<void(CallResult)> settle) {
-        jsi::Runtime& rt = keepAlive->runtime();
-        auto store = keepAlive->shareStore();
-        auto method = store->getPropertyAsFunction(rt, "keepVersion");
-        jsi::Value promise =
-            method.callWithThis(rt, *store, idVal(rt, secretId), jsi::Value(static_cast<double>(version)));
-        keepAlive->settleFromPromise(rt, std::move(promise), std::move(settle), toKeepVersionResult);
-      });
-  if (result.code == 0 && result.bytes.size() == 4) {
-    *outVersion = static_cast<uint32_t>(result.bytes[0]) | (static_cast<uint32_t>(result.bytes[1]) << 8) |
-                  (static_cast<uint32_t>(result.bytes[2]) << 16) |
-                  (static_cast<uint32_t>(result.bytes[3]) << 24);
-    return 0;
-  }
-  *outVersion = 0;
-  return result.code == 0 ? kBackendFailure : result.code;
-}
-
 /// `UserSecretStore.loadLatest(secretId) -> UserSecrets | null`
 extern "C" int32_t userSecretStoreLoadLatest(void* userData, uint64_t secretId, uint8_t** outPtr,
                                               size_t* outLen) {
@@ -1659,7 +1612,6 @@ std::shared_ptr<StoreBindings> StoreBindings::create(jsi::Runtime& rt, jsi::Obje
       shareStoreRemoveChannel,      // remove_channel
       shareStoreRemoveVersions,     // remove_versions
       shareStoreRemoveVersionsMany, // remove_versions_many
-      shareStoreKeepVersion,        // keep_version
       shareStoreRecordVerification, // record_verification
       storeFreeBuffer,              // free_buffer
   };
@@ -1716,7 +1668,6 @@ std::shared_ptr<StoreBindings> StoreBindings::create(jsi::Runtime& rt, jsi::Obje
   requireField(rt, bindings->shareCallbacks_.remove_channel, "ShareStoreCallbacks.remove_channel");
   requireField(rt, bindings->shareCallbacks_.remove_versions, "ShareStoreCallbacks.remove_versions");
   requireField(rt, bindings->shareCallbacks_.remove_versions_many, "ShareStoreCallbacks.remove_versions_many");
-  requireField(rt, bindings->shareCallbacks_.keep_version, "ShareStoreCallbacks.keep_version");
   requireField(rt, bindings->shareCallbacks_.record_verification,
                "ShareStoreCallbacks.record_verification");
   requireField(rt, bindings->shareCallbacks_.free_buffer, "ShareStoreCallbacks.free_buffer");

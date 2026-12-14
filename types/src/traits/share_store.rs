@@ -200,6 +200,12 @@ pub trait DeRecShareStore {
     /// channel other than the incoming one and `keepVersion` is removed.
     /// Shares under other channels or other `secret_id` partitions must be
     /// left untouched.
+    ///
+    /// Used by the Owner the same way on its own rows: once a Helper confirms
+    /// a version, the Owner removes its rows for that channel other than the
+    /// confirmed version and the round's `keepVersion`, since the Helper no
+    /// longer holds them. The library chooses `keepVersion`: the newest
+    /// older version whose round did not fall short of its threshold.
     fn remove_versions(
         &mut self,
         secret_id: u64,
@@ -221,47 +227,6 @@ pub trait DeRecShareStore {
         secret_id: u64,
         entries: &[(ChannelId, Vec<u32>)],
     ) -> ShareStoreFuture<'_, ()>;
-
-    /// Choose the one older version every Helper keeps after the Owner
-    /// distributes `version` of `secret_id`.
-    ///
-    /// Called by the Owner once per sharing round, before anything is
-    /// sent, on every round that distributes shares to Helpers: an
-    /// application-started `ProtectSecret` and the library-started
-    /// publishes (pair-completion and fingerprint confirmation) alike.
-    /// The answer becomes `StoreShareRequestMessage.keepVersion`, the same
-    /// value for every Helper in the round.
-    ///
-    /// A Helper that stores `version` keeps it and the returned version, and
-    /// removes every other version it holds. `0` keeps no other version. An
-    /// answer equal to or greater than `version` fails the round with
-    /// `SharingError::InvalidKeepVersion`
-    /// before anything is sent.
-    ///
-    /// # Which version to return
-    ///
-    /// Return the last version that is valid: the newest one whose
-    /// `DeRecEvent::SharingComplete`
-    /// reported `threshold_met`. If `version` never reaches threshold, that
-    /// version is what the secret recovers from, so Helpers must still hold
-    /// it. A version whose round is still open when `version` starts is
-    /// removed from every Helper that stores `version`, unless it is the one
-    /// returned here. Only the application knows which versions committed;
-    /// nothing in the stores records it.
-    ///
-    /// # The owner's own proofs
-    ///
-    /// The answer also governs this store's owner-side rows. When a Helper
-    /// confirms `version`, the library removes, through
-    /// [`remove_versions`](Self::remove_versions), this device's rows for
-    /// that channel other than `version` and the returned version: the
-    /// Helper has removed those shares, so their proofs can no longer be
-    /// answered. A Helper that refuses `version` or never answers keeps its
-    /// older versions, and so do its rows here.
-    ///
-    /// Replica pushes never consult this, and a replica Destination never
-    /// removes a version because of it.
-    fn keep_version(&self, secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32>;
 
     /// Record a verification challenge the helper is about to answer for
     /// `(secret_id, channel_id, version)`.
@@ -351,9 +316,6 @@ impl<T: DeRecShareStore + ?Sized> DeRecShareStore for Box<T> {
     ) -> ShareStoreFuture<'_, ()> {
         (**self).remove_versions_many(secret_id, entries)
     }
-    fn keep_version(&self, secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        (**self).keep_version(secret_id, version)
-    }
     fn record_verification(
         &mut self,
         secret_id: u64,
@@ -428,9 +390,6 @@ impl<T: DeRecShareStore + ?Sized> DeRecShareStore for &mut T {
     ) -> ShareStoreFuture<'_, ()> {
         (**self).remove_versions_many(secret_id, entries)
     }
-    fn keep_version(&self, secret_id: u64, version: u32) -> ShareStoreFuture<'_, u32> {
-        (**self).keep_version(secret_id, version)
-    }
     fn record_verification(
         &mut self,
         secret_id: u64,
@@ -502,10 +461,6 @@ mod tests {
             self.record("remove_versions_many");
             ready(())
         }
-        fn keep_version(&self, _: u64, _: u32) -> ShareStoreFuture<'_, u32> {
-            self.record("keep_version");
-            ready(1)
-        }
         fn record_verification(
             &mut self,
             _: u64,
@@ -529,7 +484,6 @@ mod tests {
         now(store.remove_channel(1, CHANNEL)).unwrap();
         now(store.remove_versions(1, CHANNEL, &[1])).unwrap();
         now(store.remove_versions_many(1, &[(CHANNEL, vec![1])])).unwrap();
-        assert_eq!(now(store.keep_version(1, 2)).unwrap(), 1);
         now(store.record_verification(1, CHANNEL, 2)).unwrap();
     }
 
@@ -543,7 +497,6 @@ mod tests {
         "remove_channel",
         "remove_versions",
         "remove_versions_many",
-        "keep_version",
         "record_verification",
     ];
 

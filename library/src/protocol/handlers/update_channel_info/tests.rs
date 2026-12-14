@@ -79,10 +79,11 @@ fn a_peer_may_move_to_a_transport_this_node_does_not_serve() {
                 lf.secret_id,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id,
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: "grpcs://peer.example.com:443".to_owned(),
                         protocol: Protocol::Grpc as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     peer_role: SenderKind::Owner,
                     status: ChannelStatus::Paired,
@@ -139,7 +140,7 @@ fn a_peer_may_move_to_a_transport_this_node_does_not_serve() {
             .expect("load")
             .and_then(|r| r.as_helper().cloned())
             .expect("channel present");
-        assert_eq!(stored.transports, vec![moved_to.clone()]);
+        assert_eq!(stored.transports, moved_to.clone().into());
         assert_eq!(rig.transport.sent_endpoint_sets(), vec![vec![moved_to]]);
     });
 }
@@ -267,10 +268,11 @@ fn accepting_an_update_applies_it_to_the_stored_record() {
                 lf.secret_id,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id,
-                    transports: vec![TransportProtocol {
+                    transports: TransportProtocol {
                         uri: "grpcs://peer.example.com:443".to_owned(),
                         protocol: Protocol::Grpc as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: stored_keys(),
                     peer_role: SenderKind::Owner,
                     status: ChannelStatus::Paired,

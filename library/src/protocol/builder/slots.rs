@@ -4,10 +4,9 @@
 use super::BuilderSlotMissingMarker;
 use super::BuilderSlotSetMarker;
 use super::DeRecProtocolBuilder;
-use super::DeRecStores;
 use crate::protocol::{
     DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
+    DeRecUserSecretStore, IntoDeRecStores,
 };
 
 impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transport>
@@ -20,7 +19,8 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
         Transport,
     >
 {
-    /// Set every store in one call.
+    /// Set every store in one call, from a [`DeRecStores`](crate::protocol::DeRecStores)
+    /// bundle or any other [`IntoDeRecStores`] implementor.
     ///
     /// Equivalent to calling [`with_channel_store`](Self::with_channel_store),
     /// [`with_share_store`](Self::with_share_store),
@@ -52,24 +52,18 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
     ///     .build()?;
     /// ```
     #[allow(clippy::type_complexity)]
-    pub fn with_stores<Cs, Sh, Ss, Us, St>(
+    pub fn with_stores<S: IntoDeRecStores>(
         self,
-        stores: DeRecStores<Cs, Sh, Ss, Us, St>,
+        stores: S,
     ) -> DeRecProtocolBuilder<
-        BuilderSlotSetMarker<Cs>,
-        BuilderSlotSetMarker<Sh>,
-        BuilderSlotSetMarker<Ss>,
-        BuilderSlotSetMarker<Us>,
-        BuilderSlotSetMarker<St>,
+        BuilderSlotSetMarker<S::Channels>,
+        BuilderSlotSetMarker<S::Shares>,
+        BuilderSlotSetMarker<S::Secrets>,
+        BuilderSlotSetMarker<S::UserSecrets>,
+        BuilderSlotSetMarker<S::State>,
         Transport,
-    >
-    where
-        Cs: DeRecChannelStore,
-        Sh: DeRecShareStore,
-        Ss: DeRecSecretStore,
-        Us: DeRecUserSecretStore,
-        St: DeRecStateStore,
-    {
+    > {
+        let stores = stores.into_stores();
         self.with_channel_store(stores.channels)
             .with_share_store(stores.shares)
             .with_secret_store(stores.secrets)

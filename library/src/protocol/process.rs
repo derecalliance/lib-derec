@@ -664,7 +664,7 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: CHANNEL,
-                    transports: vec![endpoint()],
+                    transports: endpoint().into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: now_secs(),
@@ -881,8 +881,8 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id,
-                    replica_id: ReplicaId(replica_id),
-                    transports: vec![endpoint()],
+                    replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                    transports: endpoint().into(),
                     communication_info: HashMap::new(),
                     role,
                     status,

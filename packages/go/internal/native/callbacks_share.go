@@ -26,15 +26,14 @@ type shareStore interface {
 	RemoveChannel(secretID, channelID uint64) error
 	RemoveVersions(secretID, channelID uint64, versions []uint32) error
 	RemoveVersionsMany(secretID uint64, entries []ShareVersionsEntry) error
-	KeepVersion(secretID uint64, version uint32) (uint32, error)
 	RecordVerification(secretID, channelID uint64, version uint32) error
 }
 
 // ShareStoreCallbacks mirrors #[repr(C)] struct ShareStoreCallbacks in
 // interop/src/ffi/protocol/stores.rs field-for-field. channel_ids[]/
 // versions[] cross the FFI as JSON-array byte buffers, matching stores.rs's
-// doc comment on the struct. RecordVerification sits after KeepVersion and
-// before FreeBuffer, matching the Rust struct's field order exactly — a
+// doc comment on the struct. RecordVerification sits after RemoveVersionsMany
+// and before FreeBuffer, matching the Rust struct's field order exactly — a
 // different position here is a runtime crash, not a compile error.
 type ShareStoreCallbacks struct {
 	UserData           uintptr
@@ -47,7 +46,6 @@ type ShareStoreCallbacks struct {
 	RemoveChannel      uintptr
 	RemoveVersions     uintptr
 	RemoveVersionsMany uintptr
-	KeepVersion        uintptr
 	RecordVerification uintptr
 	FreeBuffer         uintptr
 }
@@ -342,15 +340,6 @@ func decodeShareVersionsEntries(data []byte) ([]ShareVersionsEntry, error) {
 	return entries, nil
 }
 
-func dispatchShareKeepVersion(s *storeSet, secretID uint64, version uint32) (status int32, keepVersion uint32) {
-	defer recoverInto(&status)
-	keep, err := s.share.KeepVersion(secretID, version)
-	if err != nil {
-		return ffiStatusFailure, 0
-	}
-	return ffiStatusOK, keep
-}
-
 // --- C-facing callbacks ------------------------------------------------------
 
 func shareLoadCallback(userData uintptr, secretID, channelID uint64, versionsPtr *byte, versionsLen uintptr, outPtr, outLen *uintptr) (status int32) {
@@ -454,19 +443,6 @@ func shareRemoveVersionsManyCallback(userData uintptr, secretID uint64, entriesP
 	return dispatchShareRemoveVersionsMany(s, secretID, readFilterBytes(entriesPtr, entriesLen))
 }
 
-func shareKeepVersionCallback(userData uintptr, secretID uint64, version uint32, outVersion *uint32) (status int32) {
-	defer recoverInto(&status)
-	s, ok := lookupStores(storeHandle(userData))
-	if !ok {
-		return ffiStatusFailure
-	}
-	st, keep := dispatchShareKeepVersion(s, secretID, version)
-	if st == ffiStatusOK {
-		*outVersion = keep
-	}
-	return st
-}
-
 func shareRecordVerificationCallback(userData uintptr, secretID, channelID uint64, version uint32) (status int32) {
 	defer recoverInto(&status)
 	s, ok := lookupStores(storeHandle(userData))
@@ -478,14 +454,14 @@ func shareRecordVerificationCallback(userData uintptr, secretID, channelID uint6
 
 // shareCallbackPtrs holds the purego.NewCallback address for every
 // ShareStoreCallbacks fn-pointer field except FreeBuffer (shared package-
-// wide via sharedFreeBufferCallback). These eleven functions are stateless
+// wide via sharedFreeBufferCallback). These ten functions are stateless
 // package-level funcs, so each needs exactly one registration total — see
 // registerChannelCallbacks in callbacks_channel.go for why per-call
 // registration would exhaust purego's 2000-slot callback table.
 var (
 	shareCallbacksOnce sync.Once
 	shareCallbackPtrs  struct {
-		load, loadMany, loadAll, latestVersion, save, saveMany, removeChannel, removeVersions, removeVersionsMany, keepVersion, recordVerification uintptr
+		load, loadMany, loadAll, latestVersion, save, saveMany, removeChannel, removeVersions, removeVersionsMany, recordVerification uintptr
 	}
 )
 
@@ -500,7 +476,6 @@ func registerShareCallbacks() {
 		shareCallbackPtrs.removeChannel = purego.NewCallback(shareRemoveChannelCallback)
 		shareCallbackPtrs.removeVersions = purego.NewCallback(shareRemoveVersionsCallback)
 		shareCallbackPtrs.removeVersionsMany = purego.NewCallback(shareRemoveVersionsManyCallback)
-		shareCallbackPtrs.keepVersion = purego.NewCallback(shareKeepVersionCallback)
 		shareCallbackPtrs.recordVerification = purego.NewCallback(shareRecordVerificationCallback)
 	})
 }
@@ -521,7 +496,6 @@ func buildShareStoreCallbacks(h storeHandle) ShareStoreCallbacks {
 		RemoveChannel:      shareCallbackPtrs.removeChannel,
 		RemoveVersions:     shareCallbackPtrs.removeVersions,
 		RemoveVersionsMany: shareCallbackPtrs.removeVersionsMany,
-		KeepVersion:        shareCallbackPtrs.keepVersion,
 		RecordVerification: shareCallbackPtrs.recordVerification,
 		FreeBuffer:         sharedFreeBufferCallback(),
 	}

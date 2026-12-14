@@ -12,10 +12,12 @@
 
 use crate::protocol::KeyRotation;
 use crate::protocol::obligation::Obligation;
+use crate::protocol::types::Transports;
 use crate::protocol_version::ProtocolVersion;
 use crate::transport::TransportPolicy;
 use crate::types::ChannelId;
 use crate::types::ReplicaId;
+use crate::{Error, Result};
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 use std::collections::HashMap;
@@ -39,7 +41,7 @@ pub(crate) struct Local<'a> {
     /// Handlers previously spelled this `local_replica_id` on the group paths
     /// and `replica_id` on the pairing paths; both were always
     /// `DeRecProtocol::replica_id`.
-    pub(crate) replica_id: Option<u64>,
+    pub(crate) replica_id: Option<ReplicaId>,
     /// Every endpoint this device advertises, in preference order. Never
     /// empty — `build()` refuses a builder with none, and
     /// `set_own_transports` refuses an empty list.
@@ -75,6 +77,12 @@ impl Local<'_> {
         &self.own_transports[0]
     }
 
+    /// This device's endpoints, as a channel record holds them.
+    pub(crate) fn own_endpoints(&self) -> Result<Transports> {
+        Transports::new(self.own_transports.to_vec())
+            .map_err(|_| Error::Invariant("this device's own transports are never empty"))
+    }
+
     /// This device's own row, as a
     /// [`ReplicaFilter::exclude`](crate::protocol::types::ChannelFilter::exclude)
     /// list.
@@ -82,7 +90,7 @@ impl Local<'_> {
     /// Empty when replica flows are off, which excludes nothing — correctly,
     /// since a device with no group identity holds no row to leave out.
     pub(crate) fn exclude_self(&self) -> Vec<ReplicaId> {
-        self.replica_id.map(ReplicaId).into_iter().collect()
+        self.replica_id.into_iter().collect()
     }
 }
 

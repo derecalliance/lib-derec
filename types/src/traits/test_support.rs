@@ -27,7 +27,7 @@ pub(super) type Log = Rc<RefCell<Vec<&'static str>>>;
 
 /// One fake behind every trait: each method records its name and answers
 /// with a fixed value.
-pub(super) struct Fake(Log);
+pub(super) struct Fake(pub(super) Log);
 
 impl Fake {
     pub(super) fn record(&self, method: &'static str) {

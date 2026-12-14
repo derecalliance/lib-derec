@@ -37,9 +37,9 @@ mod timeouts;
 
 pub use derec_types::models::{
     CHANNEL_RECORD_SCHEMA_VERSION, ChannelFilter, ChannelQuery, ChannelRecord, ChannelStatus,
-    CollectedShare, HelperChannel, HelperFilter, KeyRing, MissingPolicy, PairingKeyMaterial,
-    ReplicaFilter, ReplicaMember, ReplicaRole, SecretKind, SecretValue, Share, SharingRoundState,
-    StateItem, StateKey, StateKind, UserSecrets,
+    CollectedShare, EmptyTransports, HelperChannel, HelperFilter, KeyRing, MissingPolicy,
+    PairingKeyMaterial, ReplicaFilter, ReplicaMember, ReplicaRole, SecretKind, SecretValue, Share,
+    SharingRoundState, StateItem, StateKey, StateKind, Transports, UserSecrets,
 };
 #[cfg(feature = "serde")]
 pub use derec_types::models::{ReplicaDiscoveryReport, StateItemRecord, StateKeyRecord};

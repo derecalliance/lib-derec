@@ -400,7 +400,8 @@ type StateKey struct {
 //   - SharingRound: Version, Pending/Confirmed/Failed (channel-id sets),
 //     PendingReplicas/SyncedReplicas/BehindReplicas (replica-id sets),
 //     StartedAt (unix seconds), KeepVersion (the older version every Helper
-//     was told to keep; nil when the round sent no share).
+//     was told to keep; nil when the round sent no share), Threshold,
+//     ThresholdMet (the outcome of a closed round; nil while it is open).
 //   - PendingReplicaDiscovery: LocalVersion, PendingReplicas (members still
 //     to answer), Reported (replicaID → version each member reported),
 //     StartedAt (unix seconds).
@@ -437,6 +438,12 @@ type StateItem struct {
 	// before 0.0.9 carry none, and the library judges such a round against
 	// the builder's threshold.
 	Threshold *uint32
+	// ThresholdMet is a sharing round's outcome: nil while the round is
+	// open, and once it closes whether its confirmed Helpers held the
+	// threshold. A closed round keeps its row so the library can choose the
+	// keepVersion of later rounds; saving it back without this field would
+	// reopen the round.
+	ThresholdMet *bool
 	// DropOnRejection is set on a pending unpair whose channel is dropped
 	// whatever the Helper answers. Nil when unset; rows written before
 	// 1.0.0 carry none, and the library reads them as false.

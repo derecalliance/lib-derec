@@ -260,11 +260,9 @@ public static class DeRecCode
     public const int TooManySubshares = 66;
 
     /// <summary>
-    /// The <c>keepVersion</c> chosen for a sharing round is equal to or
+    /// The <c>keepVersion</c> of a store-share request is equal to or
     /// greater than the version being shared (and not <c>0</c>). Raised by
-    /// <c>start(ProtectSecret)</c>, and by every round the library starts
-    /// itself, before anything is sent, and by
-    /// <c>Sharing.Request.Produce</c>.
+    /// <c>Sharing.Request.Produce</c> before anything is sent.
     /// <see cref="DeRecException.Category"/> is
     /// <see cref="DeRecCategory.Sharing"/>.
     /// </summary>

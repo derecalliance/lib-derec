@@ -1,13 +1,98 @@
 # Changelog
 
 Notable changes to `derec-library`, `derec-proto`, `derec-cryptography`,
-`derec-types` and `derec-primitives`, and to the .NET, Go, Node, React
+`derec-types`, `derec-primitives` and `derec-postgres-sqlx`, and to the .NET, Go, Node, React
 Native and web SDKs built on them. The SDKs are built from `derec-interop`,
 a crate in this repository that is not published.
 
 Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
+
+### 1.0.0-alpha.5
+
+- **Changed: the library chooses `keepVersion`; the share store no longer
+  answers it.** *(breaking for every store implementation, in every SDK)*
+
+  The older version every Helper keeps next to a new one is a protocol
+  rule: the newest older version whose sharing round did not fall short of
+  its threshold. A version whose outcome this device never saw (a round
+  still open, a version another replica member published, or one restored
+  by recovery) is kept too. The library now applies that rule itself, so a
+  store can no longer get it wrong: answering `version - 1`, as the e2e
+  stores and the first cut of `derec-postgres-sqlx` did, let Helpers delete
+  the last recoverable version after a round fell short.
+
+  To apply it, a closed sharing round keeps its `SharingRound` state row
+  with only its outcome, in a new optional `threshold_met` field of the
+  state record (absent while the round is open). Closed rows below the
+  newest version that met its threshold are removed, so at most a few
+  remain per secret. Rows written by earlier versions are all open rounds
+  and need no migration.
+
+  **Migration:** delete `keep_version` (Rust), `keepVersion` (Node, web,
+  React Native), `KeepVersion` (.NET, Go) from your share store. A store
+  that decodes state records into its own types must carry `threshold_met`
+  through a save and load; one that keeps the record as opaque JSON needs
+  no change.
+
+- **Changed: a `ReplicaId` cannot be `0`, however it is made.** *(breaking
+  for Rust code that wrote `ReplicaId(n)` or read `.0`)*
+
+  `0` is the wire's absent-value sentinel. `ReplicaId`'s field is now
+  private: build one with `ReplicaId::try_from(n)` (refused with
+  `InvalidReplicaId`) or `ReplicaId::new(n)` (`None` for `0`, usable in
+  `const` items), and read it with `.get()` or `u64::from(id)`. A stored or
+  received `0` no longer deserializes. `DeRecProtocolBuilder::build()` now
+  refuses `with_replica_id(0)` with `InvalidInput` instead of building a
+  device that announces the reserved id. The other SDKs keep passing a plain
+  number and get the same refusal from `build()`.
+
+- **Changed: a channel record cannot be built without an endpoint.**
+  *(breaking for Rust code that builds `HelperChannel` or `ReplicaMember`)*
+
+  `HelperChannel::transports` and `ReplicaMember::transports` are now
+  `Transports`, a list that cannot be empty, instead of
+  `Vec<TransportProtocol>`. Before, an empty list could be built and saved,
+  and only failed when read back, taking every listing of that secret's
+  channels with it. Build one with `Transports::new(vec)` (refused with
+  `EmptyTransports` when empty) or from a single `TransportProtocol`
+  (`endpoint.into()`); read it as a slice (`as_slice()`, iteration,
+  indexing). The stored format and the other SDKs are unchanged.
+
+  A replica copy whose roster names a helper or member with no endpoint is
+  now refused with `FORMAT_ERROR` (`ReplicaSecretRefused`) instead of
+  writing a channel that could not be read back. Restore already skipped
+  such a helper (`PeerNotRestored` with `NoTransports`).
+
+- **Added: `derec-postgres-sqlx`, Postgres implementations of the five
+  stores.** *(Rust only)*
+
+  `PostgresStores` connects to Postgres through sqlx, applies the schema
+  with `run_migrations` (or from the shipped `.sql` files at deploy time),
+  and implements `IntoDeRecStores`, so it goes straight to
+  `DeRecProtocolBuilder::with_stores`. Key material is stored unencrypted;
+  protection at rest is the application's responsibility.
+
+- **Added: `IntoDeRecStores`, and `with_stores` accepts any implementor.**
+  *(Rust only)*
+
+  `DeRecProtocolBuilder::with_stores` now takes any type that implements
+  the new `IntoDeRecStores` trait, so a storage backend that owns all five
+  stores can be passed as one value. `DeRecStores` implements it as the
+  identity, so existing `with_stores(DeRecStores { .. })` calls compile
+  unchanged. `DeRecStores` and `IntoDeRecStores` are defined in
+  `derec-types` and re-exported at `derec_library::protocol`, the same path
+  `DeRecStores` already had.
+
+- **Changed: `smoke-tests/` is now `e2e-tests/`.** *(repository only; no
+  published API changes)*
+
+  The end-to-end suites keep their content and move folder. The `make`
+  targets `_smoke` and `_smoke-rust` become `_e2e` and `_e2e-rust`, and the
+  Rust suite crates are renamed to `derec-*-e2e-test`. A new
+  `e2e-tests/postgres-sqlx` suite runs the Postgres flows through
+  `derec-postgres-sqlx` against its own Postgres container.
 
 ### 1.0.0-alpha.4
 

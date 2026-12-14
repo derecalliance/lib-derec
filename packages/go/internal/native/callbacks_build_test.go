@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// TestBuildCallbacks_PopulatesAllSixStructs is a smoke test that
+// TestBuildCallbacks_PopulatesAllSixStructs is a e2e test that
 // buildCallbacks wires every field of every *Callbacks struct to a
 // non-zero UserData (the storeHandle) and a non-zero fn-pointer address
 // (the purego.NewCallback result), matching every field
@@ -79,7 +79,6 @@ func TestBuildCallbacks_PopulatesAllSixStructs(t *testing.T) {
 	checkNonZero("Share.RemoveChannel", built.Share.RemoveChannel)
 	checkNonZero("Share.RemoveVersions", built.Share.RemoveVersions)
 	checkNonZero("Share.RemoveVersionsMany", built.Share.RemoveVersionsMany)
-	checkNonZero("Share.KeepVersion", built.Share.KeepVersion)
 	checkNonZero("Share.RecordVerification", built.Share.RecordVerification)
 	checkNonZero("Share.FreeBuffer", built.Share.FreeBuffer)
 
@@ -438,7 +437,6 @@ func TestBuildCallbacks_ManyInstancesDoNotExhaustCallbackTable(t *testing.T) {
 		checkNonZero("Share.RemoveChannel", built.Share.RemoveChannel)
 		checkNonZero("Share.RemoveVersions", built.Share.RemoveVersions)
 		checkNonZero("Share.RemoveVersionsMany", built.Share.RemoveVersionsMany)
-		checkNonZero("Share.KeepVersion", built.Share.KeepVersion)
 		checkNonZero("Share.RecordVerification", built.Share.RecordVerification)
 		checkNonZero("Share.FreeBuffer", built.Share.FreeBuffer)
 

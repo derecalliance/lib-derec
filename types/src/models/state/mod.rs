@@ -45,12 +45,15 @@ pub enum StateKind {
     /// `started_at` unix-seconds timestamp so the orchestrator can time
     /// out unresponsive peers.
     PendingUnpair = 2,
-    /// Active sharing round, one row per in-flight version. Several can be
-    /// open at once: publishes are started by the pair-completion hook and by
-    /// the promotion inside `verify_fingerprint`, not only by
-    /// `start(ProtectSecret)`. Holds the per-channel tallies (`pending` /
-    /// `confirmed` / `failed`), the per-member tallies, and the `started_at`
-    /// timestamp used to time out unresponsive peers.
+    /// Sharing round, one row per version. Several can be open at once:
+    /// publishes are started by the pair-completion hook and by the promotion
+    /// inside `verify_fingerprint`, not only by `start(ProtectSecret)`. An
+    /// open round holds the per-channel tallies (`pending` / `confirmed` /
+    /// `failed`), the per-member tallies, and the `started_at` timestamp used
+    /// to time out unresponsive peers. A closed round keeps its row with only
+    /// its outcome (`threshold_met`), which decides the `keepVersion` of later
+    /// rounds; closed rows below the newest version that met its threshold
+    /// are removed.
     SharingRound = 3,
     /// Active replica catch-up. At most one entry exists per `secret_id`
     /// (a new `start(ReplicaDiscovery)` overwrites any prior one). Holds the
@@ -224,7 +227,7 @@ pub enum StateItem {
     SharingRound(Box<SharingRoundState>),
 }
 
-/// The accounting for one in-flight publishing round.
+/// The accounting for one publishing round, and its outcome once closed.
 ///
 /// The two populations are tracked separately and by different keys — helpers
 /// by [`ChannelId`], members by [`ReplicaId`]. A single set keyed on
@@ -258,6 +261,11 @@ pub struct SharingRoundState {
     /// is judged against. `None` on a round written before the threshold was
     /// recorded; the builder's threshold then applies.
     pub threshold: Option<u32>,
+    /// `None` while the round is open. Once it closes, whether its confirmed
+    /// Helpers held the threshold, as `SharingComplete.threshold_met`
+    /// reported it. A version that fell short is never the `keepVersion` of
+    /// a later round.
+    pub threshold_met: Option<bool>,
 }
 
 impl StateItem {

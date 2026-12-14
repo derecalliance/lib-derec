@@ -6,7 +6,7 @@
 # resolves from library/Cargo.toml.
 #
 # Every package takes its version from one place, but by different routes:
-# five crates read it directly, nodejs and web have it
+# six crates read it directly, nodejs and web have it
 # merged into a generated manifest, .NET receives it as a `dotnet pack`
 # argument, react-native has it written into a staged manifest, and Go carries
 # it only as a git tag. A bump that misses one of those is invisible until
@@ -16,8 +16,9 @@
 # Two things beyond the artifacts themselves:
 #
 #   * The version pins the crates use to depend on *each other*. These live
-#     in library/Cargo.toml, types/Cargo.toml, primitives/Cargo.toml and
-#     interop/Cargo.toml and are easy to bump the packages without.
+#     in library/Cargo.toml, types/Cargo.toml, primitives/Cargo.toml,
+#     interop/Cargo.toml and plugins/postgres-sqlx/Cargo.toml and are easy
+#     to bump the packages without.
 #   * The Go module tag. Go has no manifest, so the tag is the version — and
 #     it is pushed after publishing, so during `make all` it is normally
 #     absent. That one is a warning, never a failure.
@@ -57,6 +58,7 @@ check "crate: derec-types"        "$(crate_version types)"
 check "crate: derec-primitives"   "$(crate_version primitives)"
 check "crate: derec-library"      "$(crate_version library)"
 check "crate: derec-interop"      "$(crate_version interop)"
+check "crate: derec-postgres-sqlx" "$(crate_version plugins/postgres-sqlx)"
 
 # The crates are also pinned to each other by version inside
 # library/Cargo.toml. Bumping the package versions and forgetting these
@@ -102,6 +104,17 @@ done < <(
     split($0, name, " ");
     print NR, name[1], $2
   }' "$ROOT_DIR/interop/Cargo.toml"
+)
+
+# derec-postgres-sqlx is published against derec-types and derec-proto, so
+# its pins go stale the same way.
+while read -r line dep actual; do
+  check "  postgres-sqlx pin: $dep:$line" "$actual"
+done < <(
+  awk -F'"' '/^derec-(proto|types) = \{ version = "/ {
+    split($0, name, " ");
+    print NR, name[1], $2
+  }' "$ROOT_DIR/plugins/postgres-sqlx/Cargo.toml"
 )
 
 check "npm: nodejs"       "$(json_version "$ROOT_DIR/library/target/pkg-nodejs/package.json")"

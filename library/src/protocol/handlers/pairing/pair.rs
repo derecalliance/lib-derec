@@ -20,6 +20,7 @@ use crate::protocol::context::{Local, PairingConfig};
 use crate::protocol::peer_capabilities::PeerCapabilities;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::PairingKeyMaterialExt;
+use crate::protocol::types::Transports;
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
 use crate::protocol::utils::reserved_keys::strip_reserved;
 use crate::protocol::{
@@ -145,7 +146,9 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
         )
         .await?;
 
-    let peer_transport = resp.peer_transports.clone();
+    let peer_transport = Transports::new(resp.peer_transports.clone()).map_err(|_| {
+        Error::Invariant("a pairing response always admits at least one peer endpoint")
+    })?;
 
     // The contact is still stored at this point — the transient material is
     // dropped further down — so the mode this pairing ran under is readable
@@ -515,7 +518,7 @@ pub(super) async fn start<S: StoreSet>(
     channel_id: ChannelId,
     contact: ContactMessage,
     peer_communication_info: HashMap<String, String>,
-    endpoints: Vec<TransportProtocol>,
+    endpoints: Transports,
     kind: SenderKind,
     replica_id_to_inject: Option<u64>,
     trace_id: u64,
@@ -627,7 +630,7 @@ pub(super) async fn abandon_pairing<S: StoreSet>(
         .await?;
     if let Some(own) = local.replica_id
         && roster.len() == 1
-        && roster[0].replica_id.0 == own
+        && roster[0].replica_id == own
     {
         stores
             .channels
@@ -733,7 +736,7 @@ pub(super) async fn persist_peer_record<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
     channel_id: ChannelId,
-    transports: Vec<TransportProtocol>,
+    transports: Transports,
     communication_info: HashMap<String, String>,
     peer_kind: SenderKind,
     peer_replica_id: Option<u64>,

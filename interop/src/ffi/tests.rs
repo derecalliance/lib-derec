@@ -263,7 +263,6 @@ fn generated() -> serde_json::Value {
             remove_channel,
             remove_versions,
             remove_versions_many,
-            keep_version,
             record_verification,
             free_buffer
         },

@@ -75,7 +75,7 @@ fn a_handover_channel_is_written_only_when_set() {
     let mut member = ReplicaMember {
         channel_id: ChannelId(9),
         replica_id: ReplicaId(3),
-        transports: vec![endpoint("https://member.example/derec")],
+        transports: endpoint("https://member.example/derec").into(),
         communication_info: HashMap::new(),
         role: ReplicaRole::Source,
         status: ChannelStatus::Paired,
@@ -157,7 +157,7 @@ fn a_stored_weight_of_zero_reads_as_one() {
 fn a_stored_weight_round_trips() {
     let record = HelperChannel {
         channel_id: ChannelId(42),
-        transports: vec![endpoint("https://helper.example/derec")],
+        transports: endpoint("https://helper.example/derec").into(),
         communication_info: HashMap::new(),
         peer_role: SenderKind::Helper,
         status: ChannelStatus::Paired,
@@ -222,7 +222,7 @@ fn the_list_wins_when_both_spellings_are_present() {
 fn a_written_record_carries_the_marker_and_only_the_list() {
     let record = HelperChannel {
         channel_id: ChannelId(42),
-        transports: vec![endpoint("https://helper.example/derec")],
+        transports: endpoint("https://helper.example/derec").into(),
         communication_info: HashMap::new(),
         peer_role: SenderKind::Helper,
         status: ChannelStatus::Paired,

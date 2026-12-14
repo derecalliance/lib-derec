@@ -6,6 +6,7 @@ mod handshake_tests {
     use super::super::*;
     use crate::protocol::tests::LocalFixture;
     use crate::protocol::tests::StoreRig;
+    use derec_proto::TransportProtocol;
 
     fn entries_of(c: &CommunicationInfo) -> Vec<(String, String)> {
         c.communication_info_entries
@@ -248,7 +249,8 @@ mod handshake_tests {
             None
         );
         assert_eq!(
-            require_replica_id_for_kind(SenderKind::Helper, Some(123)).unwrap(),
+            require_replica_id_for_kind(SenderKind::Helper, crate::types::ReplicaId::new(123))
+                .unwrap(),
             None,
             "Helper kind ignores configured replica id"
         );
@@ -303,7 +305,11 @@ mod handshake_tests {
     #[test]
     fn require_replica_id_for_kind_passes_through_for_replica() {
         assert_eq!(
-            require_replica_id_for_kind(SenderKind::ReplicaSource, Some(42)).unwrap(),
+            require_replica_id_for_kind(
+                SenderKind::ReplicaSource,
+                crate::types::ReplicaId::new(42)
+            )
+            .unwrap(),
             Some(42)
         );
     }
@@ -373,10 +379,11 @@ mod handshake_tests {
     fn fake_channel(status: ChannelStatus, peer_role: SenderKind) -> ChannelRecord {
         ChannelRecord::Helper(HelperChannel {
             channel_id: ChannelId(1),
-            transports: vec![TransportProtocol {
+            transports: TransportProtocol {
                 uri: "https://example.com".to_owned(),
                 protocol: 0,
-            }],
+            }
+            .into(),
             communication_info: HashMap::new(),
             status,
             created_at: 1_700_000_000,
@@ -473,12 +480,13 @@ mod prepair_record_shape_tests {
     use super::super::*;
     use crate::protocol::tests::LocalFixture;
     use crate::protocol::tests::{StoreRig, run_async};
+    use crate::protocol::types::Transports;
     use crate::protocol::types::{
         ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaFilter, ReplicaMember,
         ReplicaRole,
     };
     use crate::types::ReplicaId;
-    use derec_proto::Protocol;
+    use derec_proto::{Protocol, TransportProtocol};
     use std::collections::HashMap;
 
     const SECRET_ID: u64 = 0x0B0E_9A19;
@@ -492,8 +500,8 @@ mod prepair_record_shape_tests {
         }
     }
 
-    fn endpoints() -> Vec<TransportProtocol> {
-        vec![endpoint()]
+    fn endpoints() -> Transports {
+        endpoint().into()
     }
 
     /// A replica scanner records its pairing like any other: a `Pending`
@@ -575,7 +583,7 @@ mod prepair_record_shape_tests {
                     SECRET_ID,
                     ChannelQuery::Replica {
                         channel_id: CHANNEL,
-                        replica_id: ReplicaId(OWN_REPLICA),
+                        replica_id: ReplicaId::new(OWN_REPLICA).expect("non-zero replica id"),
                     },
                 )
                 .await
@@ -584,7 +592,8 @@ mod prepair_record_shape_tests {
                 .expect("own roster row present");
             assert_eq!(member.status, ChannelStatus::Paired);
             assert_eq!(
-                member.transports, lf.own_transports,
+                member.transports.as_slice(),
+                lf.own_transports,
                 "every advertised endpoint, in preference order"
             );
             assert_eq!(
@@ -621,7 +630,7 @@ mod prepair_record_shape_tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: ChannelId(100),
-                        replica_id: ReplicaId(OWN_REPLICA),
+                        replica_id: ReplicaId::new(OWN_REPLICA).expect("non-zero replica id"),
                         transports: endpoints(),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Source,
@@ -683,7 +692,7 @@ mod prepair_record_shape_tests {
             assert_eq!(helper.status, ChannelStatus::Pending);
             let _ = ChannelRecord::Replica(ReplicaMember {
                 channel_id: CHANNEL,
-                replica_id: ReplicaId(OWN_REPLICA),
+                replica_id: ReplicaId::new(OWN_REPLICA).expect("non-zero replica id"),
                 transports: endpoints(),
                 communication_info: HashMap::new(),
                 role: ReplicaRole::Destination,
@@ -776,11 +785,12 @@ mod replica_id_conflict_tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id,
-                    replica_id: ReplicaId(id),
-                    transports: vec![TransportProtocol {
+                    replica_id: ReplicaId::new(id).expect("non-zero replica id"),
+                    transports: TransportProtocol {
                         uri: "https://peer.example".to_owned(),
                         protocol: Protocol::Https as i32,
-                    }],
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Source,
                     status: ChannelStatus::Paired,
@@ -1147,7 +1157,7 @@ mod own_member_channel_tests {
                 SECRET_ID,
                 ChannelQuery::Replica {
                     channel_id: GROUP,
-                    replica_id: ReplicaId(OWN),
+                    replica_id: ReplicaId::new(OWN).expect("non-zero replica id"),
                 },
             )
             .await
@@ -1254,8 +1264,8 @@ mod own_member_channel_tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: GROUP,
-                        replica_id: ReplicaId(OWN),
-                        transports: lf.own_transports.clone(),
+                        replica_id: ReplicaId::new(OWN).expect("non-zero replica id"),
+                        transports: lf.own_transports.clone().try_into().expect("own endpoints"),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Source,
                         status: ChannelStatus::Paired,
@@ -1362,8 +1372,12 @@ mod channel_in_use_tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP,
-                    replica_id: ReplicaId(replica_id),
-                    transports: Vec::new(),
+                    replica_id: ReplicaId::new(replica_id).expect("non-zero replica id"),
+                    transports: derec_proto::TransportProtocol {
+                        uri: "https://peer.example".to_owned(),
+                        protocol: derec_proto::Protocol::Https as i32,
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Destination,
                     status: ChannelStatus::Paired,
@@ -2448,7 +2462,7 @@ mod refusal_tests {
             let held = roster(&creator).await.expect("roster");
             assert!(
                 held.iter()
-                    .any(|m| m.replica_id.0 == 2 && m.status == ChannelStatus::Pending),
+                    .any(|m| m.replica_id.get() == 2 && m.status == ChannelStatus::Pending),
                 "the responder still holds the member, Pending: {held:?}"
             );
         });
@@ -2469,7 +2483,11 @@ mod refusal_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: HELD_CHANNEL,
-                    transports: Vec::new(),
+                    transports: derec_proto::TransportProtocol {
+                        uri: "https://peer.example".to_owned(),
+                        protocol: derec_proto::Protocol::Https as i32,
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -2512,8 +2530,12 @@ mod refusal_tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP_CHANNEL,
-                    replica_id: ReplicaId(9),
-                    transports: Vec::new(),
+                    replica_id: ReplicaId::new(9).expect("non-zero replica id"),
+                    transports: derec_proto::TransportProtocol {
+                        uri: "https://peer.example".to_owned(),
+                        protocol: derec_proto::Protocol::Https as i32,
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Source,
                     status: ChannelStatus::Paired,
@@ -2612,7 +2634,7 @@ mod refusal_tests {
                             .await
                             .expect("roster")
                             .iter()
-                            .any(|m| m.replica_id.0 == 2),
+                            .any(|m| m.replica_id.get() == 2),
                         "{own:?}, group ring {group}: no member is kept"
                     );
                 }
@@ -2661,7 +2683,7 @@ mod refusal_tests {
                     .await
                     .expect("roster")
                     .iter()
-                    .any(|m| m.replica_id.0 == 2),
+                    .any(|m| m.replica_id.get() == 2),
                 "no member is kept"
             );
             assert!(
@@ -2968,7 +2990,7 @@ mod fingerprint_expiry_tests {
             .await
             .expect("roster")
             .into_iter()
-            .find(|m| m.replica_id.0 == 2)
+            .find(|m| m.replica_id.get() == 2)
     }
 
     async fn age_member(device: &mut Device) -> ReplicaMember {
@@ -3119,7 +3141,7 @@ mod fingerprint_expiry_tests {
             let (mut creator, _scanner) = replica_pair(KeyRotation::Off, KeyRotation::Off).await;
             let member = peer_member(&creator).await.expect("member");
             let mut own = member.clone();
-            own.replica_id = ReplicaId(1);
+            own.replica_id = ReplicaId::new(1).expect("non-zero replica id");
             own.status = ChannelStatus::Pending;
             own.created_at -= WINDOW + 1;
             creator
@@ -3189,7 +3211,11 @@ mod rotated_group_response_tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: HELD,
-                    transports: Vec::new(),
+                    transports: derec_proto::TransportProtocol {
+                        uri: "https://peer.example".to_owned(),
+                        protocol: derec_proto::Protocol::Https as i32,
+                    }
+                    .into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,

@@ -132,7 +132,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
             timestamp: Some(timestamp),
             // The asker names itself so the answer can be routed back to a
             // member rather than treated as an owner ↔ helper exchange.
-            replica_id: Some(own),
+            replica_id: Some(own.get()),
             reply_to_transports,
         };
         let envelope = DeRecMessageBuilder::channel()
@@ -216,7 +216,7 @@ async fn on_request<S: StoreSet>(
             .into_iter()
             .collect(),
         timestamp: Some(timestamp),
-        replica_id: local.replica_id,
+        replica_id: local.replica_id.map(ReplicaId::get),
     };
 
     let envelope = DeRecMessageBuilder::channel()
@@ -233,7 +233,7 @@ async fn on_request<S: StoreSet>(
     // reply-to at all.
     let reply_to = filter_reply_to(local.policy, &reply_to_owned(request));
     let endpoint = if reply_to.is_empty() {
-        member.transports.clone()
+        member.transports.to_vec()
     } else {
         reply_to
     };
@@ -385,7 +385,7 @@ async fn finish<S: StoreSet>(
         .iter()
         .filter(|(_, v)| **v == group_version)
         .map(|(id, _)| *id)
-        .min_by_key(|id| (Some(*id) != source, id.0))
+        .min_by_key(|id| (Some(*id) != source, id.get()))
         .ok_or(Error::Invariant(
             "a newer group version was reported by nobody",
         ))?;
@@ -417,7 +417,7 @@ async fn finish<S: StoreSet>(
         version: group_version,
         timestamp: Some(timestamp),
         reply_to_transports,
-        replica_id: local.replica_id,
+        replica_id: local.replica_id.map(ReplicaId::get),
     };
     let envelope = DeRecMessageBuilder::channel()
         .channel_id(member.channel_id)
@@ -433,14 +433,14 @@ async fn finish<S: StoreSet>(
         secret_id,
         local_version,
         group_version,
-        from = winner.0,
+        from = winner.get(),
         "replica catch-up: fetching the newest state"
     );
 
     Ok(vec![DeRecEvent::ReplicaDiscoveryComplete {
         local_version,
         group_version,
-        fetched_from: Some(winner.0),
+        fetched_from: Some(winner.get()),
     }])
 }
 
@@ -487,8 +487,8 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id,
-                    replica_id: ReplicaId(id),
-                    transports: vec![endpoint(uri)],
+                    replica_id: ReplicaId::new(id).expect("non-zero replica id"),
+                    transports: endpoint(uri).into(),
                     communication_info: HashMap::new(),
                     role,
                     status: ChannelStatus::Paired,
@@ -577,7 +577,9 @@ mod tests {
                     SECRET_ID,
                     StateItem::PendingReplicaDiscovery {
                         local_version: 7,
-                        pending: HashSet::from([ReplicaId(1001)]),
+                        pending: HashSet::from(
+                            [ReplicaId::new(1001).expect("non-zero replica id")],
+                        ),
                         reported: HashMap::new(),
                         started_at: 0,
                     },
@@ -589,7 +591,7 @@ mod tests {
             let events = super::on_response(
                 &mut rig.stores(),
                 &lf.local(),
-                ReplicaId(1001),
+                ReplicaId::new(1001).expect("non-zero replica id"),
                 &versions_response(Some(5)),
             )
             .await
@@ -652,7 +654,10 @@ mod tests {
                     SECRET_ID,
                     StateItem::PendingReplicaDiscovery {
                         local_version: 5,
-                        pending: HashSet::from([ReplicaId(1001), ReplicaId(1003)]),
+                        pending: HashSet::from([
+                            ReplicaId::new(1001).expect("non-zero replica id"),
+                            ReplicaId::new(1003).expect("non-zero replica id"),
+                        ]),
                         reported: HashMap::new(),
                         started_at: 0,
                     },
@@ -664,7 +669,7 @@ mod tests {
             let events = super::on_response(
                 &mut rig.stores(),
                 &lf.local(),
-                ReplicaId(1001),
+                ReplicaId::new(1001).expect("non-zero replica id"),
                 &versions_response(Some(6)),
             )
             .await
@@ -677,7 +682,7 @@ mod tests {
             let events = super::on_response(
                 &mut rig.stores(),
                 &lf.local(),
-                ReplicaId(1003),
+                ReplicaId::new(1003).expect("non-zero replica id"),
                 &versions_response(Some(7)),
             )
             .await
@@ -743,8 +748,13 @@ mod tests {
                     SECRET_ID,
                     StateItem::PendingReplicaDiscovery {
                         local_version: 5,
-                        pending: HashSet::from([ReplicaId(1001)]),
-                        reported: HashMap::from([(ReplicaId(1003), 7)]),
+                        pending: HashSet::from(
+                            [ReplicaId::new(1001).expect("non-zero replica id")],
+                        ),
+                        reported: HashMap::from([(
+                            ReplicaId::new(1003).expect("non-zero replica id"),
+                            7,
+                        )]),
                         started_at: 0,
                     },
                 )
@@ -754,7 +764,7 @@ mod tests {
             let events = super::on_response(
                 &mut rig.stores(),
                 &lf.local(),
-                ReplicaId(1001),
+                ReplicaId::new(1001).expect("non-zero replica id"),
                 &versions_response(Some(7)),
             )
             .await
@@ -1000,8 +1010,8 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: PAIRING,
-                    replica_id: ReplicaId(1003),
-                    transports: vec![endpoint("https://joiner")],
+                    replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                    transports: endpoint("https://joiner").into(),
                     communication_info: HashMap::new(),
                     role: ReplicaRole::Destination,
                     status: ChannelStatus::Pending,

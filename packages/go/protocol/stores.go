@@ -293,6 +293,12 @@ type ShareStore interface {
 	// the incoming share is persisted, every version stored on the channel
 	// other than the incoming one and keepVersion is removed. Shares under
 	// other channels or partitions must be left untouched.
+	//
+	// An owner uses it the same way on its own rows: once a helper confirms
+	// a version, the owner removes its rows for that channel other than the
+	// confirmed version and the round's keepVersion, since the helper no
+	// longer holds them. The library chooses keepVersion: the newest older
+	// version whose round did not fall short of its threshold.
 	RemoveVersions(secretID, channelID uint64, versions []uint32) error
 	// RemoveVersionsMany is RemoveVersions for several channels in one call,
 	// each entry dropping its versions under its channel the way
@@ -301,28 +307,6 @@ type ShareStore interface {
 	// versions across several channels at once, so a backend that can delete
 	// them in one statement or transaction should.
 	RemoveVersionsMany(secretID uint64, entries []ShareVersionsEntry) error
-	// KeepVersion is asked by an owner, once per sharing round and before
-	// anything is sent, which one older version every helper keeps after
-	// version is distributed. It is asked on library-started publishes too.
-	// The answer becomes StoreShareRequestMessage.keepVersion, the same
-	// value for every helper in the round.
-	//
-	// A helper that stores version keeps it and the returned version, and
-	// deletes every other version it holds; 0 keeps no other version. An
-	// answer equal to or greater than version fails the round with
-	// derec.CodeInvalidKeepVersion before anything is sent.
-	//
-	// Return the last version that is valid: the newest one whose
-	// SharingComplete event reported ThresholdMet. If version never
-	// reaches threshold, that version is what the secret recovers from, so
-	// helpers must still hold it. Only the application knows which
-	// versions committed; nothing in the stores records it.
-	//
-	// The answer also governs this store's owner-side rows: when a helper
-	// confirms version, the library removes, through RemoveVersions, this
-	// device's rows for that channel other than version and the returned
-	// version. Replica pushes never consult it.
-	KeepVersion(secretID uint64, version uint32) (uint32, error)
 	// RecordVerification records that the helper has seen a verification
 	// challenge for the share at (secretID, channelID, version), called
 	// once per accepted challenge, after the challenged share is found and

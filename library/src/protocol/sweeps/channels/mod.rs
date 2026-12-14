@@ -110,7 +110,7 @@ impl<
             .replicas_on_channel(self.secret_id, channel_id, ReplicaFilter::default())
             .await?;
 
-        let own = self.replica_id.map(crate::types::ReplicaId);
+        let own = self.replica_id;
         if on_channel
             .iter()
             .any(|m| Some(m.replica_id) != own || m.status == ChannelStatus::Paired)
@@ -194,7 +194,7 @@ impl<
         for member in &expired {
             tracing::info!(
                 channel_id = member.channel_id.0,
-                replica_id = member.replica_id.0,
+                replica_id = member.replica_id.get(),
                 elapsed_secs = now.saturating_sub(member.created_at),
                 "expired pending replica member removed"
             );
@@ -225,7 +225,7 @@ impl<
             .replicas_matching(
                 self.secret_id,
                 crate::protocol::types::ReplicaFilter {
-                    ids: vec![crate::types::ReplicaId(own)],
+                    ids: vec![own],
                     ..Default::default()
                 },
             )

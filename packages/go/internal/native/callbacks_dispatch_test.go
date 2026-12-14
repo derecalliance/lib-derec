@@ -101,7 +101,6 @@ type mockShareStore struct {
 	removeChannelFn      func(secretID, channelID uint64) error
 	removeVersionsFn     func(secretID, channelID uint64, versions []uint32) error
 	removeVersionsManyFn func(secretID uint64, entries []ShareVersionsEntry) error
-	keepVersionFn        func(secretID uint64, version uint32) (uint32, error)
 	recordVerificationFn func(secretID, channelID uint64, version uint32) error
 }
 
@@ -131,9 +130,6 @@ func (m *mockShareStore) RemoveVersions(secretID, channelID uint64, versions []u
 }
 func (m *mockShareStore) RemoveVersionsMany(secretID uint64, entries []ShareVersionsEntry) error {
 	return m.removeVersionsManyFn(secretID, entries)
-}
-func (m *mockShareStore) KeepVersion(secretID uint64, version uint32) (uint32, error) {
-	return m.keepVersionFn(secretID, version)
 }
 func (m *mockShareStore) RecordVerification(secretID, channelID uint64, version uint32) error {
 	return m.recordVerificationFn(secretID, channelID, version)
@@ -1159,39 +1155,6 @@ func TestDispatchShareRemoveVersionsMany_DecodesPairs(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Fatalf("malformed input reached the store %d times", calls)
-	}
-}
-
-func TestDispatchShareKeepVersion(t *testing.T) {
-	var gotSecretID uint64
-	var gotVersion uint32
-	keeping := &storeSet{share: &mockShareStore{
-		keepVersionFn: func(secretID uint64, version uint32) (uint32, error) {
-			gotSecretID, gotVersion = secretID, version
-			return 3, nil
-		},
-	}}
-	status, keep := dispatchShareKeepVersion(keeping, 5, 4)
-	if status != ffiStatusOK || keep != 3 || gotSecretID != 5 || gotVersion != 4 {
-		t.Fatalf("status=%d keep=%d secretID=%d version=%d", status, keep, gotSecretID, gotVersion)
-	}
-
-	none := &storeSet{share: &mockShareStore{
-		keepVersionFn: func(secretID uint64, version uint32) (uint32, error) {
-			return 0, nil
-		},
-	}}
-	if status, keep := dispatchShareKeepVersion(none, 5, 4); status != ffiStatusOK || keep != 0 {
-		t.Fatalf("0 must cross unchanged, got status=%d keep=%d", status, keep)
-	}
-
-	failing := &storeSet{share: &mockShareStore{
-		keepVersionFn: func(secretID uint64, version uint32) (uint32, error) {
-			return 0, errors.New("backend down")
-		},
-	}}
-	if status, _ := dispatchShareKeepVersion(failing, 5, 4); status != ffiStatusFailure {
-		t.Fatalf("store error must surface as ffiStatusFailure, got %d", status)
 	}
 }
 

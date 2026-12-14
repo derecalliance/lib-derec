@@ -71,7 +71,10 @@ impl<
         &mut self,
         events: &mut Vec<DeRecEvent>,
     ) -> Result<()> {
-        let rounds = self.open_rounds().await?;
+        let Rounds {
+            open: rounds,
+            closed,
+        } = self.rounds().await?;
 
         let passes = self.time_out_expired(rounds);
 
@@ -98,7 +101,7 @@ impl<
             .partition(|(round, _)| round.pending.is_empty() && round.pending_replicas.is_empty());
 
         let mut written = Written::default();
-        let deferred = self.complete_rounds(answered, &mut written).await;
+        let deferred = self.complete_rounds(answered, &closed, &mut written).await;
         for (round, settled) in open.into_iter().chain(deferred) {
             let version = round.version;
             match self.save_round(round).await {
@@ -164,12 +167,16 @@ impl<
     /// silent there. Rounds are reported in version order.
     ///
     /// The rounds close together: one read of the confirmed helpers' weights
-    /// and one removal of the rounds. When the weights cannot be read, no
-    /// round closes: all of them are returned, to be saved as they stand and
-    /// completed on a later call, so `threshold_met` is never guessed.
+    /// and one write that keeps only each round's outcome. When the weights
+    /// cannot be read, no round closes: all of them are returned, to be saved
+    /// as they stand and completed on a later call, so `threshold_met` is
+    /// never guessed. Once the outcomes are written, closed rows below the
+    /// newest version that met its threshold are dropped (see
+    /// `drop_superseded`): no later `keepVersion` can name them.
     async fn complete_rounds(
         &mut self,
         mut answered: Vec<(SharingRoundState, Settled)>,
+        closed: &[ClosedRound],
         written: &mut Written,
     ) -> Vec<(SharingRoundState, Settled)> {
         if answered.is_empty() {
@@ -192,14 +199,41 @@ impl<
             }
         };
 
-        let keys: Vec<StateKey> = versions
+        let outcomes: Vec<StateItem> = answered
             .iter()
-            .map(|&version| StateKey::SharingRound { version })
+            .zip(&thresholds_met)
+            .map(|((round, _), &threshold_met)| {
+                StateItem::SharingRound(Box::new(SharingRoundState {
+                    version: round.version,
+                    pending: HashSet::new(),
+                    confirmed: HashSet::new(),
+                    failed: HashSet::new(),
+                    pending_replicas: HashSet::new(),
+                    synced_replicas: HashSet::new(),
+                    behind_replicas: HashSet::new(),
+                    started_at: round.started_at,
+                    keep_version: None,
+                    threshold: round.threshold,
+                    threshold_met: Some(threshold_met),
+                }))
+            })
             .collect();
-        if let Err(error) = self.state_store.remove_many(self.secret_id, &keys).await {
+        if let Err(error) = self.state_store.save_many(self.secret_id, outcomes).await {
             written.fail(&versions, error.into());
             return Vec::new();
         }
+
+        let mut outcomes: Vec<ClosedRound> = closed.to_vec();
+        outcomes.extend(
+            versions
+                .iter()
+                .zip(&thresholds_met)
+                .map(|(&version, &threshold_met)| ClosedRound {
+                    version,
+                    threshold_met,
+                }),
+        );
+        self.drop_superseded(&outcomes).await;
 
         for ((round, mut settled), threshold_met) in answered.into_iter().zip(thresholds_met) {
             if !round.synced_replicas.is_empty() && round.behind_replicas.is_empty() {
@@ -264,20 +298,60 @@ impl<
         Ok(())
     }
 
-    /// Every sharing round still open.
-    async fn open_rounds(&self) -> Result<Vec<SharingRoundState>> {
+    /// Every sharing round row, split into the open rounds and the closed
+    /// ones.
+    async fn rounds(&self) -> Result<Rounds> {
         let items = self
             .state_store
             .load_all(self.secret_id, StateKind::SharingRound)
             .await?;
 
-        Ok(items
-            .into_iter()
-            .filter_map(|item| match item {
-                StateItem::SharingRound(round) => Some(*round),
-                _ => None,
+        let mut rounds = Rounds::default();
+        for item in items {
+            let StateItem::SharingRound(round) = item else {
+                continue;
+            };
+            match round.threshold_met {
+                None => rounds.open.push(*round),
+                Some(threshold_met) => rounds.closed.push(ClosedRound {
+                    version: round.version,
+                    threshold_met,
+                }),
+            }
+        }
+        Ok(rounds)
+    }
+
+    /// Drop the closed rows of `outcomes` below the newest version that met
+    /// its threshold. The walk that chooses a `keepVersion` stops at that
+    /// version, so nothing below it is ever read again. A failure leaves the
+    /// rows for the next round that closes to drop.
+    async fn drop_superseded(&mut self, outcomes: &[ClosedRound]) {
+        let Some(newest_met) = outcomes
+            .iter()
+            .filter(|round| round.threshold_met)
+            .map(|round| round.version)
+            .max()
+        else {
+            return;
+        };
+        let keys: Vec<StateKey> = outcomes
+            .iter()
+            .filter(|round| round.version < newest_met)
+            .map(|round| StateKey::SharingRound {
+                version: round.version,
             })
-            .collect())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        if let Err(_error) = self.state_store.remove_many(self.secret_id, &keys).await {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                error = %_error,
+                "superseded sharing rounds could not be dropped; a later round retries"
+            );
+        }
     }
 
     /// Drop, in one call, the owner's proofs the helpers in `settled` can no
@@ -511,7 +585,7 @@ impl<
             .replicas_matching(
                 self.secret_id,
                 ReplicaFilter {
-                    ids: vec![ReplicaId(own)],
+                    ids: vec![own],
                     ..Default::default()
                 },
             )
@@ -633,7 +707,7 @@ fn time_out(round: &mut SharingRoundState) -> (Vec<ChannelId>, Vec<DeRecEvent>) 
     for replica_id in round.pending_replicas.drain().collect::<Vec<_>>() {
         round.behind_replicas.insert(replica_id);
         events.push(DeRecEvent::ReplicaSyncFailed {
-            replica_id: replica_id.0,
+            replica_id: replica_id.get(),
             version: round.version,
             reason: ReplicaSyncFailureReason::TimedOut,
             error: "timeout".to_owned(),
@@ -641,7 +715,7 @@ fn time_out(round: &mut SharingRoundState) -> (Vec<ChannelId>, Vec<DeRecEvent>) 
 
         #[cfg(feature = "logging")]
         tracing::warn!(
-            replica_id = replica_id.0,
+            replica_id = replica_id.get(),
             version = round.version,
             "sharing round: replica timed out"
         );
@@ -712,6 +786,21 @@ struct Settled {
     closed: Vec<u32>,
     /// The events reporting the participants a round timed out.
     timeout_events: Vec<DeRecEvent>,
+}
+
+/// The sharing round rows of one partition, split by whether the round is
+/// still open.
+#[derive(Default)]
+struct Rounds {
+    open: Vec<SharingRoundState>,
+    closed: Vec<ClosedRound>,
+}
+
+/// A closed sharing round's version and outcome.
+#[derive(Clone, Copy)]
+struct ClosedRound {
+    version: u32,
+    threshold_met: bool,
 }
 
 /// What the rounds written in one pass report, and the first write that
@@ -870,8 +959,8 @@ fn replica_summary(round: &SharingRoundState) -> Option<DeRecEvent> {
     if round.synced_replicas.is_empty() && round.behind_replicas.is_empty() {
         return None;
     }
-    let mut synced: Vec<u64> = round.synced_replicas.iter().map(|r| r.0).collect();
-    let mut behind: Vec<u64> = round.behind_replicas.iter().map(|r| r.0).collect();
+    let mut synced: Vec<u64> = round.synced_replicas.iter().map(|r| r.get()).collect();
+    let mut behind: Vec<u64> = round.behind_replicas.iter().map(|r| r.get()).collect();
     // Sets are unordered; sort so the event is reproducible.
     synced.sort_unstable();
     behind.sort_unstable();

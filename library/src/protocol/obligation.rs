@@ -323,13 +323,12 @@ impl Obligation {
             // by the identity it named on the channel it wrote on — never
             // through a helper-channel lookup, which a group channel has no
             // row for.
-            _ if let Some(author) = replica_author(&self.request) => {
-                stores
-                    .channels
-                    .load_replica_member(local.secret_id, self.channel_id, author)
-                    .await?
-                    .transports
-            }
+            _ if let Some(author) = replica_author(&self.request) => stores
+                .channels
+                .load_replica_member(local.secret_id, self.channel_id, author)
+                .await?
+                .transports
+                .into_vec(),
             _ if self.arrived_on_group(stores, local).await? => return Ok(None),
             _ => {
                 stores

@@ -118,7 +118,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     // without it they would be acting on absence alone.
     let peers: Vec<ReplicaMember> = roster
         .iter()
-        .filter(|m| m.replica_id.0 != own)
+        .filter(|m| m.replica_id != own)
         .cloned()
         .collect();
     let keys = load_member_keys(stores, local, &peers).await?;
@@ -131,7 +131,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
             &memo,
             key,
             &[],
-            Some(target.0),
+            Some(target.get()),
             peer.channel_id,
         )?;
         let envelope = apply_trace_id(&request.envelope, trace_id)?;
@@ -151,7 +151,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     // flagged itself, and would take the copy as an empty version instead.
     // Only a confirmed member was ever handed the vault: one still `Pending`
     // gets the notice alone.
-    if target.0 != own
+    if target != own
         && member.status != ChannelStatus::Pending
         && notified.contains(&member.replica_id)
         && !PeerCapabilities::from(&member.communication_info).leaves_when_told()
@@ -166,12 +166,12 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
 
     let mut records = Vec::new();
     let mut events = Vec::new();
-    if target.0 == own {
+    if target == own {
         records.push(flagged_unpairing(&member));
     } else {
         drop_member(stores, local, &member).await?;
         events.push(DeRecEvent::ReplicaRemoved {
-            replica_id: target.0,
+            replica_id: target.get(),
         });
     }
 
@@ -184,7 +184,7 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
             ..successor.clone()
         }));
         events.push(DeRecEvent::ReplicaSourceChanged {
-            replica_id: successor.replica_id.0,
+            replica_id: successor.replica_id.get(),
         });
     }
     if !records.is_empty() {
@@ -194,8 +194,8 @@ pub(in crate::protocol) async fn start<S: StoreSet>(
     #[cfg(feature = "logging")]
     tracing::info!(
         secret_id,
-        target = target.0,
-        voluntary = target.0 == own,
+        target = target.get(),
+        voluntary = target == own,
         notified = notified.len(),
         "replica removal announced"
     );
@@ -232,7 +232,7 @@ async fn send_farewell<S: StoreSet>(
         shares: Vec::new(),
         shared_key: Vec::new(),
         version,
-        author_replica_id: local.replica_id,
+        author_replica_id: local.replica_id.map(u64::from),
     };
     let timestamp = current_timestamp();
     let envelope = DeRecMessageBuilder::channel()
@@ -247,7 +247,7 @@ async fn send_farewell<S: StoreSet>(
             timestamp: Some(timestamp),
             secret_id: local.secret_id,
             reply_to_transports: Vec::new(),
-            replica_id: local.replica_id,
+            replica_id: local.replica_id.map(u64::from),
         }))
         .encrypt(key)?
         .build()?
@@ -297,10 +297,10 @@ pub(in crate::protocol) async fn reconcile<S: StoreSet>(
     let mut removed = Vec::new();
     let mut self_removed = false;
     for member in stored.iter() {
-        if roster_ids.contains(&member.replica_id.0) {
+        if roster_ids.contains(&member.replica_id.get()) {
             continue;
         }
-        if Some(member.replica_id.0) == local.replica_id {
+        if Some(member.replica_id.get()) == local.replica_id.map(u64::from) {
             self_removed = true;
             continue;
         }
@@ -326,7 +326,7 @@ pub(in crate::protocol) async fn reconcile<S: StoreSet>(
                 },
             )
             .await?;
-        removed.push(member.replica_id.0);
+        removed.push(member.replica_id.get());
     }
 
     if self_removed {
@@ -461,7 +461,7 @@ async fn on_request<S: StoreSet>(
 
     // Told to leave: nothing more is sent to this device, so it drops
     // everything now rather than waiting for a roster.
-    if Some(target.0) == local.replica_id {
+    if Some(target.get()) == local.replica_id.map(u64::from) {
         let version = stores
             .user_secrets
             .load_latest(local.secret_id)
@@ -581,8 +581,8 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP,
-                    replica_id: ReplicaId(id),
-                    transports: vec![endpoint("https://peer.example")],
+                    replica_id: ReplicaId::new(id).expect("non-zero replica id"),
+                    transports: endpoint("https://peer.example").into(),
                     communication_info: HashMap::from([(
                         DEREC_PROTOCOL_VERSION_KEY.to_owned(),
                         "1.0".to_owned(),
@@ -707,7 +707,7 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(9001),
-                        transports: vec![endpoint("https://helper.example")],
+                        transports: endpoint("https://helper.example").into(),
                         communication_info: HashMap::new(),
                         peer_role: SenderKind::Helper,
                         status: ChannelStatus::Paired,
@@ -813,7 +813,7 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Helper(HelperChannel {
                         channel_id: ChannelId(9001),
-                        transports: vec![endpoint("https://helper.example")],
+                        transports: endpoint("https://helper.example").into(),
                         communication_info: HashMap::new(),
                         peer_role: SenderKind::Helper,
                         status: ChannelStatus::Paired,
@@ -899,7 +899,7 @@ mod tests {
             .await
             .expect("roster")
             .into_iter()
-            .find(|m| m.replica_id.0 == id)
+            .find(|m| m.replica_id.get() == id)
             .expect("member present")
             .role
     }
@@ -952,7 +952,7 @@ mod tests {
                     .await
                     .expect("roster")
                     .iter()
-                    .all(|m| m.replica_id.0 != 1001)
+                    .all(|m| m.replica_id.get() != 1001)
             );
         });
     }
@@ -1290,8 +1290,8 @@ mod tests {
                         SECRET_ID,
                         ChannelRecord::Replica(ReplicaMember {
                             channel_id: PAIRING,
-                            replica_id: ReplicaId(1003),
-                            transports: vec![endpoint("https://joiner.example")],
+                            replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                            transports: endpoint("https://joiner.example").into(),
                             communication_info: HashMap::new(),
                             role: ReplicaRole::Destination,
                             status: ChannelStatus::Paired,
@@ -1365,8 +1365,8 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: PAIRING,
-                        replica_id: ReplicaId(1003),
-                        transports: vec![endpoint("https://joiner.example")],
+                        replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                        transports: endpoint("https://joiner.example").into(),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Destination,
                         status: ChannelStatus::Paired,
@@ -1393,7 +1393,7 @@ mod tests {
                 .await
                 .expect("roster")
                 .iter()
-                .map(|m| m.replica_id.0)
+                .map(|m| m.replica_id.get())
                 .collect();
             ids.sort_unstable();
             assert_eq!(ids, vec![1001, 1002]);
@@ -1524,7 +1524,7 @@ mod tests {
                 .await
                 .expect("roster")
                 .into_iter()
-                .find(|m| m.replica_id.0 == 1002)
+                .find(|m| m.replica_id.get() == 1002)
                 .expect("still recorded");
             assert_eq!(departing.status, ChannelStatus::Unpairing);
         });
@@ -1567,8 +1567,8 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Replica(ReplicaMember {
                     channel_id: GROUP,
-                    replica_id: ReplicaId(1003),
-                    transports: vec![endpoint(LEAVING)],
+                    replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                    transports: endpoint(LEAVING).into(),
                     communication_info: advertised
                         .map(|v| {
                             HashMap::from([(DEREC_PROTOCOL_VERSION_KEY.to_owned(), v.to_owned())])
@@ -1587,7 +1587,7 @@ mod tests {
                 SECRET_ID,
                 ChannelRecord::Helper(HelperChannel {
                     channel_id: HELPER,
-                    transports: vec![endpoint("https://helper.example")],
+                    transports: endpoint("https://helper.example").into(),
                     communication_info: HashMap::new(),
                     status: ChannelStatus::Paired,
                     created_at: 0,
@@ -1737,8 +1737,8 @@ mod tests {
                     SECRET_ID,
                     ChannelRecord::Replica(ReplicaMember {
                         channel_id: PAIRING,
-                        replica_id: ReplicaId(1003),
-                        transports: vec![endpoint(LEAVING)],
+                        replica_id: ReplicaId::new(1003).expect("non-zero replica id"),
+                        transports: endpoint(LEAVING).into(),
                         communication_info: HashMap::new(),
                         role: ReplicaRole::Destination,
                         status: ChannelStatus::Pending,
@@ -1793,7 +1793,7 @@ mod tests {
                     .await
                     .expect("roster")
                     .iter()
-                    .any(|m| m.replica_id.0 == 1003),
+                    .any(|m| m.replica_id.get() == 1003),
                 "no row is kept for it"
             );
             assert!(

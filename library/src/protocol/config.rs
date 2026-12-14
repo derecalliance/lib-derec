@@ -147,10 +147,7 @@ impl<
     /// [`ReplicaFilter::exclude`](crate::protocol::types::ChannelFilter::exclude)
     /// list. See [`Local::exclude_self`](crate::protocol::context::Local::exclude_self).
     pub(super) fn exclude_self(&self) -> Vec<crate::types::ReplicaId> {
-        self.replica_id
-            .map(crate::types::ReplicaId)
-            .into_iter()
-            .collect()
+        self.replica_id.into_iter().collect()
     }
 
     /// Generate an out-of-band contact message (QR code payload, deep link, …).

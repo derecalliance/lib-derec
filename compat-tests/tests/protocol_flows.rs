@@ -514,7 +514,7 @@ macro_rules! node_impl {
                     .unwrap()
                     .values()
                     .map(|row| Member {
-                        replica_id: row.replica_id.0,
+                        replica_id: u64::from(row.replica_id),
                         channel_id: row.channel_id.0,
                         role: format!("{:?}", row.role),
                     })

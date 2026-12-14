@@ -8,6 +8,7 @@ use crate::Result;
 use crate::protocol::peer_capabilities::roster_communication_info;
 use crate::protocol::types::{
     ChannelStatus, HelperChannel, HelperInfo, KeepRecoveryChannel, ReplicaRole, Replicas, Secret,
+    Transports,
 };
 use crate::protocol::{ChannelKey, DeRecEvent, NotRestoredReason};
 use crate::types::{ChannelId, ReplicaId, SharedKey};
@@ -72,19 +73,19 @@ impl RestorePlan {
 
         let channel_id = ChannelId(h.channel_id);
         self.roster_ids.insert(h.channel_id);
-        if h.transports.is_empty() {
+        let Ok(transports) = Transports::new(h.transports.clone()) else {
             self.not_restored.push(DeRecEvent::PeerNotRestored {
                 channel_id,
                 replica_id: None,
                 reason: NotRestoredReason::NoTransports,
             });
             return Ok(());
-        }
+        };
         self.written_ids.insert(h.channel_id);
         self.helpers.push((
             HelperChannel {
                 channel_id,
-                transports: h.transports.clone(),
+                transports,
                 communication_info: roster_communication_info(&h.communication_info),
                 status: ChannelStatus::Paired,
                 created_at: now_secs(),

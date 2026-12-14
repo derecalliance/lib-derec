@@ -190,7 +190,7 @@ The library is developed in Rust but ported to other languages and frameworks us
 The source of truth is always the Rust SDK
 
 All specific components needed for package generation that are not rust are placed at ./packages
-For each SDK ported, there must be the corresponding smoke test at ./bindings
+For each SDK ported, there must be the corresponding e2e test at ./e2e-tests
 
 ---
 

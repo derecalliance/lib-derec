@@ -251,12 +251,6 @@ type inMemoryShareStore struct {
 	mu   sync.Mutex
 	data map[shareStoreKey]Share
 
-	// keep, when keepSet, is every KeepVersion answer; otherwise the store
-	// answers version-1, keeping the previous version.
-	keep             uint32
-	keepSet          bool
-	keepVersionCalls []uint32
-
 	// recordVerificationErr, when non-nil, is returned by every
 	// RecordVerification call instead of nil — lets a test inject a
 	// *ShareStoreRefusedError or a plain backend error.
@@ -388,16 +382,6 @@ func (s *inMemoryShareStore) RemoveVersionsMany(secretID uint64, entries []Share
 		}
 	}
 	return nil
-}
-
-func (s *inMemoryShareStore) KeepVersion(secretID uint64, version uint32) (uint32, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.keepVersionCalls = append(s.keepVersionCalls, version)
-	if s.keepSet {
-		return s.keep, nil
-	}
-	return version - 1, nil
 }
 
 func (s *inMemoryShareStore) RecordVerification(secretID, channelID uint64, version uint32) error {
@@ -926,7 +910,7 @@ func TestSetCommunicationInfo_EmptyMap(t *testing.T) {
 // *derec.Error rather than crashing. The full get→verify round trip
 // needs a genuinely paired channel, which this unit test cannot set up
 // without driving the pairing flow end to end — that's covered by the
-// Task 9 smoke test.
+// Task 9 e2e test.
 func TestGetFingerprint_UnpairedChannel(t *testing.T) {
 	p := newTestProtocol(t)
 	_, err := p.GetFingerprint(42)

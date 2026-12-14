@@ -385,13 +385,20 @@ mod tests {
     use super::*;
     use crate::models::{ChannelStatus, ReplicaId, ReplicaRole};
     use crate::traits::test_support::{Fake, calls, now, ready, through_a_borrow};
-    use derec_proto::SenderKind;
+    use derec_proto::{Protocol, SenderKind, TransportProtocol};
     use std::collections::HashMap;
+
+    fn endpoint() -> TransportProtocol {
+        TransportProtocol {
+            uri: "https://peer.example".to_owned(),
+            protocol: Protocol::Https as i32,
+        }
+    }
 
     fn helper() -> ChannelRecord {
         ChannelRecord::Helper(HelperChannel {
             channel_id: ChannelId(7),
-            transports: Vec::new(),
+            transports: endpoint().into(),
             communication_info: HashMap::new(),
             peer_role: SenderKind::Helper,
             status: ChannelStatus::Paired,
@@ -429,8 +436,8 @@ mod tests {
             self.record("replicas");
             ready(vec![ReplicaMember {
                 channel_id: ChannelId(9),
-                replica_id: ReplicaId(3),
-                transports: Vec::new(),
+                replica_id: ReplicaId::new(3).expect("non-zero replica id"),
+                transports: endpoint().into(),
                 communication_info: HashMap::new(),
                 role: ReplicaRole::Source,
                 status: ChannelStatus::Paired,

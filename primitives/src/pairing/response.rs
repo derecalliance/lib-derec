@@ -319,7 +319,7 @@ pub fn produce(
     Ok(ProduceResult {
         envelope,
         shared_key,
-        peer_transports,
+        peer_transports: peer_transports.into_vec(),
         channel_id: rekeyed_channel_id,
     })
 }

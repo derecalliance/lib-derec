@@ -42,7 +42,8 @@ mod vault;
 
 pub use channel::{
     CHANNEL_RECORD_SCHEMA_VERSION, ChannelFilter, ChannelQuery, ChannelRecord, ChannelStatus,
-    HelperChannel, HelperFilter, ReplicaFilter, ReplicaMember, ReplicaRole,
+    EmptyTransports, HelperChannel, HelperFilter, ReplicaFilter, ReplicaMember, ReplicaRole,
+    Transports,
 };
 pub use error::{
     ChannelStoreError, Refusal, SecretStoreError, ShareStoreError, StateStoreError, TransportError,
@@ -133,9 +134,22 @@ pub type WeightedChannel = (ChannelId, u32);
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
-    serde(transparent)
+    serde(try_from = "u64", into = "u64")
 )]
-pub struct ReplicaId(pub u64);
+pub struct ReplicaId(u64);
+
+impl ReplicaId {
+    /// `value` as an id, or `None` for the reserved `0`. Usable in `const`
+    /// items, where `ReplicaId::new(n).unwrap()` fails to compile for a zero.
+    pub const fn new(value: u64) -> Option<Self> {
+        if value == 0 { None } else { Some(Self(value)) }
+    }
+
+    /// The id's value, never `0`.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// A [`ReplicaId`] of `0`, which is reserved as the wire's absent-value
 /// sentinel.

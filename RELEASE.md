@@ -26,6 +26,8 @@ derec-cryptography   derec-proto ──► derec-types
                           |
                           ▼
                     derec-interop   (not published)
+
+derec-proto ──► derec-types ──► derec-postgres-sqlx
 ```
 
 `derec-proto` and `derec-cryptography` depend on none of the others and can be
@@ -35,6 +37,10 @@ published after it. `derec-primitives` depends on `derec-proto`,
 
 `derec-library` depends on all four and must be published only after the
 required versions of those crates are available on crates.io.
+
+`derec-postgres-sqlx` (folder `plugins/postgres-sqlx`) is a store plugin: it
+depends on `derec-types` and `derec-proto`, never on `derec-library`, so it
+is published after `derec-types` and independently of the library.
 
 `derec-interop` holds the C ABI and the WebAssembly bindings, and every SDK
 package (Node.js, Web, .NET, Go, React Native) is built from it. It sets
@@ -49,10 +55,11 @@ A typical release sequence is:
 3. derec-types
 4. derec-primitives
 5. derec-library
+6. derec-postgres-sqlx
 
 > [!INFO]
 > Step 2 may be performed at any point before step 4; step 3 needs step 1;
-> step 4 needs steps 1 to 3.
+> step 4 needs steps 1 to 3; step 6 needs steps 1 and 3.
 
 ## Release checklist
 
@@ -110,7 +117,7 @@ make all
 ```
 
 It lints, runs every test suite (Rust, Go, C++, TypeScript, and the on-device
-React Native smoke tests), builds and stages all six packages, and finishes by
+React Native e2e tests), builds and stages all six packages, and finishes by
 asserting every staged artifact reports the version `scripts/get-version.sh`
 resolves. If it exits zero, everything below is ready to publish; if it fails,
 nothing is.
@@ -122,13 +129,13 @@ repository has hit came from a step that was available to skip.
 
 ## Publishing Rust SDK
 
-Publish the five crates in dependency order:
+Publish the six crates in dependency order:
 
 ```bash
 cargo publish --workspace
 ```
 
-`derec-interop` and the smoke-test crates are marked `publish = false` and are skipped.
+`derec-interop` and the e2e-test crates are marked `publish = false` and are skipped.
 
 > [!INFO]
 > Each publish may take a few seconds before the crate becomes available for dependency resolution.
@@ -142,6 +149,7 @@ After publishing, confirm the new versions are available:
 * https://crates.io/crates/derec-types
 * https://crates.io/crates/derec-primitives
 * https://crates.io/crates/derec-library
+* https://crates.io/crates/derec-postgres-sqlx
 
 You can also verify using:
 
@@ -464,7 +472,7 @@ The same cross-compilation prerequisites as the .NET build apply
 
 ```bash
 cd packages/go && CGO_ENABLED=0 go test ./...
-cd ../smoke-tests/go && CGO_ENABLED=0 go run .
+cd ../e2e-tests/go && CGO_ENABLED=0 go run .
 ```
 
 Both must pass. Confirm each staged lib exports the FFI surface, e.g.
@@ -640,7 +648,8 @@ Before publishing a release:
       / `derec-cryptography` / `derec-types` entries inside
       `primitives/Cargo.toml`, the four `derec-library` / `derec-cryptography`
       / `derec-proto` / `derec-types` entries inside `interop/Cargo.toml`,
-      and `packages/react-native/package.json` plus its
+      `plugins/postgres-sqlx/Cargo.toml` and its `derec-proto` /
+      `derec-types` entries, and `packages/react-native/package.json` plus its
       lockfile. The .NET, Go, nodejs and web manifests are generated at build
       time and need no edit. `scripts/verify-versions.sh` (run by `make all`)
       fails if any of them disagree — it is the check, not the reminder.

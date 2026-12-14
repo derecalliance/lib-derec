@@ -5,9 +5,9 @@
 
 #[cfg(doc)]
 use super::CHANNEL_RECORD_SCHEMA_VERSION;
-use super::ChannelStatus;
+use super::{ChannelStatus, Transports};
 use crate::models::ChannelId;
-use derec_proto::{SenderKind, TransportProtocol};
+use derec_proto::SenderKind;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -43,11 +43,10 @@ pub struct HelperChannel {
     /// [`CHANNEL_RECORD_SCHEMA_VERSION`].
     ///
     /// What is *not* accepted is a record naming no endpoint at all — absent
-    /// under both spellings, or present and empty. Defaulting those to an
-    /// empty list would yield a channel that looks paired and is unreachable,
-    /// which is worse than one that refuses to load, so they stay a loud
-    /// deserialization error.
-    pub transports: Vec<TransportProtocol>,
+    /// under both spellings, or present and empty. [`Transports`] cannot be
+    /// built empty, so such a record can be neither written nor read: a
+    /// channel with no endpoint looks paired and is unreachable.
+    pub transports: Transports,
     #[cfg_attr(feature = "serde", serde(default))]
     pub communication_info: HashMap<String, String>,
     /// The **peer's** role: `Owner` when this node is the helper, `Helper`
