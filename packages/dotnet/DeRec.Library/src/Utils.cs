@@ -45,6 +45,7 @@ public sealed class DeRecException : Exception
     /// <summary>
     /// The channel the error is about: the one named by
     /// <see cref="DeRecCode.ChannelAlreadyPaired"/>,
+    /// <see cref="DeRecCode.ContactInUse"/>,
     /// <see cref="DeRecCode.FingerprintMismatch"/> and
     /// <see cref="DeRecCode.RoleMismatch"/>, or, on a failed
     /// <c>DeRecProtocol.ProcessAsync</c>, the channel the failing inbound

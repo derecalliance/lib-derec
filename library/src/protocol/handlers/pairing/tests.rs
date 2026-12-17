@@ -1960,6 +1960,221 @@ mod pairing_expiry_tests {
     }
 }
 
+/// A device that scans a contact naming the channel of a contact it created
+/// itself refuses the scan: the two would share one slot, and the scanned
+/// contact would replace its own, mode and timestamp included.
+#[cfg(test)]
+mod own_contact_collision_tests {
+    use crate::Error;
+    use crate::extensions::channel_store::ChannelStoreExt as _;
+    use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
+        InMemUserSecretStore, RecordingTransport, run_async,
+    };
+    use crate::protocol::types::ChannelQuery;
+    use crate::protocol::{
+        AutoAcceptPolicy, ChannelStatus, DeRecChannelStore, DeRecFlow, DeRecProtocol,
+        DeRecSecretStore, SecretKind, SecretValue,
+    };
+    use crate::types::ChannelId;
+    use derec_proto::{ContactMessage, ContactMode, SenderKind};
+    use std::collections::HashMap;
+
+    const SECRET_ID: u64 = 0x24;
+    const OWN: ChannelId = ChannelId(0x2424);
+
+    type Device = DeRecProtocol<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemPersistedStateStore,
+        RecordingTransport,
+    >;
+
+    fn device(uri: &str) -> Device {
+        DeRecProtocolBuilder::new(SECRET_ID)
+            .with_channel_store(InMemChannelStore::default())
+            .with_share_store(InMemShareStore::default())
+            .with_secret_store(InMemSecretStore::default())
+            .with_user_secret_store(InMemUserSecretStore::default())
+            .with_transport(RecordingTransport::default())
+            .with_state_store(InMemPersistedStateStore::default())
+            .with_own_transports([uri])
+            .with_auto_accept(AutoAcceptPolicy::all())
+            .build()
+            .expect("device builds")
+    }
+
+    async fn scan(scanner: &mut Device, contact: ContactMessage) -> crate::Result<()> {
+        scanner
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Owner,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .map(|_| ())
+    }
+
+    async fn stored_contact(device: &Device) -> Option<ContactMessage> {
+        match device
+            .secret_store
+            .load(SECRET_ID, OWN, SecretKind::PairingContact)
+            .await
+            .expect("load")
+        {
+            Some(SecretValue::PairingContact(contact)) => Some(contact),
+            _ => None,
+        }
+    }
+
+    /// Deliver every envelope `from` sent since the last delivery to `to`.
+    async fn deliver(from: &Device, to: &mut Device) {
+        for envelope in from.transport.sent_envelopes().drain(..) {
+            to.process(&envelope).await.expect("process");
+        }
+        from.transport.clear();
+    }
+
+    async fn refuses_a_colliding_scan(own_mode: ContactMode, other_mode: ContactMode) {
+        let mut owner = device("https://owner.example");
+        let mut other = device("https://other.example");
+        let own = owner
+            .create_contact(Some(OWN), own_mode, Some(7))
+            .await
+            .expect("own contact");
+        let colliding = other
+            .create_contact(Some(OWN), other_mode, Some(9))
+            .await
+            .expect("colliding contact");
+
+        let refused = scan(&mut owner, colliding).await;
+
+        assert!(
+            matches!(refused, Err(Error::ContactInUse { channel_id }) if channel_id == OWN),
+            "expected ContactInUse for the own contact's channel, got {refused:?}"
+        );
+        assert_eq!(stored_contact(&owner).await, Some(own));
+        assert!(owner.transport.sent_envelopes().is_empty());
+        assert!(
+            owner
+                .channel_store
+                .load(SECRET_ID, ChannelQuery::Helper { channel_id: OWN })
+                .await
+                .expect("load")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_scan_over_an_own_no_keys_contact_is_refused() {
+        run_async(refuses_a_colliding_scan(
+            ContactMode::NoKeys,
+            ContactMode::HashedKeys,
+        ));
+    }
+
+    #[test]
+    fn a_scan_over_an_own_inline_keys_contact_is_refused_and_keeps_its_key() {
+        run_async(async {
+            refuses_a_colliding_scan(ContactMode::InlineKeys, ContactMode::InlineKeys).await;
+        });
+        run_async(async {
+            let mut owner = device("https://owner.example");
+            let mut other = device("https://other.example");
+            owner
+                .create_contact(Some(OWN), ContactMode::InlineKeys, None)
+                .await
+                .expect("own contact");
+            let colliding = other
+                .create_contact(Some(OWN), ContactMode::InlineKeys, None)
+                .await
+                .expect("colliding contact");
+            let before = owner
+                .secret_store
+                .load(SECRET_ID, OWN, SecretKind::PairingSecret)
+                .await
+                .expect("load");
+            let Some(SecretValue::PairingSecret(before)) = before else {
+                panic!("an InlineKeys contact stores its key");
+            };
+            assert!(scan(&mut owner, colliding).await.is_err());
+            let Some(SecretValue::PairingSecret(after)) = owner
+                .secret_store
+                .load(SECRET_ID, OWN, SecretKind::PairingSecret)
+                .await
+                .expect("load")
+            else {
+                panic!("the own key survives the refused scan");
+            };
+            assert_eq!(before.as_bytes(), after.as_bytes());
+        });
+    }
+
+    /// Scanning the same contact again replaces the unfinished pairing, as
+    /// before: only a scan writes a helper record, so the second scan is not
+    /// taken for a collision.
+    #[test]
+    fn scanning_the_same_contact_again_is_allowed() {
+        run_async(async {
+            let mut creator = device("https://helper.example");
+            let mut scanner = device("https://owner.example");
+            let contact = creator
+                .create_contact(Some(OWN), ContactMode::HashedKeys, None)
+                .await
+                .expect("contact");
+            scan(&mut scanner, contact.clone())
+                .await
+                .expect("first scan");
+            scan(&mut scanner, contact).await.expect("second scan");
+        });
+    }
+
+    /// The refused scan leaves the own `NoKeys` contact as it was, so the
+    /// pairing it was made for still ends `Pending`, awaiting the fingerprint.
+    #[test]
+    fn the_own_no_keys_contact_still_pairs_pending_after_a_refused_scan() {
+        run_async(async {
+            let mut owner = device("https://owner.example");
+            let mut helper = device("https://helper.example");
+            let mut other = device("https://other.example");
+            let own = owner
+                .create_contact(Some(OWN), ContactMode::NoKeys, Some(7))
+                .await
+                .expect("own contact");
+            let colliding = other
+                .create_contact(Some(OWN), ContactMode::HashedKeys, None)
+                .await
+                .expect("colliding contact");
+            assert!(scan(&mut owner, colliding).await.is_err());
+
+            helper
+                .start(DeRecFlow::Pairing {
+                    kind: SenderKind::Helper,
+                    contact: own,
+                    peer_communication_info: HashMap::new(),
+                })
+                .await
+                .expect("helper scans");
+            deliver(&helper, &mut owner).await;
+            deliver(&owner, &mut helper).await;
+            deliver(&helper, &mut owner).await;
+
+            let statuses: Vec<ChannelStatus> = owner
+                .channel_store
+                .helpers_matching(SECRET_ID, Default::default())
+                .await
+                .expect("helpers")
+                .iter()
+                .map(|channel| channel.status)
+                .collect();
+            assert_eq!(statuses, vec![ChannelStatus::Pending]);
+        });
+    }
+}
+
 /// Each side of a pairing keeps the other's four capability entries beside its
 /// free-form ones.
 #[cfg(test)]

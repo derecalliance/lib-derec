@@ -70,6 +70,7 @@ internal static class Protocol
         RunOrchestratorPairFlowTest();
         RunOrchestratorPairingRefusalTest();
         RunStartPairingRejectsAlreadyPairedTest();
+        RunScanOverOwnContactIsRefusedTest();
         RunOrchestratorCommunicationInfoPairTest();
         RunStateKeyVersionTest();
         RunOrchestratorSharingRoundKeyTest();
@@ -7230,6 +7231,50 @@ internal static class Protocol
         Console.WriteLine("Orchestrator start(Pairing) rejects already-Paired channel test passed.\n");
     }
 
+    /// <summary>
+    /// A device that created a contact and has not finished pairing it
+    /// refuses to scan another contact naming the same channel, with
+    /// <see cref="DeRecCode.ContactInUse"/>: the scanned contact would replace
+    /// its own, mode and timestamp included. The own contact is kept, no
+    /// channel record is written and nothing is sent. Mirrors
+    /// <c>run_scan_over_own_contact_is_refused</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunScanOverOwnContactIsRefusedTest()
+    {
+        Console.WriteLine("=== Orchestrator start(Pairing) refuses a contact on the own contact's channel test ===");
+
+        using var owner = MakeNode("Owner", "https://owner.own-contact.example.com", new NodeOptions(AutoAccept: AutoAcceptPolicy.All()));
+        using var other = MakeNode("Other", "https://other.own-contact.example.com", new NodeOptions(AutoAccept: AutoAcceptPolicy.All()));
+        const ulong channel = 1100UL;
+        ulong sid = owner.Protocol.SecretId;
+
+        byte[] own = owner.Protocol.CreateContactAsync(channel, ContactMode.NoKeys, nonce: 7UL).GetAwaiter().GetResult();
+        byte[] colliding = other.Protocol.CreateContactAsync(channel, ContactMode.HashedKeys).GetAwaiter().GetResult();
+        try
+        {
+            owner.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+            {
+                Kind = Pairing.SenderKind.Owner,
+                Contact = colliding,
+            }).GetAwaiter().GetResult();
+            throw new InvalidOperationException("a scan on the own contact's channel must fail");
+        }
+        catch (DeRecException e) when (e.Code == DeRecCode.ContactInUse && e.ChannelId == channel) { }
+
+        var stored = owner.SecretStore.Load(sid, channel, SecretKind.PairingContact)
+            ?? throw new InvalidOperationException("the own contact must still be stored");
+        if (!stored.Bytes.SequenceEqual(own))
+            throw new InvalidOperationException("the own contact must be left as it was");
+        if (owner.ChannelStore.Load(sid, channel, 0) is not null)
+            throw new InvalidOperationException("the refused scan must write no channel record");
+        if (owner.Transport.DrainAll().Count != 0)
+            throw new InvalidOperationException("the refused scan must send nothing");
+        Console.WriteLine("  owner scans a contact on its own contact's channel → ContactInUse, own contact kept, nothing sent  ✓");
+
+        Console.WriteLine("Orchestrator start(Pairing) refuses a contact on the own contact's channel test passed.\n");
+    }
+
     private static ulong PairReplicaHandshake(Node owner, Node replica, ulong channelId)
     {
         byte[] contact = owner.Protocol.CreateContactAsync(channelId, ContactMode.InlineKeys)
@@ -8075,6 +8120,7 @@ internal static class Protocol
             || DeRecCode.TooManySubshares != 66
             || DeRecCode.InvalidKeepVersion != 67
             || DeRecCode.VersionExhausted != 68
+            || DeRecCode.ContactInUse != 24
             || DeRecCode.TransportSendFailed != 123
             || DeRecCategory.StateStore != 15
             || DeRecCategory.Transport != 16)
@@ -8324,6 +8370,7 @@ internal static class Protocol
         Expect(DeRecCode.Name(DeRecCode.TooManySubshares), "too_many_subshares", "code 66");
         Expect(DeRecCode.Name(DeRecCode.InvalidKeepVersion), "invalid_keep_version", "code 67");
         Expect(DeRecCode.Name(DeRecCode.VersionExhausted), "version_exhausted", "code 68");
+        Expect(DeRecCode.Name(DeRecCode.ContactInUse), "contact_in_use", "code 24");
         Expect(DeRecCode.Name(9999), "unknown", "unknown code");
         Expect(DeRecCategory.Name(DeRecCategory.Pairing), "pairing", "category 2");
         Expect(DeRecCategory.Name(DeRecCategory.InvalidInput), "input", "category 12");

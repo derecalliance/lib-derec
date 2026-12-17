@@ -110,6 +110,7 @@ vocabulary! {
         Keygen = 21 => "keygen",
         FinishPairingInitiator = 22 => "finish_pairing_initiator",
         FinishPairingResponder = 23 => "finish_pairing_responder",
+        ContactInUse = 24 => "contact_in_use",
         EmptyTransportUri = 40 => "empty_transport_uri",
         InvalidContactMessage = 41 => "invalid_contact_message",
         InvalidPairRequestMessage = 42 => "invalid_pair_request_message",
@@ -190,6 +191,7 @@ pub fn classify(err: &Error) -> (Category, Code) {
         }
         E::UnsupportedByPeer { .. } => (Category::InvalidInput, Code::UnsupportedByPeer),
         E::ChannelAlreadyPaired { .. } => (Category::InvalidInput, Code::ChannelAlreadyPaired),
+        E::ContactInUse { .. } => (Category::InvalidInput, Code::ContactInUse),
         E::FingerprintMismatch { .. } => (Category::Pairing, Code::FingerprintMismatch),
         E::Restore(e) => {
             use crate::protocol::RestoreError;
@@ -437,6 +439,9 @@ mod tests {
         let channel = ChannelId(0xC0FFEE);
         for error in [
             Error::ChannelAlreadyPaired {
+                channel_id: channel,
+            },
+            Error::ContactInUse {
                 channel_id: channel,
             },
             Error::FingerprintMismatch {

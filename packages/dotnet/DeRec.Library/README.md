@@ -1389,7 +1389,7 @@ catch (DeRecException ex) when (ex.Code == DeRecCode.VersionMismatch)
 same thing across categories.
 
 `DeRecException.ChannelId` (`ulong?`) names the channel an error is about:
-set for `ChannelAlreadyPaired`, `FingerprintMismatch` and `RoleMismatch`, and
+set for `ChannelAlreadyPaired`, `ContactInUse`, `FingerprintMismatch` and `RoleMismatch`, and
 on a failed `ProcessAsync` (below).
 
 ### When `ProcessAsync` fails

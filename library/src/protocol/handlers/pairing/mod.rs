@@ -662,15 +662,25 @@ pub(in crate::protocol) async fn claim_own_member<S: StoreSet>(
 /// is recorded on it, or while a helper record on it is past `Pending`. A
 /// `Pending` helper record alone is an unfinished pairing on the same
 /// contact, which a new start replaces.
+///
+/// A start also refuses a channel this device created a contact on, with
+/// [`Error::ContactInUse`]. The contact a device created and the contact it
+/// scanned are stored in the same slot, under the contact's channel, and
+/// only a scan writes a helper record there. Pairing material with no helper
+/// record is therefore this device's own contact, and scanning over it would
+/// replace that contact, and with it the mode and the timestamp its pairing
+/// is judged by.
 async fn reject_start_on_channel_in_use<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
     channel_id: ChannelId,
 ) -> Result<()> {
-    let helper_in_use = stores
+    let helper_record = stores
         .channels
         .load(local.secret_id, ChannelQuery::Helper { channel_id })
-        .await?
+        .await?;
+    let helper_in_use = helper_record
+        .as_ref()
         .is_some_and(|record| record.status() != ChannelStatus::Pending);
     let replica_in_use = stores
         .channels
@@ -687,7 +697,29 @@ async fn reject_start_on_channel_in_use<S: StoreSet>(
     if helper_in_use || replica_in_use || key_in_use {
         return Err(Error::ChannelAlreadyPaired { channel_id });
     }
+    if helper_record.is_none() && holds_pairing_material(stores, local, channel_id).await? {
+        return Err(Error::ContactInUse { channel_id });
+    }
     Ok(())
+}
+
+/// Whether a contact or its key material is stored under `channel_id`.
+async fn holds_pairing_material<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    channel_id: ChannelId,
+) -> Result<bool> {
+    for kind in [SecretKind::PairingContact, SecretKind::PairingSecret] {
+        if stores
+            .secrets
+            .load(local.secret_id, channel_id, kind)
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn require_replica_id_for_kind(

@@ -140,6 +140,11 @@ pub const DEREC_CODE_KEYGEN: i32 = 21;
 pub const DEREC_CODE_FINISH_PAIRING_INITIATOR: i32 = 22;
 pub const DEREC_CODE_FINISH_PAIRING_RESPONDER: i32 = 23;
 
+/// `start(Pairing)` was given a contact whose `channel_id` is the one this
+/// device's own unfinished contact uses; nothing is written or sent. Ask the
+/// peer for a fresh contact. `DEREC_CATEGORY_INVALID_INPUT`.
+pub const DEREC_CODE_CONTACT_IN_USE: i32 = 24;
+
 pub const DEREC_CODE_EMPTY_TRANSPORT_URI: i32 = 40;
 pub const DEREC_CODE_INVALID_CONTACT_MESSAGE: i32 = 41;
 pub const DEREC_CODE_INVALID_PAIR_REQUEST_MESSAGE: i32 = 42;

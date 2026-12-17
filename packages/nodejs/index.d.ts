@@ -2952,6 +2952,7 @@ export type DeRecErrorCode =
   | "keygen"
   | "finish_pairing_initiator"
   | "finish_pairing_responder"
+  | "contact_in_use"
   | "empty_transport_uri"
   | "invalid_contact_message"
   | "invalid_pair_request_message"
@@ -3030,7 +3031,7 @@ export interface DeRecError {
   got?: number;
   /**
    * The channel the error is about: the one named by
-   * `"channel_already_paired"`, `"fingerprint_mismatch"`,
+   * `"channel_already_paired"`, `"contact_in_use"`, `"fingerprint_mismatch"`,
    * `"role_mismatch"` and `"unsupported_by_peer"`, or, on a failed
    * `process()`, the channel the failing inbound message arrived on.
    */

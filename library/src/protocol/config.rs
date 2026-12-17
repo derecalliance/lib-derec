@@ -181,9 +181,16 @@ impl<
     ///   to be hand-typed. Keys are generated on the fly by the creator when
     ///   the corresponding `PrePairRequest` arrives; trust rests entirely on
     ///   the OOB delivery channel being fully trusted (e.g. a verified email
-    ///   from an already-KYC-authenticated institution). Applications MUST
-    ///   rate-limit inbound `PrePairRequest`s per `channel_id` and expire
-    ///   outstanding NoKeys contacts on a short timer.
+    ///   from an already-KYC-authenticated institution). It is meant for such
+    ///   controlled settings, typically an institution serving the `PrePair`
+    ///   leg over TLS, and not for applications open to the general public.
+    ///   Applications MUST rate-limit inbound `PrePairRequest`s per
+    ///   `channel_id` and expire outstanding NoKeys contacts on a short timer.
+    ///
+    /// While the contact is outstanding, this device refuses to scan another
+    /// contact on the same `channel_id`, with
+    /// [`Error::ContactInUse`]: the two would be
+    /// stored in the same place.
     ///
     /// # Nonce
     ///

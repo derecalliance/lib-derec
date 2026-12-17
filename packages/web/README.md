@@ -587,7 +587,7 @@ Errors surface as a `DeRecError` with a `category` and `code` —
 names the store). `code` is typed `DeRecErrorCode`, the full union of every
 code the library can report plus the WASM-marshalling codes this binding
 raises itself (e.g. `decode_error`, `invalid_timeouts`). An error about one
-channel names it in `channel_id`: `channel_already_paired`,
+channel names it in `channel_id`: `channel_already_paired`, `contact_in_use`,
 `fingerprint_mismatch`, `role_mismatch`, and a failed `process()`.
 
 > **Secret format:** the recoverable secret (the bytes helpers store and

@@ -34,6 +34,28 @@ them unless it names a specific binding.
     why there is no lower ceiling and why a replica member is not defended
     against, is in the library README's "Versions set by another party" and
     the official docs' trust and threat model.
+- **Fixed: scanning a contact on the channel of the device's own contact
+  replaced that contact.** A device stores the contact it created and a
+  contact it scanned in the same place, under the contact's `channel_id`,
+  which the contact's creator chooses. Scanning a contact on the channel of
+  an unfinished contact of its own replaced that contact, with its mode and
+  timestamp. A third party able to read the channel id on the network, and to
+  get the user to scan its contact in time, could turn a pending `NoKeys`
+  pairing into one that needs no fingerprint. An `InlineKeys` scan also
+  replaced the device's own key.
+  - `start(Pairing)` now refuses such a contact with the new
+    `Error::ContactInUse { channel_id }` (code `24`, `contact_in_use`:
+    `DeRecCode.ContactInUse`, `derec.CodeContactInUse`, category `input`),
+    and the error names the channel in every SDK. Nothing is written or sent.
+    The remedy is a fresh contact from the peer. Scanning the same contact
+    again is still allowed.
+  - The docs now say what `NoKeys` is for: controlled settings, typically an
+    institution serving the keys over TLS after its own checks, and not
+    applications open to the general public. They recommend short contact
+    lifetimes on the `NoKeys` side, a fingerprint comparison the user cannot
+    skip, and turning `with_sharing_after_pairing` off when the application
+    wants a step of its own before the first share. See the library README's
+    "`NoKeys` is for controlled settings".
 
 ### 1.0.0-alpha.5
 

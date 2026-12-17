@@ -128,6 +128,7 @@ var fixtureErrorCodes = map[string]int32{
 	"Keygen":                        derec.CodeKeygen,
 	"FinishPairingInitiator":        derec.CodeFinishPairingInitiator,
 	"FinishPairingResponder":        derec.CodeFinishPairingResponder,
+	"ContactInUse":                  derec.CodeContactInUse,
 	"EmptyTransportUri":             derec.CodeEmptyTransportURI,
 	"InvalidContactMessage":         derec.CodeInvalidContactMessage,
 	"InvalidPairRequestMessage":     derec.CodeInvalidPairRequestMessage,

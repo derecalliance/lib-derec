@@ -141,6 +141,17 @@ pub enum Error {
     #[error("channel {channel_id:?} is already paired")]
     ChannelAlreadyPaired { channel_id: ChannelId },
 
+    /// `start(Pairing)` was given a contact whose channel identifier is the
+    /// one this device's own outstanding contact uses: this device created a
+    /// contact on `channel_id` that has not finished pairing. The two
+    /// pairings would share one slot for the contact and its key material,
+    /// and the scanned contact would replace this device's own, so the scan
+    /// is refused and nothing is written or sent. The contact's creator
+    /// chooses its channel identifier; the remedy is to ask the peer for a
+    /// fresh contact, or to let this device's own contact finish or expire.
+    #[error("channel {channel_id:?} is used by this device's own contact")]
+    ContactInUse { channel_id: ChannelId },
+
     /// A replica-mode flow was attempted but the protocol was built without
     /// [`DeRecProtocolBuilder::with_replica_id`](crate::protocol::DeRecProtocolBuilder::with_replica_id).
     /// Surfaces at the entry points of every flow that requires a local
@@ -258,12 +269,13 @@ pub enum Error {
 
 impl Error {
     /// The channel this error is about, for the variants that name one:
-    /// [`Error::ChannelAlreadyPaired`], [`Error::FingerprintMismatch`],
+    /// [`Error::ChannelAlreadyPaired`], [`Error::ContactInUse`], [`Error::FingerprintMismatch`],
     /// [`Error::RoleMismatch`] and [`Error::UnsupportedByPeer`]. Every SDK
     /// reports it as the error's `channel_id`.
     pub fn channel_id(&self) -> Option<ChannelId> {
         match self {
             Error::ChannelAlreadyPaired { channel_id }
+            | Error::ContactInUse { channel_id }
             | Error::FingerprintMismatch { channel_id }
             | Error::RoleMismatch { channel_id, .. }
             | Error::UnsupportedByPeer { channel_id, .. } => Some(*channel_id),

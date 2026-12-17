@@ -1329,7 +1329,7 @@ travels in the `ContactMessage` and tells the scanner which handshake to run.
 |---|---|---|
 | `InlineKeys` | Full ML-KEM encapsulation key + ECIES public key | Out-of-band channel can carry ~1.7 KB (NFC, deep link, direct messaging). |
 | `HashedKeys` | Only a 48-byte SHA-384 commitment to the keys | Out-of-band channel is size-constrained (QR codes). The scanner fetches the real keys over the wire via a plaintext `PrePair` round-trip and verifies them against the commitment. |
-| `NoKeys` | `channel_id`, `nonce` and the transport endpoint — nothing else | Out-of-band channel is a human one: hand-typed, dictated over the phone, or an institutional email. Requires a caller-supplied `nonce`. **The channel stays unusable until the fingerprint is confirmed** — see below. |
+| `NoKeys` | `channel_id`, `nonce` and the transport endpoint — nothing else | A controlled setting, typically an institution that runs the `NoKeys` side as a service: the contact reaches the user through a human channel (in person, hand-typed, dictated over the phone, an institutional email) and the keys are served over TLS. Not for applications open to the general public. Requires a caller-supplied `nonce`. **The channel stays unusable until the fingerprint is confirmed** — see below and [`NoKeys` is for controlled settings](#nokeys-is-for-controlled-settings). |
 
 > **`NoKeys` is the one mode with no cryptographic binding to the keys.**
 > `InlineKeys` carries them in the contact; `HashedKeys` carries a commitment
@@ -3137,6 +3137,61 @@ The library's rules, and why it stops there:
 An honest device never reaches `u32::MAX`: at one publish a second it would
 take over a century. A device that does reach it needs a new vault, under a
 new `secret_id`.
+
+### `NoKeys` is for controlled settings
+
+A `NoKeys` contact commits to nothing, and its `PrePair` leg, which delivers
+the keys, is plaintext at the protocol level. The fingerprint comparison is
+the only check the protocol itself makes against a party that swaps the keys
+on the way. `NoKeys` is therefore meant for settings where that path is
+already protected, not for general use:
+
+- **Who runs it.** Typically an institution, such as a bank, running the
+  `NoKeys` side as a back-end service rather than a phone. It serves the
+  `PrePair` leg over TLS (HTTPS), and it may run its own checks, such as KYC,
+  before it answers.
+- **How the contact travels.** In person at the institution, or through a
+  channel the institution already authenticates.
+- **Applications open to the general public** should not offer `NoKeys`. Use
+  `HashedKeys` for a QR code and `InlineKeys` when the channel carries the
+  full keys.
+
+Recommendations for a deployment that does use `NoKeys`:
+
+- **Keep contacts short-lived on the side that creates them.** The creator
+  judges a contact's age on its own stored copy and its own clock, against
+  `Timeouts::pairing` (default 30 s; see [Pairing lifetime](#pairing-lifetime)).
+  A short lifetime keeps the window in which a contact can be used small.
+- **Make the fingerprint comparison a real step.** The channel stays
+  `Pending`, and nothing is shared on it, until `verify_fingerprint`
+  succeeds. When the user cancels the comparison, never confirm the channel:
+  the expired-channel sweep removes it together with its key.
+- **Decide when the first share goes out.** With `with_sharing_after_pairing`
+  on (the default), a `NoKeys` helper receives the current snapshot when its
+  fingerprint is confirmed. An application that wants a step of its own before
+  that, such as showing the institution's details to the owner, turns it off
+  and starts `ProtectSecret` itself.
+
+### A contact on the channel of this device's own contact
+
+The creator of a contact chooses its `channel_id`, and a device stores the
+contact it created and a contact it scanned in the same place, under that
+channel. `start(Pairing)` therefore refuses a contact whose `channel_id` is
+the one this device's own unfinished contact uses, with
+`Error::ContactInUse { channel_id }` (code `contact_in_use`). Nothing is
+written or sent, and the device's own contact is left as it was. The remedy is
+a fresh contact from the peer; show the user something like "this contact
+cannot be used, ask your helper for a new one".
+
+Without the refusal, the scanned contact would replace the device's own, and
+with it the mode and timestamp the device judges its own pairing by. A third
+party could use that to turn a pending `NoKeys` pairing into one that needs no
+fingerprint. It would need all of: a position on the network to read the
+channel id of the device's own contact, the user scanning a contact of its
+choosing while that contact is still outstanding, and its request arriving
+before the real peer's. Where `NoKeys` is used as described in
+[`NoKeys` is for controlled settings](#nokeys-is-for-controlled-settings),
+the first two do not hold.
 
 ### `HashedKeys` requires an ephemeral transport URI
 

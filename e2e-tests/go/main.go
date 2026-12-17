@@ -74,6 +74,7 @@ func main() {
 	runReplyTo()
 	runAutoAccept()
 	runStartPairingRejectsAlreadyPaired()
+	runScanOverOwnContactIsRefused()
 	runReplicaIDWiring()
 	runProtectSecretWithReplicaTargets()
 	runReplicaSyncVersionProgression()

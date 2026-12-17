@@ -110,6 +110,7 @@ pub async fn run_all() {
     run_legacy_message_and_minimum_version_flow().await;
     run_auto_accept_flow().await;
     run_start_pairing_rejects_already_paired_channel().await;
+    run_scan_over_own_contact_is_refused().await;
     run_pairing_rejects_incompatible_parameter_range().await;
     run_pairing_expiry_flow().await;
     run_unconfirmed_joiner_flow().await;
@@ -10504,6 +10505,79 @@ async fn run_start_pairing_rejects_already_paired_channel() {
         "  helper.start(Pairing) on already-Paired channel → Err(ChannelAlreadyPaired), no state change  ✓"
     );
     println!("Protocol start(Pairing) rejects already-Paired channel test passed.");
+}
+
+/// A device that created a contact and has not finished pairing it refuses
+/// to scan another contact naming the same channel: the scanned contact
+/// would replace its own, mode and timestamp included. The refusal is
+/// `ContactInUse`, and the own contact, nothing sent, is left as it was.
+async fn run_scan_over_own_contact_is_refused() {
+    println!("=== Protocol start(Pairing) refuses a contact on the own contact's channel ===");
+
+    let channel_id = ChannelId(1100);
+    let policy = AutoAcceptPolicy::all();
+    let mut owner = Peer::with_auto_accept("owner", "https://owner.example.com", policy);
+    let mut other = Peer::with_auto_accept("other", "https://other.example.com", policy);
+    let secret_id = owner.protocol.secret_id();
+
+    let own = owner
+        .protocol
+        .create_contact(Some(channel_id), ContactMode::NoKeys, Some(7))
+        .await
+        .expect("owner.create_contact");
+    let colliding = other
+        .protocol
+        .create_contact(Some(channel_id), ContactMode::HashedKeys, None)
+        .await
+        .expect("other.create_contact");
+
+    let result = owner
+        .protocol
+        .start(DeRecFlow::Pairing {
+            kind: SenderKind::Owner,
+            contact: colliding,
+            peer_communication_info: HashMap::new(),
+        })
+        .await;
+    match result {
+        Err(Error::ContactInUse { channel_id: cid }) => assert_eq!(
+            cid, channel_id,
+            "ContactInUse must carry the own contact's channel id"
+        ),
+        other => panic!("expected Err(ContactInUse); got {other:?}"),
+    }
+
+    let stored = owner
+        .protocol
+        .secret_store
+        .load(secret_id, channel_id, SecretKind::PairingContact)
+        .await
+        .expect("load PairingContact");
+    assert!(
+        matches!(stored, Some(SecretValue::PairingContact(ref contact)) if *contact == own),
+        "the own contact must be left as it was"
+    );
+    let record = owner
+        .protocol
+        .channel_store
+        .load(secret_id, ChannelQuery::Helper { channel_id })
+        .await
+        .expect("load");
+    assert!(
+        record.is_none(),
+        "the refused scan must write no channel record"
+    );
+    let queued = owner.drain();
+    assert!(
+        queued.is_empty(),
+        "the refused scan must send nothing; got {} message(s)",
+        queued.len()
+    );
+
+    println!(
+        "  owner scans a contact on its own contact's channel → Err(ContactInUse), own contact kept, nothing sent  ✓"
+    );
+    println!("Protocol start(Pairing) refuses a contact on the own contact's channel test passed.");
 }
 
 /// End-to-end: incompatible `ParameterRange` advertised by the two

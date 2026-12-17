@@ -22,7 +22,7 @@ import "github.com/derecalliance/lib-derec/packages/go/internal/native"
 //     Code == CodeRestoreConflict: the existing channel ids that collide
 //     with the recovered Secret. Empty otherwise.
 //   - ChannelID is the channel the error is about: set for
-//     CodeChannelAlreadyPaired, CodeFingerprintMismatch and CodeRoleMismatch,
+//     CodeChannelAlreadyPaired, CodeContactInUse, CodeFingerprintMismatch and CodeRoleMismatch,
 //     and on a failed protocol Process to the channel the failing message
 //     arrived on. Nil otherwise.
 //
@@ -119,6 +119,11 @@ const (
 	CodeKeygen                 int32 = 21
 	CodeFinishPairingInitiator int32 = 22
 	CodeFinishPairingResponder int32 = 23
+	// CodeContactInUse: Start(Pairing) was given a contact whose channel id
+	// is the one this device's own unfinished contact uses. Nothing is
+	// written or sent; ask the peer for a fresh contact. ChannelID names the
+	// channel.
+	CodeContactInUse int32 = 24
 
 	CodeEmptyTransportURI          int32 = 40
 	CodeInvalidContactMessage      int32 = 41

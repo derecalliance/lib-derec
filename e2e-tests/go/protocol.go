@@ -2586,6 +2586,10 @@ func runConfigSurface() {
 		"CodeVersionExhausted must be 68, got %d", derec.CodeVersionExhausted)
 	assertTrue((&derec.Error{Code: derec.CodeVersionExhausted}).CodeName() == "version_exhausted",
 		"CodeVersionExhausted must be named version_exhausted, got %q", (&derec.Error{Code: derec.CodeVersionExhausted}).CodeName())
+	assertTrue(derec.CodeContactInUse == 24,
+		"CodeContactInUse must be 24, got %d", derec.CodeContactInUse)
+	assertTrue((&derec.Error{Code: derec.CodeContactInUse}).CodeName() == "contact_in_use",
+		"CodeContactInUse must be named contact_in_use, got %q", (&derec.Error{Code: derec.CodeContactInUse}).CodeName())
 	assertTrue(derec.CodeFingerprintCommitmentMismatch == 48,
 		"CodeFingerprintCommitmentMismatch must be 48, got %d", derec.CodeFingerprintCommitmentMismatch)
 	assertTrue(derec.CategoryStateStore == 15,
@@ -5335,6 +5339,46 @@ func runStartPairingRejectsAlreadyPaired() {
 	fmt.Println("  helper Start(Pairing) on an already-Paired channel → CodeChannelAlreadyPaired, no state change  ✓")
 
 	fmt.Println("Protocol start(Pairing) rejects already-Paired channel test passed.")
+}
+
+// runScanOverOwnContactIsRefused: a device that created a contact and has
+// not finished pairing it refuses to scan another contact naming the same
+// channel, with CodeContactInUse: the scanned contact would replace its own,
+// mode and timestamp included. The own contact is kept, no channel record is
+// written and nothing is sent. Mirrors run_scan_over_own_contact_is_refused
+// in e2e-tests/rust/src/protocol.rs.
+func runScanOverOwnContactIsRefused() {
+	fmt.Println("=== Protocol start(Pairing) refuses a contact on the own contact's channel ===")
+
+	owner := newPeer("owner", "https://owner-own-contact.example.com", 2)
+	other := newPeer("other", "https://other-own-contact.example.com", 2)
+	defer owner.proto.Close()
+	defer other.proto.Close()
+
+	channelID := uint64(1100)
+	nonce := uint64(7)
+	own, err := owner.proto.CreateContact(&channelID, protocol.ContactModeNoKeys, &nonce)
+	must(err, "owner.CreateContact(NoKeys)")
+	colliding, err := other.proto.CreateContact(&channelID, protocol.ContactModeHashedKeys, nil)
+	must(err, "other.CreateContact(HashedKeys)")
+
+	_, err = owner.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{Kind: protocol.SenderKindOwner, Contact: colliding.ContactBytes})
+	var pairErr *derec.Error
+	assertTrue(errors.As(err, &pairErr) && pairErr.Code == derec.CodeContactInUse,
+		"a scan on the own contact's channel must fail with CodeContactInUse, got %v", err)
+	assertChannelID(pairErr, channelID, "the refused scan")
+
+	stored, ok, err := owner.secretStore.Load(protocolSecretID, channelID, protocol.SecretKindPairingContact)
+	must(err, "owner secretStore.Load")
+	assertTrue(ok && bytes.Equal(stored.Bytes, own.ContactBytes), "the own contact must be left as it was")
+	_, ok, err = owner.channelStore.Load(protocolSecretID, channelID, 0)
+	must(err, "owner channelStore.Load")
+	assertTrue(!ok, "the refused scan must write no channel record")
+	queued := owner.drain()
+	assertTrue(len(queued) == 0, "the refused scan must send nothing, got %d message(s)", len(queued))
+	fmt.Println("  owner scans a contact on its own contact's channel → CodeContactInUse, own contact kept, nothing sent  ✓")
+
+	fmt.Println("Protocol start(Pairing) refuses a contact on the own contact's channel test passed.")
 }
 
 // runReplicaIDWiring: two replica-configured peers pair in replica mode, both

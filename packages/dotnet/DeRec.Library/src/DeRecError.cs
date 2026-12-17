@@ -152,6 +152,16 @@ public static class DeRecCode
     public const int FinishPairingInitiator = 22;
     public const int FinishPairingResponder = 23;
 
+    /// <summary>
+    /// <c>start(Pairing)</c> was given a contact whose channel id is the one
+    /// this device's own unfinished contact uses. The scanned contact would
+    /// replace this device's own, so nothing is written or sent. Ask the
+    /// peer for a fresh contact. <see cref="DeRecException.ChannelId"/> names
+    /// the channel. <see cref="DeRecException.Category"/> is
+    /// <see cref="DeRecCategory.InvalidInput"/>.
+    /// </summary>
+    public const int ContactInUse = 24;
+
     public const int EmptyTransportUri = 40;
     public const int InvalidContactMessage = 41;
     public const int InvalidPairRequestMessage = 42;

@@ -7282,6 +7282,55 @@ async function runStartPairingRejectsAlreadyPairedChannelFlow(): Promise<void> {
   console.log("\n✓ start(Pairing) rejects already-Paired channel flow passed.\n");
 }
 
+/**
+ * A device that created a contact and has not finished pairing it refuses to
+ * scan another contact naming the same channel, with `contact_in_use`: the
+ * scanned contact would replace its own, mode and timestamp included. The own
+ * contact is kept, no channel record is written and nothing is sent. Mirrors
+ * `run_scan_over_own_contact_is_refused` in `e2e-tests/rust/src/protocol.rs`.
+ */
+async function runScanOverOwnContactIsRefusedFlow(): Promise<void> {
+  console.log("=== [Protocol] start(Pairing) refuses a contact on the own contact's channel ===\n");
+
+  const owner = makeNode("Owner", "https://own-contact-owner.example.com");
+  const other = makeNode("Other", "https://own-contact-other.example.com");
+  const channelId = "1100";
+  const sid = String(owner.protocol.secretId());
+
+  const own = await owner.protocol.createContact(1100n, ContactMode.NoKeys, 7n);
+  const colliding = await other.protocol.createContact(1100n, ContactMode.HashedKeys);
+  let refusal: DeRecError | undefined;
+  try {
+    await owner.protocol.start(FlowKind.Pairing, { kind: SenderKind.Owner, contact: colliding });
+  } catch (e) {
+    refusal = e as DeRecError;
+  }
+  if (refusal?.code !== "contact_in_use") {
+    throw new Error(`a scan on the own contact's channel must be refused with contact_in_use, got ${JSON.stringify(refusal)}`);
+  }
+  if (refusal.channel_id !== channelId) {
+    throw new Error(`the refusal must name the own contact's channel ${channelId}, got ${String(refusal.channel_id)}`);
+  }
+  const stored = await owner.secretStore.load(sid, channelId, 2);
+  const kept = stored ? primitives.pairing.request.decode_contact(stored) : undefined;
+  if (
+    kept?.contact_mode !== own.contact_mode ||
+    kept.nonce !== own.nonce ||
+    kept.timestamp?.seconds !== own.timestamp?.seconds
+  ) {
+    throw new Error(`the own contact must be left as it was, got ${String(kept?.contact_mode)}`);
+  }
+  if (await owner.channelStore.load(sid, channelId, "0")) {
+    throw new Error("the refused scan must write no channel record");
+  }
+  if (owner.transport.drain().length !== 0) {
+    throw new Error("the refused scan must send nothing");
+  }
+  console.log("  [Owner] scans a contact on its own contact's channel → contact_in_use, own contact kept, nothing sent  ✓");
+
+  console.log("\n✓ start(Pairing) refuses a contact on the own contact's channel flow passed.\n");
+}
+
 export async function runProtocolSmoke(): Promise<void> {
   console.log("━━━ [Protocol] Starting ━━━\n");
 
@@ -7354,6 +7403,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runReplicaSecretRefusedFlow();
   await runAutoAcceptFlow();
   await runStartPairingRejectsAlreadyPairedChannelFlow();
+  await runScanOverOwnContactIsRefusedFlow();
   await runExpiredChannelCleanupFlow();
   await runBindingInputContractFlow();
   await runStoreAnswerContractFlow();
