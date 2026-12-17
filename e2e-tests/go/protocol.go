@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2581,6 +2582,10 @@ func runConfigSurface() {
 		"CodeInvalidKeepVersion must be 67, got %d", derec.CodeInvalidKeepVersion)
 	assertTrue((&derec.Error{Code: derec.CodeInvalidKeepVersion}).CodeName() == "invalid_keep_version",
 		"CodeInvalidKeepVersion must be named invalid_keep_version, got %q", (&derec.Error{Code: derec.CodeInvalidKeepVersion}).CodeName())
+	assertTrue(derec.CodeVersionExhausted == 68,
+		"CodeVersionExhausted must be 68, got %d", derec.CodeVersionExhausted)
+	assertTrue((&derec.Error{Code: derec.CodeVersionExhausted}).CodeName() == "version_exhausted",
+		"CodeVersionExhausted must be named version_exhausted, got %q", (&derec.Error{Code: derec.CodeVersionExhausted}).CodeName())
 	assertTrue(derec.CodeFingerprintCommitmentMismatch == 48,
 		"CodeFingerprintCommitmentMismatch must be 48, got %d", derec.CodeFingerprintCommitmentMismatch)
 	assertTrue(derec.CategoryStateStore == 15,
@@ -2958,6 +2963,12 @@ func runRecoverRestoreRepublish() {
 	assertTrue(len(recoveredWeights) == 2 && recoveredWeights[channelA] == 2 && recoveredWeights[channelB] == 1,
 		"the recovered secret must carry weights A=2, B=1, got %v", recoveredWeights)
 	fmt.Println("  SecretRecovered carries t=3 and weights A=2, B=1  ✓")
+
+	var lastVersionErr *derec.Error
+	_, err = device.proto.Restore(*recovered, v1, math.MaxUint32, nil)
+	assertTrue(errors.As(err, &lastVersionErr) && lastVersionErr.Code == derec.CodeInvalidInput,
+		"Restore at newestVersion math.MaxUint32 must fail with CodeInvalidInput, got %v", err)
+	fmt.Println("  Restore refuses newestVersion = math.MaxUint32 and commits nothing  ✓")
 
 	restoreEvents, err := device.proto.Restore(*recovered, v1, newest, nil)
 	must(err, "device.Restore")

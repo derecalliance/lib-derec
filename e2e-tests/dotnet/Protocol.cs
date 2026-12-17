@@ -1211,6 +1211,19 @@ internal static class Protocol
         // snapshot is recorded at the newest one, so the next publish numbers
         // above it.
         uint newest = v3 + 2;
+        int? lastVersionCode = null;
+        try
+        {
+            restored.Protocol.RestoreAsync(recovered.Secret, v3, uint.MaxValue, []).GetAwaiter().GetResult();
+        }
+        catch (DeRecException e)
+        {
+            lastVersionCode = e.Code;
+        }
+        if (lastVersionCode != DeRecCode.InvalidInput)
+            throw new InvalidOperationException(
+                $"restore at newestVersion uint.MaxValue must fail with InvalidInput, got code {lastVersionCode}");
+        Console.WriteLine("  restore refuses newestVersion = uint.MaxValue and commits nothing  ✓");
         restored.Protocol.RestoreAsync(recovered.Secret, v3, newest, []).GetAwaiter().GetResult();
         var restoredSnapshot = restored.UserSecretStore.LoadLatest(secretId);
         if (restoredSnapshot?.Threshold != 3)
@@ -8061,6 +8074,7 @@ internal static class Protocol
             || DeRecCode.InvalidWeight != 65
             || DeRecCode.TooManySubshares != 66
             || DeRecCode.InvalidKeepVersion != 67
+            || DeRecCode.VersionExhausted != 68
             || DeRecCode.TransportSendFailed != 123
             || DeRecCategory.StateStore != 15
             || DeRecCategory.Transport != 16)
@@ -8309,6 +8323,7 @@ internal static class Protocol
         Expect(DeRecCode.Name(DeRecCode.InvalidWeight), "invalid_weight", "code 65");
         Expect(DeRecCode.Name(DeRecCode.TooManySubshares), "too_many_subshares", "code 66");
         Expect(DeRecCode.Name(DeRecCode.InvalidKeepVersion), "invalid_keep_version", "code 67");
+        Expect(DeRecCode.Name(DeRecCode.VersionExhausted), "version_exhausted", "code 68");
         Expect(DeRecCode.Name(9999), "unknown", "unknown code");
         Expect(DeRecCategory.Name(DeRecCategory.Pairing), "pairing", "category 2");
         Expect(DeRecCategory.Name(DeRecCategory.InvalidInput), "input", "category 12");

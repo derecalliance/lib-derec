@@ -249,8 +249,8 @@ access to the helpers once the old helper channels are retired (see
 [Restore or join](https://derec-alliance.gitbook.io/docs/concepts/replicas/restore-or-join).
 
 `restore(secret, version, newestVersion, keepRecoveryChannels)` takes the
-recovered `version` and `newestVersion`, the newest version any helper
-reported in Discovery (`version` itself when that is the newest). The
+recovered `version` and `newestVersion`, the newest version at least two
+helpers reported in Discovery (`version` itself when that is newer). The
 recovered secrets are recorded at `newestVersion`, so the next publish is
 `newestVersion + 1`: a helper ignores a version older than the newest it
 stores (`'Superseded'`). `keepRecoveryChannels` is a `KeepRecoveryChannel[]`
@@ -259,6 +259,22 @@ restore every helper on its old channel. A pair that names a roster id that is
 not a roster helper, a recovery id that is not a `"Paired"` helper channel
 outside the roster, or an id another pair names rejects with `invalid_input`
 before anything is written.
+
+**Choosing the versions.** A Discovery report is the helper's word, with no
+share behind it. Recommend recovering the newest version a majority of helpers
+hold, and let the owner choose. Take `newestVersion` from the newest version **at least
+two** helpers reported, or the recovered version when that is newer: a version
+only one helper reports may be a lie meant to push this device's version out of
+reach, and leaving it out costs at most that helper ignoring the next publish.
+Tell the owner about a helper whose version no other helper matches, as a
+suspicion, not proof. Publish once right after restoring. A `newestVersion` of
+`2^32 - 1` is refused with `invalid_input`, since nothing could be published after
+it. A device that does reach it, which an honest device never does, fails
+every `start(FlowKind.ProtectSecret, …)` with `version_exhausted`; the way forward is a new vault, under a new
+secret id. See
+[Choose the versions to recover and restore](https://derec-alliance.gitbook.io/docs/getting-started/recommendations-for-applications#choose-the-versions-to-recover-and-restore)
+and, for why the library bounds the version this way and no further,
+[Versions set by another party](https://derec-alliance.gitbook.io/docs/concepts/trust-and-threat-model#versions-set-by-another-party).
 
 Every channel message carries one timestamp, its send time, in both the
 envelope and the inner message. A message whose two timestamps differ, or

@@ -91,6 +91,7 @@ export const DEREC_ERROR_CODES = [
   "invalid_weight",
   "too_many_subshares",
   "invalid_keep_version",
+  "version_exhausted",
   "empty_responses",
   "empty_committed_derec_share",
   "decode_committed_derec_share",

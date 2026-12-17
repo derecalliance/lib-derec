@@ -58,6 +58,7 @@ use crate::protocol::{
 use crate::{Error, Result, types::ChannelId};
 use std::collections::HashSet;
 
+use super::sharing::next_version;
 use super::unpairing::{self, drop_channels_state};
 use crate::derec_message::fresh_trace_id;
 use crate::extensions::channel_store::ChannelStoreExt as _;
@@ -147,7 +148,8 @@ mod restore_plan;
 ///
 /// 1. **Preconditions.** Validate the protocol can restore and plan
 ///    every write the rest of the flow makes. [`crate::Error::InvalidInput`]
-///    when `newest_version` is below `recovered_version`.
+///    when `newest_version` is below `recovered_version`, or is `u32::MAX`:
+///    no version could be published after it.
 ///    [`RestoreError::AlreadyRestored`] when a snapshot is already
 ///    committed, [`RestoreError::Invariant`] when a key is mis-sized, a
 ///    member's role is unknown or the threshold is below `2`, [`crate::Error::InvalidInput`] when a
@@ -220,6 +222,11 @@ pub(in crate::protocol) async fn restore<S: StoreSet>(
     if newest_version < recovered_version {
         return Err(Error::InvalidInput(
             "newest_version is below recovered_version",
+        ));
+    }
+    if next_version(newest_version).is_none() {
+        return Err(Error::InvalidInput(
+            "newest_version is u32::MAX; no version could be published after it",
         ));
     }
     let plan = RestorePlan::new(secret, keep_recovery_channels)?;

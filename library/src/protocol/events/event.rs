@@ -595,6 +595,12 @@ pub enum DeRecEvent {
     /// responded, call [`crate::protocol::DeRecProtocol::start`] with
     /// [`DeRecFlow::RecoverSecret`] for the desired `(secret_id, version)`.
     ///
+    /// A report is the Helper's word, with no share behind it. Recommend
+    /// recovering the newest version a majority of Helpers hold, let the
+    /// owner choose, and take `restore`'s `newest_version` from versions at
+    /// least two Helpers reported; see
+    /// [`DeRecProtocol::restore`](crate::protocol::DeRecProtocol::restore).
+    ///
     /// Reported as the response arrives, without matching it to a request
     /// this device sent: pairing it with what was asked is the application's
     /// concern.

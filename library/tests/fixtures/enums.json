@@ -721,6 +721,7 @@
         { "name": "InvalidWeight", "wire": 65, "text": "invalid_weight" },
         { "name": "TooManySubshares", "wire": 66, "text": "too_many_subshares" },
         { "name": "InvalidKeepVersion", "wire": 67, "text": "invalid_keep_version" },
+        { "name": "VersionExhausted", "wire": 68, "text": "version_exhausted" },
         { "name": "EmptyResponses", "wire": 80, "text": "empty_responses" },
         { "name": "EmptyCommittedDeRecShare", "wire": 81, "text": "empty_committed_derec_share" },
         { "name": "DecodeCommittedDeRecShare", "wire": 82, "text": "decode_committed_derec_share" },

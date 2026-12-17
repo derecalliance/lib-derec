@@ -286,13 +286,27 @@ fn plan_round(
     {
         return Err(SharingError::TooManySubshares { subshares, max }.into());
     }
+    let version = match previous {
+        Some(snapshot) => next_version(snapshot.version).ok_or(SharingError::VersionExhausted)?,
+        None => 1,
+    };
     Ok(RoundPlan {
         threshold,
         recorded_threshold: u32::try_from(threshold).ok(),
         weighted_channels,
-        version: previous.map(|s| s.version + 1).unwrap_or(1),
+        version,
         splits: subshares >= threshold as u64,
     })
+}
+
+/// The version a publish after `version` takes, or `None` when `version` is
+/// `u32::MAX` and nothing can follow it.
+///
+/// A device never adopts a version with no successor, from
+/// [`restore`](crate::protocol::DeRecProtocol::restore) or from a replica
+/// copy: holding it would leave the device unable to publish again.
+pub(in crate::protocol) fn next_version(version: u32) -> Option<u32> {
+    version.checked_add(1)
 }
 
 /// Record the round's snapshot: the source of truth the next round reads its
@@ -5215,6 +5229,9 @@ pub(in crate::protocol) async fn hydrate_catch_up<S: StoreSet>(
     } else {
         composite.version
     };
+    if next_version(version).is_none() {
+        return refused(version, replica::LAST_VERSION);
+    }
     let Some(secret) = composite.secret else {
         return refused(
             version,
@@ -7614,6 +7631,42 @@ mod round_phase_tests {
         assert_eq!(
             explicit.weighted_channels,
             vec![(ChannelId(1), 1), (ChannelId(2), 1), (ChannelId(3), 1)]
+        );
+    }
+
+    /// The version after `u32::MAX` does not exist: the plan fails with
+    /// `VersionExhausted` rather than wrapping to a version every helper
+    /// ignores, and `u32::MAX` itself is still planned.
+    #[test]
+    fn the_plan_after_the_last_version_is_version_exhausted() {
+        let helpers = [helper(1, 1), helper(2, 1), helper(3, 1)];
+
+        let last = plan_round(
+            &helpers,
+            Some(&snapshot(u32::MAX - 1, None)),
+            None,
+            None,
+            2,
+            None,
+        )
+        .expect("plan");
+        assert_eq!(last.version, u32::MAX);
+
+        let after = plan_round(
+            &helpers,
+            Some(&snapshot(u32::MAX, None)),
+            None,
+            None,
+            2,
+            None,
+        );
+        assert!(
+            matches!(
+                after,
+                Err(crate::Error::Sharing(crate::SharingError::VersionExhausted))
+            ),
+            "{:?}",
+            after.map(|plan| plan.version)
         );
     }
 

@@ -49,6 +49,13 @@ pub enum DeRecFlow {
     /// peer should pair just that peer; the protocol no longer accepts
     /// a per-call subset.
     ///
+    /// Each round publishes one version past the latest snapshot's. When
+    /// that snapshot is at `u32::MAX` nothing can follow it, and the call
+    /// fails with
+    /// [`SharingError::VersionExhausted`](crate::SharingError::VersionExhausted)
+    /// before anything is written or sent. An honest device never gets
+    /// there; the way forward is a new vault, under a new `secret_id`.
+    ///
     /// When the total subshares across paired Helpers (the sum of their
     /// weights) is below the round's threshold (see
     /// [`threshold`](DeRecFlow::ProtectSecret::threshold)), no VSS

@@ -16,7 +16,7 @@ use crate::extensions::secret_store::SecretStoreExt as _;
 use crate::primitives::sharing::response::validate_committed_share;
 use crate::protocol::context::{Exchange, Local};
 use crate::protocol::handlers::peer_version::with_higher_version;
-use crate::protocol::handlers::sharing::subshare_count;
+use crate::protocol::handlers::sharing::{next_version, subshare_count};
 use crate::protocol::keychain::KeyRingChain;
 use crate::protocol::obligation::{Obligation, attempted, deliver, refused, reported};
 use crate::protocol::peer_capabilities::roster_communication_info;
@@ -288,6 +288,12 @@ impl PayloadFault {
         }
     }
 }
+
+/// A copy at `u32::MAX`, the last version there is. A device that held it
+/// could never publish again, so it is refused before anything is written,
+/// on a push and on a catch-up alike.
+pub(in crate::protocol) const LAST_VERSION: PayloadFault =
+    PayloadFault::format("a copy at u32::MAX leaves no version to publish after it");
 
 /// A copy of the secret checked in full and ready for [`hydrate`].
 ///
@@ -801,6 +807,9 @@ async fn on_request<S: StoreSet>(
         refuse!(PayloadFault::format(
             "replica payload's version disagrees with the request's version"
         ));
+    }
+    if next_version(version).is_none() {
+        refuse!(LAST_VERSION);
     }
 
     // The roster is the single source of truth for the group key. The
@@ -2189,6 +2198,38 @@ mod tests {
                     "{events:?}"
                 );
                 assert_eq!(last_answer(&rig), (StatusEnum::VersionConflict as i32, 1));
+                assert_eq!(held(&rig).await, (2, Some(B), "b".to_owned()));
+            });
+        }
+
+        /// A copy at `u32::MAX` would leave this device unable to publish
+        /// again, so it is refused and the held snapshot stays.
+        #[test]
+        fn a_push_at_the_last_version_is_refused_and_writes_nothing() {
+            run_async(async {
+                let (lf, mut rig) = rig_holding_b_v2().await;
+
+                let events = deliver(
+                    &mut rig,
+                    &lf,
+                    C,
+                    push(C, &payload(u32::MAX, Some(C), "max")),
+                )
+                .await;
+
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [DeRecEvent::ReplicaSecretRefused { version: u32::MAX, status, memo, .. }]
+                            if *status == StatusEnum::FormatError as i32
+                                && memo == super::super::LAST_VERSION.memo
+                    ),
+                    "{events:?}"
+                );
+                assert_eq!(
+                    last_answer(&rig),
+                    (StatusEnum::FormatError as i32, u32::MAX)
+                );
                 assert_eq!(held(&rig).await, (2, Some(B), "b".to_owned()));
             });
         }
@@ -3894,6 +3935,77 @@ mod tests {
                 );
                 assert!(rig.channels.helper_rows.lock().unwrap().is_empty());
                 assert_eq!(rig.channels.member_rows.lock().unwrap().len(), 2);
+                assert_eq!(rig.secrets.data.lock().unwrap().len(), secrets_before);
+                assert!(rig.shares.data.lock().unwrap().is_empty());
+                assert!(rig.user_secrets.data.lock().unwrap().is_empty());
+            });
+        }
+
+        /// A catch-up copy at `u32::MAX` is refused like a push at it, before
+        /// anything is written.
+        #[test]
+        fn a_catch_up_copy_at_the_last_version_is_refused_and_writes_nothing() {
+            run_async(async {
+                let mut rig = destination(false).await;
+                let secrets_before = rig.secrets.data.lock().unwrap().len();
+                let share = ReplicaSecretPayload {
+                    secret: Some(roster(&[HELPER_CHANNEL])),
+                    shares: vec![ChannelShare {
+                        channel_id: HELPER_CHANNEL,
+                        committed_share: committed_share().encode_to_vec(),
+                    }],
+                    shared_key: Vec::new(),
+                    version: u32::MAX,
+                    author_replica_id: Some(SOURCE),
+                }
+                .encode_to_vec();
+                let timestamp = current_timestamp();
+                let response = DeRecMessageBuilder::channel()
+                    .channel_id(GROUP_CHANNEL)
+                    .timestamp(timestamp)
+                    .message_body(MessageBody::GetShareResponse(
+                        derec_proto::GetShareResponseMessage {
+                            result: Some(derec_proto::DeRecResult {
+                                status: StatusEnum::Ok as i32,
+                                memo: String::new(),
+                            }),
+                            committed_de_rec_share: share,
+                            share_algorithm:
+                                crate::primitives::sharing::request::SHARE_ALGORITHM_REPLICA_SECRET,
+                            timestamp: Some(timestamp),
+                            secret_id: SECRET_ID,
+                            version: u32::MAX,
+                            replica_id: Some(SOURCE),
+                        },
+                    ))
+                    .encrypt(&crate::types::ChannelKey::new(0, GROUP_KEY.clone()))
+                    .expect("encrypt")
+                    .build()
+                    .expect("build")
+                    .encode_to_vec();
+
+                let events = rig
+                    .protocol
+                    .process(&response)
+                    .await
+                    .expect("a refused copy is an outcome, not an error");
+
+                assert!(
+                    matches!(
+                        events.as_slice(),
+                        [DeRecEvent::ReplicaSecretRefused {
+                            from_replica_id: SOURCE,
+                            version: u32::MAX,
+                            status,
+                            memo,
+                            ..
+                        }] if *status == StatusEnum::FormatError as i32
+                            && memo == super::super::LAST_VERSION.memo
+                    ),
+                    "{events:?}"
+                );
+                assert!(rig.transport.sent_envelopes().is_empty());
+                assert!(rig.channels.helper_rows.lock().unwrap().is_empty());
                 assert_eq!(rig.secrets.data.lock().unwrap().len(), secrets_before);
                 assert!(rig.shares.data.lock().unwrap().is_empty());
                 assert!(rig.user_secrets.data.lock().unwrap().is_empty());

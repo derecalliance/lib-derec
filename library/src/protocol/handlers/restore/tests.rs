@@ -11,7 +11,6 @@ use crate::protocol::{
 use derec_proto::{Protocol, SenderKind, TransportProtocol};
 use std::collections::HashMap;
 
-use crate::Error;
 use crate::derec_message::{DeRecMessageBuilder, current_timestamp};
 use crate::protocol::tests::{
     FailingTransport, InMemChannelStore, InMemPersistedStateStore, InMemSecretStore,
@@ -20,6 +19,7 @@ use crate::protocol::tests::{
 };
 use crate::transport;
 use crate::types::{ReplicaId, SharedKey};
+use crate::{Error, SharingError};
 use derec_proto::{DeRecResult, MessageBody, StatusEnum, UnpairResponseMessage};
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -225,6 +225,89 @@ fn restore_refuses_a_newest_version_below_the_recovered_one() {
                 .is_none(),
             "nothing is committed"
         );
+    });
+}
+
+/// A `newest_version` of `u32::MAX` leaves nothing to publish after it, so
+/// one helper reporting it could otherwise stop the restored device from
+/// ever sharing again.
+#[test]
+fn restore_refuses_a_newest_version_with_no_successor() {
+    run_async(async {
+        let secret_id: u64 = 0xDE_2F2;
+        let mut rig = build_rig(secret_id);
+
+        let err = rig
+            .protocol
+            .restore(&fixture_secret(), 7, u32::MAX, &[])
+            .await
+            .expect_err("a newest version of u32::MAX is refused");
+
+        assert!(
+            matches!(err, Error::InvalidInput(_)),
+            "expected InvalidInput, got {err:?}"
+        );
+        assert!(
+            rig.user_secret_store
+                .load_latest(secret_id)
+                .await
+                .unwrap()
+                .is_none(),
+            "nothing is committed"
+        );
+    });
+}
+
+/// Restored one short of the bound, the device publishes `u32::MAX`, and
+/// the publish after that fails with `VersionExhausted` instead of wrapping
+/// to a version every helper ignores.
+#[test]
+fn the_publish_after_u32_max_fails_with_version_exhausted() {
+    run_async(async {
+        let secret_id: u64 = 0xDE_2F3;
+        let mut rig = build_rig(secret_id);
+        let secret = fixture_secret();
+
+        rig.protocol
+            .restore(&secret, 4, u32::MAX - 1, &[])
+            .await
+            .expect("one short of the bound restores");
+
+        let protect = || DeRecFlow::ProtectSecret {
+            secrets: secret.secrets.clone(),
+            description: None,
+            weights: HashMap::new(),
+            threshold: None,
+        };
+        let events = rig
+            .protocol
+            .start(protect())
+            .await
+            .expect("the last version is still published");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                DeRecEvent::ProtectSecretStarted { version, .. } if *version == u32::MAX
+            )),
+            "got {events:?}"
+        );
+
+        let err = rig
+            .protocol
+            .start(protect())
+            .await
+            .expect_err("nothing follows u32::MAX");
+        assert!(
+            matches!(err, Error::Sharing(SharingError::VersionExhausted)),
+            "expected VersionExhausted, got {err:?}"
+        );
+        let snapshot = rig
+            .user_secret_store
+            .load_latest(secret_id)
+            .await
+            .unwrap()
+            .expect("snapshot must exist");
+        assert_eq!(snapshot.version, u32::MAX, "the held snapshot is untouched");
     });
 }
 

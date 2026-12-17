@@ -62,6 +62,18 @@ pub enum SharingError {
         version: u32,
     },
 
+    /// The latest snapshot is at `u32::MAX`, the last version there is, so
+    /// no version is left to publish.
+    ///
+    /// An honest device never gets there: one publish a second would take
+    /// over a century. Only another party can set the version that high, a
+    /// replica member through a copy of the vault or a value the
+    /// application passed to
+    /// [`restore`](crate::protocol::DeRecProtocol::restore). The way
+    /// forward is a new vault, under a new `secret_id`.
+    #[error("the latest version is u32::MAX; no version is left to publish")]
+    VersionExhausted,
+
     /// The secret to split is empty.
     #[error("secret_data is empty")]
     EmptySecretData,

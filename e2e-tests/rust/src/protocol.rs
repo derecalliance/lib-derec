@@ -6029,6 +6029,13 @@ async fn run_recover_restore_republish_flow() {
     );
     println!("  SecretRecovered carries t=3 and weights A=2, B=1  ✓");
 
+    let refused = device.protocol.restore(&recovered, v1, u32::MAX, &[]).await;
+    assert!(
+        matches!(refused, Err(Error::InvalidInput(_))),
+        "a newest_version of u32::MAX leaves no version to publish and must be refused, got {refused:?}"
+    );
+    println!("  restore refuses newest_version = u32::MAX and commits nothing  ✓");
+
     let restore_events = device
         .protocol
         .restore(&recovered, v1, newest, &[])

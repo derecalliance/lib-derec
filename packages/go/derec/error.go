@@ -167,6 +167,12 @@ const (
 	// version and is always valid). Raised by Sharing.Request.Produce
 	// before anything is sent.
 	CodeInvalidKeepVersion int32 = 67
+	// CodeVersionExhausted: the latest version is math.MaxUint32, so no
+	// version is left to publish. Raised by Start(ProtectSecret) before
+	// anything is sent. An honest device never gets there; only another
+	// party can set the version that high. The way forward is a new vault,
+	// under a new secret id.
+	CodeVersionExhausted int32 = 68
 
 	CodeEmptyResponses            int32 = 80
 	CodeEmptyCommittedDeRecShare  int32 = 81

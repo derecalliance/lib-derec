@@ -268,6 +268,16 @@ public static class DeRecCode
     /// </summary>
     public const int InvalidKeepVersion = 67;
 
+    /// <summary>
+    /// The latest version is <c>uint.MaxValue</c>, so no version is left to
+    /// publish. Raised by <c>start(ProtectSecret)</c> before anything is
+    /// sent. An honest device never gets there; only another party can set
+    /// the version that high. The way forward is a new vault, under a new
+    /// <c>secretId</c>. <see cref="DeRecException.Category"/> is
+    /// <see cref="DeRecCategory.Sharing"/>.
+    /// </summary>
+    public const int VersionExhausted = 68;
+
     public const int EmptyResponses = 80;
     public const int EmptyCommittedDeRecShare = 81;
     public const int DecodeCommittedDeRecShare = 82;

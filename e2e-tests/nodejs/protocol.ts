@@ -1811,6 +1811,16 @@ async function runStickyThresholdFlow(): Promise<void> {
   // The helpers may hold versions newer than the one recovered: the snapshot
   // is recorded at the newest one, so the next publish numbers above it.
   const newest = v3 + 2;
+  let lastVersionCode: string | undefined;
+  try {
+    await restored.protocol.restore(recovered.secret, v3, 0xffff_ffff, []);
+  } catch (e) {
+    lastVersionCode = (e as { code?: string }).code;
+  }
+  if (lastVersionCode !== "invalid_input") {
+    throw new Error(`restore at newestVersion 2^32-1 must fail with invalid_input, got ${lastVersionCode ?? "no error"}`);
+  }
+  console.log("  restore refuses newestVersion = 2^32-1 and commits nothing  ✓");
   await restored.protocol.restore(recovered.secret, v3, newest, []);
   const restoredSnapshot = await restored.userSecretStore.loadLatest(secretId.toString());
   if (restoredSnapshot?.threshold !== 3) {

@@ -129,6 +129,7 @@ vocabulary! {
         InvalidWeight = 65 => "invalid_weight",
         TooManySubshares = 66 => "too_many_subshares",
         InvalidKeepVersion = 67 => "invalid_keep_version",
+        VersionExhausted = 68 => "version_exhausted",
         EmptyResponses = 80 => "empty_responses",
         EmptyCommittedDeRecShare = 81 => "empty_committed_derec_share",
         DecodeCommittedDeRecShare = 82 => "decode_committed_derec_share",
@@ -256,6 +257,7 @@ fn sharing_code(e: &SharingError) -> Code {
         SharingError::InvalidWeight { .. } => Code::InvalidWeight,
         SharingError::TooManySubshares { .. } => Code::TooManySubshares,
         SharingError::InvalidKeepVersion { .. } => Code::InvalidKeepVersion,
+        SharingError::VersionExhausted => Code::VersionExhausted,
         SharingError::NonOkStatus { .. } => Code::NonOkStatus,
         SharingError::VersionMismatch { .. } => Code::VersionMismatch,
     }

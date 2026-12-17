@@ -235,8 +235,9 @@ loop {
                 // keeps the recovery channels named in `keep` in place of
                 // their helpers' old channels, wipes the other recovery
                 // channels and reseats helper state at the recovered
-                // version. `newest_version` is the newest version any
-                // helper reported in Discovery. See `DeRecProtocol::restore`.
+                // version. `newest_version` is the newest version at least
+                // two helpers reported in Discovery (see "Choosing the
+                // versions to recover and restore").
                 protocol
                     .restore(&secret, recovered_version, newest_version, &keep)
                     .await?;
@@ -271,6 +272,46 @@ retired (see "Retire the old channels").
 See
 [Restore or join](https://derec-alliance.gitbook.io/docs/concepts/replicas/restore-or-join).
 
+### Choosing the versions to recover and restore
+
+Discovery tells the application which versions each helper holds. A report is
+the helper's word, with no share behind it. The application turns the reports
+into two numbers, and the owner always has the last word:
+
+- **The version to recover** (`start(RecoverSecret { version, .. })`).
+  Recommend the newest version a majority of helpers hold, and let the owner
+  pick another. Recovery accepts only shares at the version it asked for, so
+  no helper can change what is rebuilt by answering at another version.
+- **`newest_version`** for `restore`. Use the newest version **at least two**
+  helpers reported, or the recovered version when that is newer. A version
+  only one helper reports is unverified. An honest helper may hold it from a
+  round that reached few helpers; a dishonest one may invent it, up to
+  `u32::MAX`, to push this device's version so high it can no longer publish.
+  Leaving a single report out costs at most that helper ignoring the next
+  publish.
+
+For example, with six helpers where two report v4, three report v5 and one
+reports a huge version: recommend recovering v5. If the owner picks v4, still
+pass `newest_version = 5`, so the next publish is v6 and five of the six
+helpers take it. Tell the owner that one helper reports a version no other
+helper holds, and offer to unpair it. It is a suspicion, not proof.
+
+The application may also show the owner the reported versions and let them
+choose `newest_version`, explaining the outcome of each choice.
+
+Publish once right after `restore`. It was always the advice, for
+verification (see "After a restore"), and it also brings a helper that alone
+held a newer version back in step: it ignores the first publish if that one
+does not pass its version, and takes the next.
+
+`restore` refuses a `newest_version` of `u32::MAX`, since no version could be
+published after it (`Error::InvalidInput`). A device that does reach
+`u32::MAX`, which an honest device never does, fails every publish with
+`SharingError::VersionExhausted` (code `68`, `version_exhausted`). The way
+forward is a new vault, under a new `secret_id`. See
+[Versions set by another party](#versions-set-by-another-party) for why the
+library bounds the version this way and no further.
+
 ### After a restore
 
 `restore` writes no owner-side tracking shares, so `VerifyShares` at the
@@ -283,7 +324,7 @@ x-coordinate is a random field element and `GetShareResponseMessage`
 carries no channel id).
 
 Publish once to get verification back. `start(ProtectSecret)` derives
-`recovered_version + 1` from the snapshot `restore` committed, writes real
+`newest_version + 1` from the snapshot `restore` committed, writes real
 tracking shares as it distributes, and verification at that version behaves
 as it does for an owner that never recovered.
 
@@ -296,12 +337,12 @@ out returns to 1. A roster helper with no endpoint gets no channel —
 `channel_id` in `weights` fails the call with `InvalidWeight`, since the key
 is not a paired Helper channel.
 
-`restore` records the recovered secrets at `newest_version`, the newest
-version any helper reported in Discovery, so this publish is
-`newest_version + 1`. A helper ignores a version older than the newest it
+`restore` records the recovered secrets at `newest_version`, so this publish
+is `newest_version + 1`. A helper ignores a version older than the newest it
 stores (`IgnoreReason::Superseded`), so a device that restores an older kept
-version and numbered its next publish from it would reach no helper. Pass
-`recovered_version` when it is the newest.
+version and numbered its next publish from it would reach no helper holding a
+newer one. See "Choosing the versions to recover and restore" for how to pick
+`newest_version`.
 
 Pass no `threshold`. `restore` puts the roster's threshold (`Secret.threshold`)
 back into `UserSecrets.threshold`, and every later publish splits at it,
@@ -1657,7 +1698,8 @@ A member checks the whole of an incoming copy before writing any of it, so a
 copy is applied in full or not at all. One that does not decode or is not
 self-consistent (a share map naming a helper the roster does not list, a
 version or group key that disagrees with the request, a malformed key, id or
-role) is refused with `FORMAT_ERROR`; one whose share map carries a share that
+role, a version of `u32::MAX` that nothing could follow) is refused with
+`FORMAT_ERROR`; one whose share map carries a share that
 does not verify against its commitment, with `VERIFICATION_FAILED`. The
 receiving member emits
 `ReplicaSecretRefused { channel_id, from_replica_id, secret_id, version, status, memo }`
@@ -3051,6 +3093,50 @@ the first replica pair and handed over to every subsequent joiner via
 on its first sync round. Compromise of any one Destination therefore
 exposes that single key to the attacker; the protocol does not provide
 per-pair forward secrecy across replicas.
+
+### Versions set by another party
+
+A device publishes each version one past the latest it holds. Versions are
+`u32`, and two other parties can set the latest one:
+
+- **A helper, through `restore`.** The application takes `newest_version`
+  from what helpers reported in Discovery, and a report has no share behind
+  it.
+- **A replica member, through a copy of the vault.** A device installs any
+  copy newer than the one it holds, on a push or a catch-up.
+
+The library's rules, and why it stops there:
+
+- **The next version is computed with an overflow check.** At `u32::MAX`,
+  `start(ProtectSecret)` fails with `SharingError::VersionExhausted` before
+  anything is written or sent. It never panics, and it never wraps to `0`,
+  a version every helper would ignore without telling anyone.
+- **`restore` and replica copies refuse `u32::MAX`.** A device holding it
+  could never publish again, so adopting it is refused up front: `restore`
+  with `Error::InvalidInput`, a replica copy with `FORMAT_ERROR`.
+- **No lower ceiling.** The library does not refuse a version for being
+  "too high" below `u32::MAX`, or for jumping too far ahead. Any such bound
+  is a number the library would make up: honest helpers can be far ahead of
+  the recovered version after rounds that reached few of them, and honest
+  replica members after time offline.
+- **A helper's report is the application's call.** Choosing
+  `newest_version` from versions at least two helpers report makes one
+  dishonest helper harmless (see
+  [Choosing the versions to recover and restore](#choosing-the-versions-to-recover-and-restore)).
+  The library cannot apply that rule itself. Which reports to count, and
+  what to ask the owner, depend on the application.
+- **A replica member is not defended against.** A member holds the group key
+  and can already replace the whole vault: the user's secrets, the helpers
+  and their channel keys (see
+  [Replica destinations inherit Source trust](#replica-destinations-inherit-source-trust)).
+  Pushing the version to its limit gives it nothing it did not have. A
+  member that sends a copy one short of `u32::MAX` leaves the device a
+  single publish. That is accepted, since a hostile member is already a
+  full compromise of the vault.
+
+An honest device never reaches `u32::MAX`: at one publish a second it would
+take over a century. A device that does reach it needs a new vault, under a
+new `secret_id`.
 
 ### `HashedKeys` requires an ephemeral transport URI
 

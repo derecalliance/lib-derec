@@ -78,16 +78,18 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
     }
 }
 
-/// Ask every other `Paired` member which version it holds.
+/// Ask every other `Paired` or `Unpairing` member which version it holds.
 ///
-/// Only `Paired` members are asked, because the check waits for every member
-/// it reached and has no timeout. A `Pending` member may never confirm and is
-/// removed when its pairing expires; an `Unpairing` one may be a lost device
-/// that never answers. Waiting on either would leave the check open forever.
+/// A `Pending` member is not asked: its pairing is unconfirmed, so it drops
+/// every message at its pending gate and could never answer. An `Unpairing`
+/// member still holds the vault until it leaves, so its answer counts. A
+/// member that never answers does not hold the check open: once
+/// [`Timeouts::get_share_response`](crate::protocol::types::Timeouts::get_share_response)
+/// has passed, the sweep concludes it on the versions already reported.
 ///
-/// Returns `Ok(None)` when there is nobody to ask — a device with no peers is
-/// trivially current, and starting a round that can never complete would
-/// leave state behind for the timeout sweep to clear.
+/// Returns no events when there is nobody to ask. A device with no peers is
+/// trivially current, and a check that waits on nobody would only leave state
+/// behind for the sweep to clear.
 #[cfg_attr(feature = "logging", tracing::instrument(skip_all, fields(trace_id = trace_id, local.secret_id)))]
 pub(in crate::protocol) async fn start<S: StoreSet>(
     stores: &mut Stores<'_, S>,

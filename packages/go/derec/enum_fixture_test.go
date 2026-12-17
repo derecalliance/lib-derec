@@ -147,6 +147,7 @@ var fixtureErrorCodes = map[string]int32{
 	"InvalidWeight":                 derec.CodeInvalidWeight,
 	"TooManySubshares":              derec.CodeTooManySubshares,
 	"InvalidKeepVersion":            derec.CodeInvalidKeepVersion,
+	"VersionExhausted":              derec.CodeVersionExhausted,
 	"EmptyResponses":                derec.CodeEmptyResponses,
 	"EmptyCommittedDeRecShare":      derec.CodeEmptyCommittedDeRecShare,
 	"DecodeCommittedDeRecShare":     derec.CodeDecodeCommittedDeRecShare,

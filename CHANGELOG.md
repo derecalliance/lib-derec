@@ -9,6 +9,32 @@ Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
 
+### Unreleased
+
+- **Fixed: another party could push a device's version to `u32::MAX` and
+  stop it from publishing.** A single helper could report `u32::MAX` in
+  Discovery, which the docs told the application to pass to `restore` as
+  `newest_version`. A replica member could send a copy of the vault at
+  `u32::MAX`. Either way, the next `start(ProtectSecret)` computed
+  `u32::MAX + 1`. That panicked in a debug build. In a release build it
+  wrapped to `0`, a version every helper ignores, and nothing said so.
+  - The next version is now computed with an overflow check. At `u32::MAX`,
+    `start(ProtectSecret)` fails with the new
+    `SharingError::VersionExhausted` (code `68`, `version_exhausted`:
+    `DeRecCode.VersionExhausted`, `derec.CodeVersionExhausted`) before
+    anything is written or sent. An honest device never gets there. The way
+    forward is a new vault, under a new `secret_id`.
+  - `restore` refuses a `newest_version` of `u32::MAX` with
+    `Error::InvalidInput`, and a replica copy at `u32::MAX` is refused with
+    `FORMAT_ERROR` on a push and on a catch-up alike.
+  - The guidance on `newest_version` changed. Use the newest version **at
+    least two** helpers reported, not the newest any one helper reported.
+    Recommend recovering the newest version a majority holds, let the owner
+    choose, and publish once right after restoring. The reasoning, including
+    why there is no lower ceiling and why a replica member is not defended
+    against, is in the library README's "Versions set by another party" and
+    the official docs' trust and threat model.
+
 ### 1.0.0-alpha.5
 
 - **Changed: the library chooses `keepVersion`; the share store no longer

@@ -548,16 +548,32 @@ the recovered roster gets no channel; `RestoreAsync` returns a
 and restores the rest. The recovered replica group is never restored: each
 member is returned as a `PeerNotRestoredEvent` with `ReplicaId` set and
 `Reason` `NotRestoredReason.ReplicaGroupDropped`, in roster order. `newestVersion` is
-the newest version any helper reported in Discovery (`version` itself when
-that is the newest): the recovered secrets are recorded at it, so the next
+the newest version at least two helpers reported in Discovery (`version` itself when
+that is newer): the recovered secrets are recorded at it, so the next
 publish is `newestVersion + 1`, since a helper ignores a version older than
 the newest it stores (`IgnoreReason.Superseded`). Errors throw
 `DeRecException` with `Code` in
 {`AlreadyRestored`, `RestoreConflict`, `Invariant`, `InvalidInput`,
 store-category code}; `InvalidInput` means `newestVersion` is below
-`version`, or a `KeepRecoveryChannel` names a roster id that is not a helper
+`version` or is `uint.MaxValue`, or a `KeepRecoveryChannel` names a roster id that is not a helper
 in the roster, a recovery id that is not a paired channel to a helper outside
 the roster, or an id another pair names.
+
+**Choosing the versions.** A Discovery report is the helper's word, with no
+share behind it. Recommend recovering the newest version a majority of helpers
+hold, and let the owner choose. Take `newestVersion` from the newest version **at least
+two** helpers reported, or the recovered version when that is newer: a version
+only one helper reports may be a lie meant to push this device's version out of
+reach, and leaving it out costs at most that helper ignoring the next publish.
+Tell the owner about a helper whose version no other helper matches, as a
+suspicion, not proof. Publish once right after restoring. A `newestVersion` of
+`2^32 - 1` is refused with `DeRecCode.InvalidInput`, since nothing could be published after
+it. A device that does reach it, which an honest device never does, fails
+every `ProtectSecret` with `DeRecCode.VersionExhausted` (68); the way forward is a new vault, under a new
+secret id. See
+[Choose the versions to recover and restore](https://derec-alliance.gitbook.io/docs/getting-started/recommendations-for-applications#choose-the-versions-to-recover-and-restore)
+and, for why the library bounds the version this way and no further,
+[Versions set by another party](https://derec-alliance.gitbook.io/docs/concepts/trust-and-threat-model#versions-set-by-another-party).
 On `RestoreConflict`, `DeRecException.ConflictingChannelIds`
 (`IReadOnlyList<ulong>`, empty for every other code) lists the existing
 channels that collide with ids in the recovered `Secret` — clear exactly

@@ -201,14 +201,38 @@ impl<
     ///   → DeRecProtocol::restore(&secret, version, newest_version, &keep)
     /// ```
     ///
-    /// `newest_version` is the newest version any helper reported for
-    /// `secret_id` in [`DeRecFlow::Discovery`], or `recovered_version` when
-    /// that is the newest. The next publish is `newest_version + 1`: a helper
-    /// refuses a version older than the newest it stores
+    /// The next publish is `newest_version + 1`. A helper refuses a version
+    /// older than the newest it stores
     /// ([`IgnoreReason::Superseded`](crate::protocol::IgnoreReason::Superseded)),
     /// so a device that restores an older kept version and numbers its next
-    /// publish from it would reach no helper. A `newest_version` below
-    /// `recovered_version` is [`crate::Error::InvalidInput`].
+    /// publish from it would reach no helper holding a newer one.
+    ///
+    /// The application chooses both versions from what the helpers reported
+    /// in [`DeRecFlow::Discovery`], and the owner has the last word:
+    ///
+    /// - `recovered_version` is the version to rebuild. Recommend the newest
+    ///   version a majority of helpers hold; the owner may pick another.
+    ///   Recovery only accepts shares at the version it asked for, so a helper
+    ///   cannot change it.
+    /// - `newest_version` is the newest version **at least two** helpers
+    ///   reported, or `recovered_version` when that is newer. A version only
+    ///   one helper reports is unverified: an honest helper may hold it from
+    ///   a round that reached few helpers, and a dishonest one may invent it
+    ///   to push this device's version up. Leaving it out costs at most that
+    ///   one helper ignoring the next publish. Report a helper whose version
+    ///   no other helper matches to the owner, as a suspicion, not proof.
+    ///
+    /// Publish once right after restoring: that round brings every helper,
+    /// including one left behind by the rule above, to the same version.
+    ///
+    /// A `newest_version` below `recovered_version` is
+    /// [`crate::Error::InvalidInput`], and so is `u32::MAX`: no version
+    /// could be published after it. A device that does reach `u32::MAX`
+    /// fails every publish with
+    /// [`SharingError::VersionExhausted`](crate::SharingError::VersionExhausted)
+    /// and needs a new vault, under a new `secret_id`. Why the library
+    /// bounds the version this way and no further is recorded in
+    /// [Versions set by another party](https://derec-alliance.gitbook.io/docs/concepts/trust-and-threat-model#versions-set-by-another-party).
     ///
     /// What `restore` actually requires is a `secret_id` namespace with
     /// no user-secret snapshot and no channels at the roster ids it is

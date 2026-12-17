@@ -31,6 +31,7 @@ func TestCodeName(t *testing.T) {
 		derec.CodeInvalidWeight:       "invalid_weight",
 		derec.CodeTooManySubshares:    "too_many_subshares",
 		derec.CodeInvalidKeepVersion:  "invalid_keep_version",
+		derec.CodeVersionExhausted:    "version_exhausted",
 		122:                           "unknown",
 		9999:                          "unknown",
 	}

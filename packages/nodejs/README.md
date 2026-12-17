@@ -486,11 +486,27 @@ none) and wipe the other recovery-mode channels — at that point the device
 resumes normal operation as if the secret had been protected here originally.
 A helper with no endpoint in the recovered roster gets no channel;
 `restore` returns a `PeerNotRestored` event for it (`reason: "NoTransports"`)
-and restores the rest. `newestVersion` is the newest version any helper
-reported in Discovery (`version` itself when that is the newest): the
+and restores the rest. `newestVersion` is the newest version at least two
+helpers reported in Discovery (`version` itself when that is newer): the
 recovered secrets are recorded at it, so the next publish is
 `newestVersion + 1`. A helper ignores a version older than the newest it
 stores (`"Superseded"`).
+
+**Choosing the versions.** A Discovery report is the helper's word, with no
+share behind it. Recommend recovering the newest version a majority of helpers
+hold, and let the owner choose. Take `newestVersion` from the newest version **at least
+two** helpers reported, or the recovered version when that is newer: a version
+only one helper reports may be a lie meant to push this device's version out of
+reach, and leaving it out costs at most that helper ignoring the next publish.
+Tell the owner about a helper whose version no other helper matches, as a
+suspicion, not proof. Publish once right after restoring. A `newestVersion` of
+`2^32 - 1` is refused with `invalid_input`, since nothing could be published after
+it. A device that does reach it, which an honest device never does, fails
+every `start(FlowKind.ProtectSecret, …)` with `version_exhausted`; the way forward is a new vault, under a new
+secret id. See
+[Choose the versions to recover and restore](https://derec-alliance.gitbook.io/docs/getting-started/recommendations-for-applications#choose-the-versions-to-recover-and-restore)
+and, for why the library bounds the version this way and no further,
+[Versions set by another party](https://derec-alliance.gitbook.io/docs/concepts/trust-and-threat-model#versions-set-by-another-party).
 
 **Restore or join.** `SecretRecovered` writes nothing, so decide first.
 Restore is for an owner that lost access to its other devices. When the user
@@ -520,7 +536,7 @@ for (const ev of events) {
 
 Errors surface as a `DeRecError` with a `category` and `code` —
 `already_restored`, `restore_conflict` (with `channel_ids`), `invariant`,
-`invalid_input` (`newestVersion` below `version`, or an invalid kept pair),
+`invalid_input` (`newestVersion` below `version` or `2^32 - 1`, or an invalid kept pair),
 `invalid_recovered_secret` (a malformed `secret`), or `store_error` (a store call failed; `category`
 names the store). `code` is typed `DeRecErrorCode`, the full union of every
 code the library can report plus the WASM-marshalling codes this binding
