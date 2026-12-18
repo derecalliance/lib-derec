@@ -553,6 +553,65 @@ export interface Transport {
   ): Promise<void>;
 }
 
+/** Which message carried a peer's communication info: a `PairRequest` for a
+ *  contact this device created, a `PairResponse` to a contact this device
+ *  scanned, or an `UpdateChannelInfo` on a paired channel. */
+export type CommunicationInfoOrigin = "pair_request" | "pair_response" | "update_channel_info";
+
+/** A peer's communication info, as handed to a
+ *  {@link CommunicationInfoValidator}. */
+export interface ReceivedCommunicationInfo {
+  /** The channel it arrived on, as a decimal string: the pairing channel for
+   *  `"pair_request"` and `"pair_response"`, the paired channel for
+   *  `"update_channel_info"`. */
+  channel_id: string;
+  /** The role the peer pairs or is paired as. */
+  peer_kind: SenderKind;
+  /** Which message carried it. */
+  origin: CommunicationInfoOrigin;
+  /** The peer's free-form entries. The reserved `derec.*` entries are not
+   *  included: the library reads and stores those itself. */
+  entries: Record<string, string>;
+}
+
+/** A {@link CommunicationInfoValidator}'s answer: `{ entries }` keeps those
+ *  entries, `{ rejected }` refuses the peer with that reason. */
+export type CommunicationInfoVerdict =
+  | { entries: Record<string, string> }
+  | { rejected: string };
+
+/**
+ * Checks, and may trim, the communication info a peer sends.
+ *
+ * A peer's communication info is free-form: the protocol sets no limit on how
+ * many entries it holds or how long they are. An owner stores each helper's
+ * entries and puts them in every share it sends, so a helper can make every
+ * share as large as its entries. A validator is how an application holds them
+ * to its own rules. Optional: without one, every peer's entries are stored as
+ * received.
+ *
+ * Called whenever a peer's communication info arrives, before it is stored or
+ * offered to the application: a `PairRequest` when it arrives and again when
+ * the pairing is accepted, a `PairResponse` before the peer is stored, and an
+ * `UpdateChannelInfo` carrying communication info when it arrives and again
+ * when it is accepted. The stored record follows the call on accept, so give
+ * the same answer for the same input.
+ *
+ * Return `{ entries }` with the entries to keep — those received, fewer, or
+ * shortened ones; that is what the application is shown and what is stored,
+ * and a reserved `derec.*` key in it is dropped. Return `{ rejected: reason }`
+ * to refuse the peer: it is answered with status `REJECTED` and `reason` as
+ * memo, and the request fails with `communication_info_rejected`. The reason
+ * reaches the peer, so say what the peer can change and nothing it should not
+ * learn. A throw, a rejected promise or any other answer also refuses the
+ * peer.
+ */
+export interface CommunicationInfoValidator {
+  validate(
+    received: ReceivedCommunicationInfo,
+  ): CommunicationInfoVerdict | Promise<CommunicationInfoVerdict>;
+}
+
 /** How the owner treats key rotation with a peer: `"off"` never rotates,
  *  `"preferred"` rotates with peers that support it, `"required"` refuses
  *  peers that do not. */
@@ -1167,8 +1226,16 @@ export type DeRecEvent =
    *  out (each silent helper is then reported as `RecoverSecretFailed` with
    *  reason `"TimedOut"`). The recovery then decides exactly once:
    *  `SecretRecovered`, `RecoveryDisputed`, `RecoveryConflict` or
-   *  `RecoveryIncomplete`. */
-  | { type: "RecoveryShareReceived"; channel_id: string; shares_received: number }
+   *  `RecoveryIncomplete`.
+   *
+   *  `share_size` is the size in bytes of the share this helper sent. No
+   *  size limit applies to a recovery: a share carries the whole encrypted
+   *  secret, which grows with the owner's secrets and with every helper's
+   *  communication info. Show `share_size`, together with the helpers'
+   *  communication info the recovered secret carries, when a share is larger
+   *  than expected, before the owner confirms the recovered secret and
+   *  `restore`s it. */
+  | { type: "RecoveryShareReceived"; channel_id: string; shares_received: number; share_size: number }
   /** A helper refused a recovery share request: its response carried a
    *  non-OK `status` (e.g. `UNKNOWN_SHARE_VERSION`) instead of a share. The
    *  refusal is not collected and does not count towards `shares_received`,

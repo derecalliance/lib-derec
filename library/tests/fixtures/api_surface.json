@@ -50,6 +50,12 @@
       "ts": "setCommunicationInfo"
     },
     {
+      "rust": "set_communication_info_validator",
+      "dotnet": "SetCommunicationInfoValidator",
+      "go": "SetCommunicationInfoValidator",
+      "ts": "setCommunicationInfoValidator"
+    },
+    {
       "rust": "set_own_transports",
       "dotnet": "SetOwnTransports",
       "go": "SetOwnTransports",
@@ -220,6 +226,12 @@
       "dotnet": "WithTransport",
       "go": "transport",
       "ts": "withTransport"
+    },
+    {
+      "rust": "with_communication_info_validator",
+      "dotnet": "WithCommunicationInfoValidator",
+      "go": "communicationInfoValidator",
+      "ts": "withCommunicationInfoValidator"
     }
   ],
   "builder_bundles": [
@@ -847,6 +859,26 @@
           ]
         }
       ]
+    },
+    {
+      "trait": "DeRecCommunicationInfoValidator",
+      "dotnet": "ICommunicationInfoValidator",
+      "go": "CommunicationInfoValidator",
+      "ts": "CommunicationInfoValidator",
+      "methods": [
+        {
+          "rust": "validate",
+          "dotnet": "Validate",
+          "go": "Validate",
+          "ts": "validate",
+          "rust_params": [
+            "received"
+          ],
+          "params": [
+            "received"
+          ]
+        }
+      ]
     }
   ],
   "sdk_helpers": [
@@ -1042,6 +1074,14 @@
       "ts": "primitives.pairing.response.produce"
     },
     {
+      "rust": "primitives::pairing::response::produce_legacy",
+      "ffi": "produce_pair_response_message_legacy",
+      "wasm": "pairing_response_produce_legacy",
+      "dotnet": "Pairing.Response.ProduceLegacy",
+      "go": "pairing.Response.ProduceLegacy",
+      "ts": "primitives.pairing.response.produce_legacy"
+    },
+    {
       "rust": "primitives::pairing::response::extract",
       "ffi": "extract_pair_response",
       "wasm": "pairing_response_extract",
@@ -1056,6 +1096,14 @@
       "dotnet": "Pairing.Response.Process",
       "go": "pairing.Response.Process",
       "ts": "primitives.pairing.response.process"
+    },
+    {
+      "rust": "primitives::pairing::response::process_legacy",
+      "ffi": "process_pair_response_message_legacy",
+      "wasm": "pairing_response_process_legacy",
+      "dotnet": "Pairing.Response.ProcessLegacy",
+      "go": "pairing.Response.ProcessLegacy",
+      "ts": "primitives.pairing.response.process_legacy"
     },
     {
       "rust": "primitives::pairing::response::produce_pre_pair",
@@ -1494,7 +1542,24 @@
     "deprecation_horizon": {
       "since": "1.0.0-alpha.2",
       "removed_at": "1.0.0",
-      "exceptions": []
+      "exceptions": [
+        {
+          "symbol": "finish_pairing_responder_legacy",
+          "why": "Pairs with peers before protocol 1.0 through the XOR handshake combiner. Peers before 1.0 stay supported past 1.0.0 (until about 1.5.x), so this is removed when MIN_SUPPORTED passes 1.0, not at the wave's horizon."
+        },
+        {
+          "symbol": "finish_pairing_initiator_legacy",
+          "why": "Pairs with peers before protocol 1.0 through the XOR handshake combiner. Peers before 1.0 stay supported past 1.0.0 (until about 1.5.x), so this is removed when MIN_SUPPORTED passes 1.0, not at the wave's horizon."
+        },
+        {
+          "symbol": "LegacyResponderSecretKeyMaterial",
+          "why": "Pairs with peers before protocol 1.0 through the XOR handshake combiner. Peers before 1.0 stay supported past 1.0.0 (until about 1.5.x), so this is removed when MIN_SUPPORTED passes 1.0, not at the wave's horizon."
+        },
+        {
+          "symbol": "LegacyResponder",
+          "why": "Pairs with peers before protocol 1.0 through the XOR handshake combiner. Peers before 1.0 stay supported past 1.0.0 (until about 1.5.x), so this is removed when MIN_SUPPORTED passes 1.0, not at the wave's horizon."
+        }
+      ]
     }
   }
 }

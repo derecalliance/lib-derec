@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -2590,6 +2591,10 @@ func runConfigSurface() {
 		"CodeContactInUse must be 24, got %d", derec.CodeContactInUse)
 	assertTrue((&derec.Error{Code: derec.CodeContactInUse}).CodeName() == "contact_in_use",
 		"CodeContactInUse must be named contact_in_use, got %q", (&derec.Error{Code: derec.CodeContactInUse}).CodeName())
+	assertTrue(derec.CodeCommunicationInfoRejected == 25,
+		"CodeCommunicationInfoRejected must be 25, got %d", derec.CodeCommunicationInfoRejected)
+	assertTrue((&derec.Error{Code: derec.CodeCommunicationInfoRejected}).CodeName() == "communication_info_rejected",
+		"CodeCommunicationInfoRejected must be named communication_info_rejected, got %q", (&derec.Error{Code: derec.CodeCommunicationInfoRejected}).CodeName())
 	assertTrue(derec.CodeFingerprintCommitmentMismatch == 48,
 		"CodeFingerprintCommitmentMismatch must be 48, got %d", derec.CodeFingerprintCommitmentMismatch)
 	assertTrue(derec.CategoryStateStore == 15,
@@ -3587,6 +3592,8 @@ func runSilentHelperRecovery() {
 			"nothing is decided while helper-c's answer is due, got %+v", recoveryEvents)
 		if ev.Type == protocol.EventTypeRecoveryShareReceived {
 			received++
+			assertTrue(ev.ShareSize != nil && *ev.ShareSize > 0,
+				"every collected share must report its size, got %+v", ev)
 		}
 	}
 	assertTrue(received == 2, "helper-a and helper-b must answer, got %d shares", received)
@@ -5379,6 +5386,101 @@ func runScanOverOwnContactIsRefused() {
 	fmt.Println("  owner scans a contact on its own contact's channel → CodeContactInUse, own contact kept, nothing sent  ✓")
 
 	fmt.Println("Protocol start(Pairing) refuses a contact on the own contact's channel test passed.")
+}
+
+// nameOnlyValidator keeps a peer's name entry alone, and refuses a name
+// longer than maxValidatedName bytes.
+type nameOnlyValidator struct{}
+
+const maxValidatedName = 64
+
+func (nameOnlyValidator) Validate(received protocol.ReceivedCommunicationInfo) (map[string]string, error) {
+	name, ok := received.Entries["name"]
+	if !ok {
+		return map[string]string{}, nil
+	}
+	if len(name) > maxValidatedName {
+		return nil, &protocol.CommunicationInfoRejected{Reason: "name is too long"}
+	}
+	return map[string]string{"name": name}, nil
+}
+
+// storedFreeForm is the free-form communication info p stores for the
+// helper on channelID, without the reserved derec.* entries.
+func storedFreeForm(p *peer, channelID uint64) map[string]string {
+	record, ok, err := p.channelStore.Load(protocolSecretID, channelID, 0)
+	must(err, fmt.Sprintf("[%s] channelStore.Load", p.label))
+	assertTrue(ok && record.Helper != nil, "[%s] must keep the helper on channel %d", p.label, channelID)
+	out := map[string]string{}
+	for key, value := range record.Helper.CommunicationInfo {
+		if !strings.HasPrefix(key, "derec.") {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// runCommunicationInfoValidator: an application's communication-info
+// validator trims what a peer sends before it is stored, and refuses an
+// update it does not accept, leaving the stored record as it was. Mirrors
+// run_communication_info_validator in e2e-tests/rust/src/protocol.rs.
+func runCommunicationInfoValidator() {
+	fmt.Println("=== Protocol communication-info validator trims and refuses a peer's entries ===")
+
+	owner := newPeer("owner", "https://owner-validator.example.com", 2)
+	helper := newPeer("helper", "https://helper-validator.example.com", 2)
+	defer owner.proto.Close()
+	defer helper.proto.Close()
+	must(owner.proto.SetCommunicationInfoValidator(nameOnlyValidator{}), "owner SetCommunicationInfoValidator")
+	must(helper.proto.SetCommunicationInfo(map[string]string{
+		"name": "Bob",
+		"bio":  strings.Repeat("x", 4096),
+	}), "helper SetCommunicationInfo")
+
+	channelID := pairPeers(owner, helper, 1110)
+	stored := storedFreeForm(owner, channelID)
+	assertTrue(maps.Equal(stored, map[string]string{"name": "Bob"}),
+		"the owner must store the helper's entries as its validator left them, got %v", stored)
+	fmt.Println("  helper pairs with a 4 kB bio → owner stores its name alone  ✓")
+
+	_, err := helper.proto.Start(protocol.FlowKindUpdateChannelInfo, protocol.UpdateChannelInfoParams{
+		Target:            protocol.TargetOne(channelID),
+		CommunicationInfo: map[string]string{"name": strings.Repeat("x", 100*1024)},
+	})
+	must(err, "helper.Start(UpdateChannelInfo)")
+	for _, entry := range helper.drain() {
+		events := deliver(owner, entry.message)
+		refused := false
+		for _, ev := range events {
+			if ev.Type == protocol.EventTypeRequestFailed &&
+				ev.ActionKind == protocol.ActionKindUpdateChannelInfo &&
+				ev.Responded &&
+				ev.Status == derecpb.StatusEnum_REJECTED &&
+				ev.ErrorCode == "communication_info_rejected" {
+				refused = true
+			}
+		}
+		assertTrue(refused, "the owner must refuse the update and have answered it, got %+v", events)
+	}
+	var answers []protocol.Event
+	for _, entry := range owner.drain() {
+		answers = append(answers, deliver(helper, entry.message)...)
+	}
+	learned := false
+	for _, ev := range answers {
+		if ev.Type == protocol.EventTypeChannelInfoUpdateRejected &&
+			ev.Status == derecpb.StatusEnum_REJECTED &&
+			ev.Memo == "name is too long" {
+			learned = true
+		}
+	}
+	assertTrue(learned, "the helper must learn the update was rejected, and why, got %+v", answers)
+	stored = storedFreeForm(owner, channelID)
+	assertTrue(maps.Equal(stored, map[string]string{"name": "Bob"}),
+		"a refused update must leave the stored record as it was, got %v", stored)
+	fmt.Println("  helper updates to a 100 kB name → owner refuses (REJECTED, reason sent), record unchanged  ✓")
+
+	fmt.Println("Protocol communication-info validator test passed.")
 }
 
 // runReplicaIDWiring: two replica-configured peers pair in replica mode, both

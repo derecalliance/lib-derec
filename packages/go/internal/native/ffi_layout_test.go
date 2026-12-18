@@ -27,6 +27,7 @@ type layoutMirror struct {
 var layoutMirrors = []layoutMirror{
 	{"ApplyTraceIdResult", reflect.TypeOf(applyTraceIdResult{}), [][2]string{{"Error", "error"}, {"WireBytes", "wire_bytes"}}},
 	{"ChannelStoreCallbacks", reflect.TypeOf(ChannelStoreCallbacks{}), [][2]string{{"UserData", "user_data"}, {"Load", "load"}, {"Save", "save"}, {"SaveMany", "save_many"}, {"Remove", "remove"}, {"RemoveMany", "remove_many"}, {"ListHelpers", "list_helpers"}, {"ListReplicas", "list_replicas"}, {"LinkChannel", "link_channel"}, {"LinkedChannels", "linked_channels"}, {"FreeBuffer", "free_buffer"}}},
+	{"CommunicationInfoValidatorCallbacks", reflect.TypeOf(CommunicationInfoValidatorCallbacks{}), [][2]string{{"UserData", "user_data"}, {"Validate", "validate"}, {"FreeBuffer", "free_buffer"}}},
 	{"CreateContactMessageResult", reflect.TypeOf(createContactMessageResult{}), [][2]string{{"Error", "error"}, {"ContactWireBytes", "contact_wire_bytes"}, {"SecretKeyMaterial", "secret_key_material"}}},
 	{"DeRecBuffer", reflect.TypeOf(DeRecBuffer{}), [][2]string{{"Ptr", "ptr"}, {"Len", "len"}}},
 	{"DeRecError", reflect.TypeOf(DeRecError{}), [][2]string{{"Category", "category"}, {"Code", "code"}, {"Message", "message"}, {"PeerStatus", "peer_status"}, {"PeerMemo", "peer_memo"}, {"Expected", "expected"}, {"Got", "got"}, {"HasChannelID", "has_channel_id"}, {"ChannelID", "channel_id"}}},

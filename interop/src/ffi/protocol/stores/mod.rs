@@ -17,6 +17,11 @@
 //! schema is consumed by the WASM bridge so a single C# / TS
 //! deserializer covers both.
 
+mod validator;
+
+pub use validator::CommunicationInfoValidatorCallbacks;
+pub(crate) use validator::DotnetCommunicationInfoValidator;
+
 use std::os::raw::c_void;
 use std::{error, fmt, ptr, slice};
 
@@ -78,7 +83,7 @@ fn refusal_from_rc(rc: i32) -> Option<Refusal> {
 /// every load callback in this module: `0` = success, `1` = not found,
 /// anything else = backend failure. `label` is the store kind name
 /// (e.g. `"channel store"`) used to disambiguate the error message.
-fn fetch_callback_bytes(
+pub(super) fn fetch_callback_bytes(
     user_data: *mut c_void,
     free_buffer: extern "C" fn(user_data: *mut c_void, ptr: *mut u8, len: usize),
     label: &str,

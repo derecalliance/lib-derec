@@ -111,6 +111,7 @@ vocabulary! {
         FinishPairingInitiator = 22 => "finish_pairing_initiator",
         FinishPairingResponder = 23 => "finish_pairing_responder",
         ContactInUse = 24 => "contact_in_use",
+        CommunicationInfoRejected = 25 => "communication_info_rejected",
         EmptyTransportUri = 40 => "empty_transport_uri",
         InvalidContactMessage = 41 => "invalid_contact_message",
         InvalidPairRequestMessage = 42 => "invalid_pair_request_message",
@@ -192,6 +193,9 @@ pub fn classify(err: &Error) -> (Category, Code) {
         E::UnsupportedByPeer { .. } => (Category::InvalidInput, Code::UnsupportedByPeer),
         E::ChannelAlreadyPaired { .. } => (Category::InvalidInput, Code::ChannelAlreadyPaired),
         E::ContactInUse { .. } => (Category::InvalidInput, Code::ContactInUse),
+        E::CommunicationInfoRejected { .. } => {
+            (Category::InvalidInput, Code::CommunicationInfoRejected)
+        }
         E::FingerprintMismatch { .. } => (Category::Pairing, Code::FingerprintMismatch),
         E::Restore(e) => {
             use crate::protocol::RestoreError;
@@ -443,6 +447,10 @@ mod tests {
             },
             Error::ContactInUse {
                 channel_id: channel,
+            },
+            Error::CommunicationInfoRejected {
+                channel_id: channel,
+                reason: "too long".to_owned(),
             },
             Error::FingerprintMismatch {
                 channel_id: channel,

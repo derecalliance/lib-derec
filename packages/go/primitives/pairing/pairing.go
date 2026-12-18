@@ -439,10 +439,37 @@ var Response responseAPI
 // parameterRange is refused with derec.CodeIncompatibleParameterRange and no
 // key is derived.
 //
+// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+// the ciphertexts. A requester that speaks a protocol version before 1.0
+// knows only the XOR combiner: answer it with ProduceLegacy.
+//
 // unsafeConnection accepts plaintext peer endpoints (http://, grpc://) and is
 // development-only.
 func (responseAPI) Produce(channelID uint64, requestProto, secretKeyMaterial, communicationInfo, parameterRange []byte, unsafeConnection bool) (ProducedResponse, error) {
 	envelope, peerTransports, sharedKey, rekeyedChannelID, err := native.ProducePairResponse(
+		channelID, requestProto, secretKeyMaterial, communicationInfo, parameterRange, unsafeConnection)
+	if err != nil {
+		return ProducedResponse{}, err
+	}
+	return ProducedResponse{
+		Envelope:       envelope,
+		PeerTransports: peerTransports,
+		SharedKey:      sharedKey,
+		ChannelID:      rekeyedChannelID,
+	}, nil
+}
+
+// ProduceLegacy is Produce for a requester that speaks a protocol version
+// before 1.0: the handshake key is the ML-KEM shared secret XOR the ECDH
+// shared secret, the only combiner those versions know. Same parameters and
+// result as Produce. The requester must finish with ProcessLegacy; one that
+// finishes with Process is refused with derec.CodeProtocolViolation.
+//
+// Deprecated: Pairs with peers before protocol version 1.0 through the XOR
+// combiner, which does not bind the ciphertexts; removed once those versions
+// are no longer supported. Use Produce.
+func (responseAPI) ProduceLegacy(channelID uint64, requestProto, secretKeyMaterial, communicationInfo, parameterRange []byte, unsafeConnection bool) (ProducedResponse, error) {
+	envelope, peerTransports, sharedKey, rekeyedChannelID, err := native.ProducePairResponseLegacy(
 		channelID, requestProto, secretKeyMaterial, communicationInfo, parameterRange, unsafeConnection)
 	if err != nil {
 		return ProducedResponse{}, err
@@ -477,8 +504,31 @@ func (responseAPI) Extract(response, secretKeyMaterial []byte) (ExtractedRespons
 // whose fingerprint nonce does not open contactMessage's
 // FingerprintCommitment is refused with
 // derec.CodeFingerprintCommitmentMismatch.
+//
+// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+// the ciphertexts. A contact creator that speaks a protocol version before
+// 1.0 answers with the XOR combiner: finish that pairing with ProcessLegacy.
+// A response produced with the other combiner is refused with
+// derec.CodeProtocolViolation.
 func (responseAPI) Process(contactMessage, responseProto, secretKeyMaterial, parameterRange []byte) (ProcessedResponse, error) {
 	sharedKey, channelID, err := native.ProcessPairResponse(contactMessage, responseProto, secretKeyMaterial, parameterRange)
+	if err != nil {
+		return ProcessedResponse{}, err
+	}
+	return ProcessedResponse{SharedKey: sharedKey, ChannelID: channelID}, nil
+}
+
+// ProcessLegacy is Process for a contact creator that speaks a protocol
+// version before 1.0: the handshake key is the ML-KEM shared secret XOR the
+// ECDH shared secret, the only combiner those versions know. Same parameters
+// and result as Process. A response produced with Produce instead of
+// ProduceLegacy is refused with derec.CodeProtocolViolation.
+//
+// Deprecated: Pairs with peers before protocol version 1.0 through the XOR
+// combiner, which does not bind the ciphertexts; removed once those versions
+// are no longer supported. Use Process.
+func (responseAPI) ProcessLegacy(contactMessage, responseProto, secretKeyMaterial, parameterRange []byte) (ProcessedResponse, error) {
+	sharedKey, channelID, err := native.ProcessPairResponseLegacy(contactMessage, responseProto, secretKeyMaterial, parameterRange)
 	if err != nil {
 		return ProcessedResponse{}, err
 	}

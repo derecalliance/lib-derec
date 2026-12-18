@@ -270,6 +270,19 @@ internal static class Protocol
         public IntPtr Send;
     }
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int CommunicationInfoValidatorValidateDelegate(
+        IntPtr userData, IntPtr receivedPtr, UIntPtr receivedLen,
+        out IntPtr outPtr, out UIntPtr outLen);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct CommunicationInfoValidatorCallbacks
+    {
+        public IntPtr UserData;
+        public IntPtr Validate;
+        public IntPtr FreeBuffer;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct DeRecProtocolNewResult
     {
@@ -303,7 +316,8 @@ internal static class Protocol
         ShareStoreCallbacks* shareStoreCb,
         UserSecretStoreCallbacks* userSecretStoreCb,
         StateStoreCallbacks* stateStoreCb,
-        TransportCallbacks* transportCb);
+        TransportCallbacks* transportCb,
+        CommunicationInfoValidatorCallbacks* communicationInfoValidatorCb);
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void derec_protocol_free(IntPtr handle);
@@ -382,6 +396,16 @@ internal static class Protocol
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern DeRecError derec_protocol_set_communication_info(
         IntPtr handle, byte[] infoJson, UIntPtr infoJsonLen);
+
+    /// <summary>
+    /// Install, replace or, with a null <paramref name="callbacks"/>, remove
+    /// the check on the communication info every peer sends. The table is
+    /// copied; the delegates it points to must stay rooted until the
+    /// validator is replaced, removed or the handle freed.
+    /// </summary>
+    [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern unsafe DeRecError derec_protocol_set_communication_info_validator(
+        IntPtr handle, CommunicationInfoValidatorCallbacks* callbacks);
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern DeRecError derec_protocol_set_own_transports(

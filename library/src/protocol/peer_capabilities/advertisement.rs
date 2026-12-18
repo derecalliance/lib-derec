@@ -109,6 +109,7 @@ mod tests {
             parameter_range: None,
             key_rotation: KeyRotation::Required,
             min_protocol_version: v(0, 1),
+            communication_info_validator: None,
         };
         assert_eq!(
             local.advertisement(),

@@ -10,7 +10,9 @@ use crate::wasm::{
     primitives::helpers::{from_js, parse_shared_key, to_js},
     ts_bindings_utils::{js_error_from_lib, u64_arg},
 };
+use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_library::{
+    primitives::Error as PrimitivesError,
     primitives::pairing::{self, response},
     transport::TransportPolicy,
     types::ChannelId,
@@ -50,8 +52,77 @@ pub struct ProcessResult {
     pub channel_id: u64,
 }
 
+/// [`response::produce`] or its legacy twin.
+type ProduceResponse = fn(
+    ChannelId,
+    &derec_proto::PairRequestMessage,
+    &PairingSecretKeyMaterial,
+    Option<derec_proto::CommunicationInfo>,
+    Option<derec_proto::ParameterRange>,
+    TransportPolicy,
+) -> Result<response::ProduceResult, PrimitivesError>;
+
+/// [`response::process`] or its legacy twin.
+type ProcessResponse = fn(
+    &derec_proto::ContactMessage,
+    &derec_proto::PairResponseMessage,
+    &PairingSecretKeyMaterial,
+    Option<&derec_proto::ParameterRange>,
+) -> Result<response::ProcessResult, PrimitivesError>;
+
+/// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+/// the ciphertexts; answer a requester that speaks a protocol version before
+/// 1.0 with `pairing_response_produce_legacy`.
 #[wasm_bindgen(js_name = "pairing_response_produce")]
 pub fn produce(
+    channel_id: i128,
+    request: JsValue,
+    secret_key: &[u8],
+    communication_info: JsValue,
+    parameter_range: JsValue,
+    unsafe_connection: bool,
+) -> Result<JsValue, JsValue> {
+    produce_with(
+        response::produce,
+        channel_id,
+        request,
+        secret_key,
+        communication_info,
+        parameter_range,
+        unsafe_connection,
+    )
+}
+
+/// `pairing_response_produce` for a requester that speaks a protocol version
+/// before 1.0: the handshake key is the ML-KEM shared secret XOR the ECDH
+/// shared secret, the only combiner those versions know.
+///
+/// Deprecated: removed once protocol versions before 1.0 are no longer
+/// supported.
+#[wasm_bindgen(js_name = "pairing_response_produce_legacy")]
+pub fn produce_legacy(
+    channel_id: i128,
+    request: JsValue,
+    secret_key: &[u8],
+    communication_info: JsValue,
+    parameter_range: JsValue,
+    unsafe_connection: bool,
+) -> Result<JsValue, JsValue> {
+    #[allow(deprecated)]
+    let produce: ProduceResponse = response::produce_legacy;
+    produce_with(
+        produce,
+        channel_id,
+        request,
+        secret_key,
+        communication_info,
+        parameter_range,
+        unsafe_connection,
+    )
+}
+
+fn produce_with(
+    produce: ProduceResponse,
     channel_id: i128,
     request: JsValue,
     secret_key: &[u8],
@@ -73,7 +144,7 @@ pub fn produce(
         communication_info.map(Into::into);
     let parameter_range_proto = super::optional_parameter_range(parameter_range)?;
 
-    let result = response::produce(
+    let result = produce(
         ChannelId(channel_id),
         &request_proto,
         &pairing_sk,
@@ -101,8 +172,51 @@ pub fn extract(envelope_bytes: &[u8], secret_key: &[u8]) -> Result<JsValue, JsVa
     })
 }
 
+/// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+/// the ciphertexts; finish a pairing with a contact creator that speaks a
+/// protocol version before 1.0 with `pairing_response_process_legacy`.
 #[wasm_bindgen(js_name = "pairing_response_process")]
 pub fn process(
+    contact_message: JsValue,
+    response: JsValue,
+    secret_key: &[u8],
+    parameter_range: JsValue,
+) -> Result<JsValue, JsValue> {
+    process_with(
+        response::process,
+        contact_message,
+        response,
+        secret_key,
+        parameter_range,
+    )
+}
+
+/// `pairing_response_process` for a contact creator that speaks a protocol
+/// version before 1.0: the handshake key is the ML-KEM shared secret XOR the
+/// ECDH shared secret, the only combiner those versions know.
+///
+/// Deprecated: removed once protocol versions before 1.0 are no longer
+/// supported.
+#[wasm_bindgen(js_name = "pairing_response_process_legacy")]
+pub fn process_legacy(
+    contact_message: JsValue,
+    response: JsValue,
+    secret_key: &[u8],
+    parameter_range: JsValue,
+) -> Result<JsValue, JsValue> {
+    #[allow(deprecated)]
+    let process: ProcessResponse = response::process_legacy;
+    process_with(
+        process,
+        contact_message,
+        response,
+        secret_key,
+        parameter_range,
+    )
+}
+
+fn process_with(
+    process: ProcessResponse,
     contact_message: JsValue,
     response: JsValue,
     secret_key: &[u8],
@@ -115,7 +229,7 @@ pub fn process(
     let response_proto: derec_proto::PairResponseMessage = response.into();
     let parameter_range = super::optional_parameter_range(parameter_range)?;
 
-    let result = response::process(
+    let result = process(
         &contact_message_proto,
         &response_proto,
         &pairing_sk,

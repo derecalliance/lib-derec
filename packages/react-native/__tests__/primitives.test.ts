@@ -152,6 +152,49 @@ describe('message marshalling', () => {
     expect((process.args[3] as Uint8Array).length).toBe(0);
   });
 
+  it('routes the legacy pairing-response twins to their own host functions', () => {
+    const produceReply = {
+      response_wire_bytes: new Uint8Array([1]).buffer,
+      peer_transports: new Uint8Array(0).buffer,
+      shared_key: new Uint8Array(32).buffer,
+      channel_id: 5n,
+    };
+    const processReply = { shared_key: new Uint8Array(32).buffer, channel_id: 5n };
+    replies.produce_pair_response_message = produceReply;
+    replies.produce_pair_response_message_legacy = produceReply;
+    replies.process_pair_response_message = processReply;
+    replies.process_pair_response_message_legacy = processReply;
+    const request = { sender_kind: 0, nonce: 2n } as never;
+    const contact = {
+      channel_id: 1n,
+      nonce: 2n,
+      contact_mode: 0,
+      supported_transports: [],
+    } as never;
+
+    const produced = primitives.pairing.response.produce_legacy(
+      1n, request, new Uint8Array(32), null, null, true,
+    );
+    const processed = primitives.pairing.response.process_legacy(
+      contact, { nonce: 2n } as never, new Uint8Array(32), null,
+    );
+    primitives.pairing.response.produce(1n, request, new Uint8Array(32), null, null, true);
+    primitives.pairing.response.process(contact, { nonce: 2n } as never, new Uint8Array(32), null);
+
+    const legacyProduce = find('produce_pair_response_message_legacy').args;
+    const produce = find('produce_pair_response_message').args;
+    expect(legacyProduce).toHaveLength(6);
+    expect(legacyProduce[0]).toBe(1n);
+    expect(legacyProduce[5]).toBe(true);
+    expect(legacyProduce).toEqual(produce);
+    expect(find('process_pair_response_message_legacy').args).toEqual(
+      find('process_pair_response_message').args,
+    );
+    expect(produced.channel_id).toBe(5n);
+    expect(Array.from(produced.envelope)).toEqual([1]);
+    expect(processed.channel_id).toBe(5n);
+  });
+
   it('selects the right message kind for each extract', () => {
     replies.extract_verify_share_response = { response_proto_bytes: new Uint8Array().buffer };
     decodedMessages = [{ secret_id: '1', version: 1, nonce: '2', hash: [] }];
@@ -249,8 +292,10 @@ describe('NoKeys pre-pair and fingerprint', () => {
     expect(Object.keys(primitives.pairing.response).sort()).toEqual(
       [
         'produce',
+        'produce_legacy',
         'extract',
         'process',
+        'process_legacy',
         'produce_pre_pair',
         'extract_pre_pair',
         'process_pre_pair',

@@ -44,7 +44,8 @@ public sealed record DeRecStores(
 /// <see cref="WithUnpairAck"/> (<see cref="UnpairAck.Required"/>),
 /// <see cref="WithAutoReplyTo"/> (false), <see cref="WithReplicaId"/> (unset),
 /// <see cref="WithMaxSubshares"/> (unset, no cap),
-/// <see cref="WithMinProtocolVersion"/> (0.0).
+/// <see cref="WithMinProtocolVersion"/> (0.0),
+/// <see cref="WithCommunicationInfoValidator"/> (none: every peer's entries are stored as received).
 /// </para>
 /// </summary>
 public sealed class DeRecProtocolBuilder
@@ -56,6 +57,7 @@ public sealed class DeRecProtocolBuilder
     private IUserSecretStore? _userSecretStore;
     private IStateStore? _stateStore;
     private ITransport? _transport;
+    private ICommunicationInfoValidator? _communicationInfoValidator;
     private DeRecProtocolConfig _config = new();
 
     /// <summary>
@@ -126,6 +128,23 @@ public sealed class DeRecProtocolBuilder
     public DeRecProtocolBuilder WithTransport(ITransport transport)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        return this;
+    }
+
+    /// <summary>
+    /// Check, and trim, the communication info every peer sends, before it
+    /// is stored or offered to the application. Optional.
+    /// </summary>
+    /// <remarks>
+    /// A peer's entries are its own word and the protocol sets no limit on
+    /// them; an owner puts every helper's entries in each share it sends. See
+    /// <see cref="ICommunicationInfoValidator"/> for when it is called and
+    /// what its answer does. Default: none — every peer's entries are stored
+    /// as received.
+    /// </remarks>
+    public DeRecProtocolBuilder WithCommunicationInfoValidator(ICommunicationInfoValidator validator)
+    {
+        _communicationInfoValidator = validator ?? throw new ArgumentNullException(nameof(validator));
         return this;
     }
 
@@ -487,6 +506,7 @@ public sealed class DeRecProtocolBuilder
             userSecretStore: _userSecretStore,
             stateStore: _stateStore,
             transport: _transport,
+            communicationInfoValidator: _communicationInfoValidator,
             config: _config);
     }
 }

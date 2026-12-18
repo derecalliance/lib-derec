@@ -523,6 +523,78 @@ export function runPrimitivesSmoke(): void {
 
   console.log("✓ Pairing flow (INLINE_KEYS) passed.\n");
 
+  // Peers before protocol version 1.0 combine the ML-KEM and ECDH shared
+  // secrets with XOR. Both sides of a pairing must use the same combiner: the
+  // legacy pair agrees, while a legacy response finished with the binding
+  // combiner derives a different rekeyed channel id and is refused.
+
+  console.log("=== [Primitives] Pairing Flow (legacy XOR combiner) ===");
+  {
+    const legacyChannelId = 4n;
+    const legacyHandshake = () => {
+      const legacyContact = primitives.pairing.request.create_contact(
+        legacyChannelId,
+        ContactMode.InlineKeys,
+        [{ protocol: 0, uri: "https://example.com/alice" }],
+      );
+      const legacyRequest = primitives.pairing.request.produce(
+        SenderKind.Helper,
+        [{ protocol: 0, uri: "https://example.com/helper" }],
+        legacyContact.contact_message,
+        null,
+        null,
+      );
+      const { request } = primitives.pairing.request.extract(
+        legacyRequest.envelope, legacyContact.secret_key, null,
+      );
+      const legacyProduced = primitives.pairing.response.produce_legacy(
+        legacyChannelId, request, legacyContact.secret_key, null, null,
+      );
+      const { response } = primitives.pairing.response.extract(
+        legacyProduced.envelope, legacyRequest.secret_key,
+      );
+      return {
+        produced: legacyProduced,
+        response,
+        contact: legacyRequest.initiator_contact_message as ContactMessage,
+        scannerSecret: legacyRequest.secret_key,
+      };
+    };
+
+    const legacy = legacyHandshake();
+    const legacyProcessed = primitives.pairing.response.process_legacy(
+      legacy.contact, legacy.response, legacy.scannerSecret, null,
+    );
+    if (legacy.produced.shared_key.length !== legacyProcessed.shared_key.length ||
+        !legacy.produced.shared_key.every((b, i) => b === legacyProcessed.shared_key[i])) {
+      throw new Error("legacy pairing: shared keys do not match");
+    }
+    if (legacy.produced.channel_id !== legacyProcessed.channel_id) {
+      throw new Error(
+        `legacy pairing: rekeyed channel id mismatch (produce=${legacy.produced.channel_id} process=${legacyProcessed.channel_id})`,
+      );
+    }
+    if (legacy.produced.channel_id === legacyChannelId) {
+      throw new Error("legacy pairing: rekeyed channel id must differ from the pre-rekey id");
+    }
+    console.log(`  produce_legacy + process_legacy agree on key and channel id  ✓`);
+
+    const mixed = legacyHandshake();
+    let mixedCode: string | undefined;
+    try {
+      primitives.pairing.response.process(mixed.contact, mixed.response, mixed.scannerSecret, null);
+    } catch (e) {
+      mixedCode = String((e as { code: unknown }).code);
+    }
+    if (mixedCode !== "protocol_violation") {
+      throw new Error(
+        `mixed combiners: expected protocol_violation, got ${mixedCode ?? "no error"}`,
+      );
+    }
+    console.log("  produce_legacy answered, process refused (protocol_violation)  ✓");
+  }
+  console.log("✓ Pairing flow (legacy XOR combiner) passed.\n");
+
   // HASHED_KEYS contacts carry only a SHA-384 commitment to the initiator's
   // public keys (small enough for QR), so before pairing can proceed the
   // scanner must fetch the actual keys over the wire via the plaintext

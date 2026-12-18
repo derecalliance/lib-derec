@@ -92,13 +92,17 @@ ProtocolHost::ProtocolHost(DeRecProtocolHandle* handle,
                            uint64_t secretId,
                            std::shared_ptr<Invoker> invoker,
                            std::shared_ptr<InstanceState> state,
-                           std::shared_ptr<StoreBindings> stores)
+                           std::shared_ptr<StoreBindings> stores,
+                           std::shared_ptr<CommunicationInfoValidatorBinding> validator)
     : handle_(handle),
       secretId_(secretId),
       invoker_(std::move(invoker)),
       state_(std::move(state)),
       stores_(std::move(stores)),
       worker_("derec-protocol-" + std::to_string(secretId)) {
+  if (validator) {
+    validators_.push_back(std::move(validator));
+  }
   registerInstance(state_);
 }
 
@@ -336,6 +340,38 @@ jsi::Value ProtocolHost::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
                        transports = std::move(transports)]() -> std::vector<uint8_t> {
             DeRecError error = derec_protocol_set_own_transports(
                 handle, transports.data(), transports.size());
+            if (error.code != DEREC_CODE_OK) {
+              throw FfiFailure(error);
+            }
+            return {};
+          };
+          auto convert = [](jsi::Runtime&, std::vector<uint8_t>&) {
+            return jsi::Value::undefined();
+          };
+          return runAsync(rt2, std::move(body), std::move(convert));
+        });
+  }
+
+  // Queued onto the serial worker for the same reason as
+  // `setCommunicationInfo`. `null` or `undefined` removes the validator.
+  if (prop == "setCommunicationInfoValidator") {
+    return jsi::Function::createFromHostFunction(
+        rt, name, 1,
+        [this](jsi::Runtime& rt2, const jsi::Value&, const jsi::Value* args,
+               size_t count) -> jsi::Value {
+          requireArgs(rt2, "setCommunicationInfoValidator", count, 1);
+          std::shared_ptr<CommunicationInfoValidatorBinding> binding =
+              CommunicationInfoValidatorBinding::create(rt2, args[0], stores_);
+          const CommunicationInfoValidatorCallbacks* callbacks =
+              binding ? binding->callbacks() : nullptr;
+          if (binding) {
+            validators_.push_back(std::move(binding));
+          }
+          DeRecProtocolHandle* handle = handle_;
+
+          auto body = [handle, callbacks]() -> std::vector<uint8_t> {
+            DeRecError error =
+                derec_protocol_set_communication_info_validator(handle, callbacks);
             if (error.code != DEREC_CODE_OK) {
               throw FfiFailure(error);
             }
@@ -646,6 +682,7 @@ jsi::Value ProtocolHost::get(jsi::Runtime& rt, const jsi::PropNameID& name) {
 std::vector<jsi::PropNameID> ProtocolHost::getPropertyNames(jsi::Runtime& rt) {
   const char* names[] = {
       "secretId",       "setCommunicationInfo",  "setOwnTransports",
+      "setCommunicationInfoValidator",
       "createContact",  "start",                 "process",
       "tick",           "accept",                "reject",
       "getFingerprint", "verifyFingerprint",     "effectiveMinProtocolVersion",

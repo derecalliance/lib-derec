@@ -1387,3 +1387,76 @@ func TestDispatchTransportSend_Error(t *testing.T) {
 		t.Fatalf("status = %d, want ffiStatusFailure", status)
 	}
 }
+
+type mockCommunicationInfoValidator struct {
+	validateFn func(received ReceivedCommunicationInfo) (map[string]string, error)
+}
+
+func (m *mockCommunicationInfoValidator) Validate(received ReceivedCommunicationInfo) (map[string]string, error) {
+	return m.validateFn(received)
+}
+
+const receivedCommunicationInfoJSON = `{"channel_id":"18446744073709551615","peer_kind":1,"origin":"update_channel_info","entries":{"name":"Bob","bio":"long"}}`
+
+func TestDispatchCommunicationInfoValidate_Keep(t *testing.T) {
+	var got ReceivedCommunicationInfo
+	s := &storeSet{communicationInfoValidator: &mockCommunicationInfoValidator{
+		validateFn: func(received ReceivedCommunicationInfo) (map[string]string, error) {
+			got = received
+			return map[string]string{"name": received.Entries["name"]}, nil
+		},
+	}}
+	status, out := dispatchCommunicationInfoValidate(s, []byte(receivedCommunicationInfoJSON))
+	if status != ffiStatusOK {
+		t.Fatalf("status = %d, want ok", status)
+	}
+	want := ReceivedCommunicationInfo{
+		ChannelID: 18446744073709551615,
+		PeerKind:  SenderKindHelper,
+		Origin:    CommunicationInfoOriginUpdateChannelInfo,
+		Entries:   map[string]string{"name": "Bob", "bio": "long"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("received = %+v, want %+v", got, want)
+	}
+	if string(out) != `{"entries":{"name":"Bob"}}` {
+		t.Fatalf("answer = %s", out)
+	}
+}
+
+func TestDispatchCommunicationInfoValidate_Rejected(t *testing.T) {
+	s := &storeSet{communicationInfoValidator: &mockCommunicationInfoValidator{
+		validateFn: func(ReceivedCommunicationInfo) (map[string]string, error) {
+			return nil, &CommunicationInfoRejected{Reason: "name is too long"}
+		},
+	}}
+	status, out := dispatchCommunicationInfoValidate(s, []byte(receivedCommunicationInfoJSON))
+	if status != ffiStatusOK || string(out) != `{"rejected":"name is too long"}` {
+		t.Fatalf("status = %d, answer = %s", status, out)
+	}
+}
+
+func TestDispatchCommunicationInfoValidate_NilEntriesKeepNone(t *testing.T) {
+	s := &storeSet{communicationInfoValidator: &mockCommunicationInfoValidator{
+		validateFn: func(ReceivedCommunicationInfo) (map[string]string, error) { return nil, nil },
+	}}
+	status, out := dispatchCommunicationInfoValidate(s, []byte(receivedCommunicationInfoJSON))
+	if status != ffiStatusOK || string(out) != `{"entries":{}}` {
+		t.Fatalf("status = %d, answer = %s", status, out)
+	}
+}
+
+func TestDispatchCommunicationInfoValidate_FailureAndPanic(t *testing.T) {
+	for name, fn := range map[string]func(ReceivedCommunicationInfo) (map[string]string, error){
+		"error": func(ReceivedCommunicationInfo) (map[string]string, error) { return nil, errors.New("backend down") },
+		"panic": func(ReceivedCommunicationInfo) (map[string]string, error) { panic("boom") },
+	} {
+		s := &storeSet{communicationInfoValidator: &mockCommunicationInfoValidator{validateFn: fn}}
+		if status, _ := dispatchCommunicationInfoValidate(s, []byte(receivedCommunicationInfoJSON)); status == ffiStatusOK {
+			t.Fatalf("%s: status = ok, want a failure", name)
+		}
+	}
+	if status, _ := dispatchCommunicationInfoValidate(&storeSet{}, []byte(receivedCommunicationInfoJSON)); status == ffiStatusOK {
+		t.Fatal("no validator: status = ok, want a failure")
+	}
+}

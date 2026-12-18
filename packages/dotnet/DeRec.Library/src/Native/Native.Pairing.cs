@@ -195,6 +195,20 @@ internal static class Pairing
     );
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ProducePairResponseMessageResult produce_pair_response_message_legacy(
+        ulong channelId,
+        byte[] requestProtoBytes,
+        UIntPtr requestProtoBytesLen,
+        byte[] secretKeyMaterial,
+        UIntPtr secretKeyMaterialLen,
+        byte[]? communicationInfoBytes,
+        UIntPtr communicationInfoBytesLen,
+        byte[]? parameterRangeBytes,
+        UIntPtr parameterRangeBytesLen,
+        uint unsafeConnection
+    );
+
+    [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern ExtractPairResponseResult extract_pair_response(
         byte[] responseBytes,
         UIntPtr responseBytesLen,
@@ -204,6 +218,18 @@ internal static class Pairing
 
     [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
     internal static extern ProcessPairResponseMessageResult process_pair_response_message(
+        byte[] contactMessageBytes,
+        UIntPtr contactMessageBytesLen,
+        byte[] responseProtoBytes,
+        UIntPtr responseProtoBytesLen,
+        byte[] secretKeyMaterial,
+        UIntPtr secretKeyMaterialLen,
+        byte[]? parameterRangeBytes,
+        UIntPtr parameterRangeBytesLen
+    );
+
+    [DllImport("derec_library", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ProcessPairResponseMessageResult process_pair_response_message_legacy(
         byte[] contactMessageBytes,
         UIntPtr contactMessageBytesLen,
         byte[] responseProtoBytes,

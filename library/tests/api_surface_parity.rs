@@ -1511,6 +1511,11 @@ fn every_sdk_bridge_invokes_every_store_member() {
             "DeRecUserSecretStore" => ("_userSecretStore", "s.userSecret", "userSecretStore"),
             "DeRecStateStore" => ("_stateStore", "s.state", "stateStore"),
             "DeRecTransport" => ("_transport", "s.transport", "transport"),
+            "DeRecCommunicationInfoValidator" => (
+                "_communicationInfoValidator",
+                "s.communicationInfoValidator",
+                "communicationInfoValidator",
+            ),
             other => panic!("no bridge locator for {other}"),
         };
         let calls_after = |masked: &str, prefix: &str| -> BTreeSet<String> {
@@ -1671,11 +1676,18 @@ fn every_sdk_builder_matches_the_core() {
             // The five stores are bundled into a `Stores` struct rather than
             // passed to `New` individually; each field is the matching store
             // trait's Go interface name with its `Store` suffix dropped
-            // (`ChannelStore` -> `Channel`).
+            // (`ChannelStore` -> `Channel`). The transport is `New`'s own
+            // parameter; the optional communication-info validator is set
+            // on the protocol with `SetCommunicationInfoValidator`.
             let store_traits = entries("stores");
             let expected_store_fields: BTreeSet<String> = store_traits
                 .iter()
-                .filter(|s| field(s, "trait") != "DeRecTransport")
+                .filter(|s| {
+                    !matches!(
+                        field(s, "trait").as_str(),
+                        "DeRecTransport" | "DeRecCommunicationInfoValidator"
+                    )
+                })
                 .map(|s| {
                     field(s, "go")
                         .strip_suffix("Store")

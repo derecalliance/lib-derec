@@ -69,7 +69,9 @@ use crate::protocol::types::Transports;
 use crate::protocol::types::{
     ChannelQuery, ChannelStatus, HelperFilter, MissingPolicy, ReplicaFilter, ReplicaRole,
 };
-use crate::protocol::{DeRecChannelStore, DeRecSecretStore, PendingActionKind, obligation};
+use crate::protocol::{
+    CommunicationInfoOrigin, DeRecChannelStore, DeRecSecretStore, PendingActionKind, obligation,
+};
 use crate::protocol_version::{self, ProtocolVersion};
 use crate::types::ReplicaId;
 use crate::{
@@ -194,7 +196,29 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
                 )
                 .await;
             }
-            pair::on_request(local, channel_id, request, inbound_trace_id)
+            let peer_info = match local
+                .judge_peer_info(
+                    channel_id,
+                    peer_kind,
+                    CommunicationInfoOrigin::PairRequest,
+                    peer_info,
+                )
+                .await
+            {
+                Ok(info) => info,
+                Err(error) => {
+                    return refuse_rejected_info(
+                        stores,
+                        local,
+                        channel_id,
+                        request,
+                        error,
+                        inbound_trace_id,
+                    )
+                    .await;
+                }
+            };
+            pair::on_request(local, channel_id, request, peer_info, inbound_trace_id)
         }
         MessageBody::PairResponse(response) => {
             if let Some(error) = incompatible {
@@ -350,6 +374,34 @@ fn parameter_range_memo(err: &PairingError) -> String {
 /// Once the refusal was handed to the transport it is reported as sent. A
 /// failure of that send, or of dropping the pairing secret after it, follows
 /// as a [`DeRecEvent::RequestFailed`] with `responded: true`.
+/// Answer a `PairRequest` whose communication info the application's
+/// validator refused with `REJECTED` and the validator's reason as memo. Any
+/// other error is returned as it is.
+pub(super) async fn refuse_rejected_info<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    channel_id: ChannelId,
+    request: &PairRequestMessage,
+    error: Error,
+    trace_id: u64,
+) -> Result<Vec<DeRecEvent>> {
+    let Error::CommunicationInfoRejected { reason, .. } = &error else {
+        return Err(error);
+    };
+    let memo = reason.clone();
+    refuse(
+        stores,
+        local,
+        channel_id,
+        request,
+        StatusEnum::Rejected,
+        &memo,
+        &error,
+        trace_id,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn refuse<S: StoreSet>(
     stores: &mut Stores<'_, S>,
@@ -492,6 +544,24 @@ fn build_communication_info(
     CommunicationInfo {
         communication_info_entries: entries,
     }
+}
+
+/// What a peer advertised in a pairing message, read from its reserved
+/// entries alone.
+///
+/// The scanner needs the contact creator's version before it derives the
+/// channel key, which comes before the rest of the response is judged by
+/// [`extract_communication_info`]; both read the same entries the same way.
+fn advertised_capabilities(info: &Option<CommunicationInfo>) -> PeerCapabilities {
+    let entries: HashMap<String, String> = info
+        .iter()
+        .flat_map(|info| &info.communication_info_entries)
+        .filter_map(|e| match &e.value {
+            Some(Value::StringValue(s)) => Some((e.key.to_owned(), s.trim().to_owned())),
+            _ => None,
+        })
+        .collect();
+    PeerCapabilities::from(&entries)
 }
 
 fn extract_communication_info(

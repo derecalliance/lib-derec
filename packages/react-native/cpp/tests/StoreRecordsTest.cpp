@@ -57,7 +57,7 @@ int32_t protocolNewCode(const std::string& uri, int32_t protocol) {
                        "\",\"protocol\":" + std::to_string(protocol) + "}]}";
   DeRecProtocolNewResult result =
       derec_protocol_new(reinterpret_cast<const uint8_t*>(config.data()), config.size(), nullptr,
-                         0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+                         0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
   int32_t code = result.error.code;
   derec_free_error(&result.error);
   if (result.handle != nullptr) {

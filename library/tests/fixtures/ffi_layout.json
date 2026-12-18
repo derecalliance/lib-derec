@@ -72,6 +72,25 @@
       "align": 8,
       "fields": [
         {
+          "name": "user_data",
+          "offset": 0
+        },
+        {
+          "name": "validate",
+          "offset": 8
+        },
+        {
+          "name": "free_buffer",
+          "offset": 16
+        }
+      ],
+      "name": "CommunicationInfoValidatorCallbacks",
+      "size": 24
+    },
+    {
+      "align": 8,
+      "fields": [
+        {
           "name": "error",
           "offset": 0
         },

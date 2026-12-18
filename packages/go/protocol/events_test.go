@@ -435,8 +435,9 @@ func TestDecodeEvents_SecretsDiscovered(t *testing.T) {
 }
 
 func TestDecodeEvents_RecoveryShareReceived(t *testing.T) {
-	ev := decodeOne(t, `{"type": "RecoveryShareReceived", "channel_id": "11", "shares_received": 2}`)
-	if ev.Type != EventTypeRecoveryShareReceived || ev.SharesReceived != 2 {
+	ev := decodeOne(t, `{"type": "RecoveryShareReceived", "channel_id": "11", "shares_received": 2, "share_size": 4096}`)
+	if ev.Type != EventTypeRecoveryShareReceived || ev.SharesReceived != 2 ||
+		ev.ShareSize == nil || *ev.ShareSize != 4096 {
 		t.Fatalf("got %+v", ev)
 	}
 }

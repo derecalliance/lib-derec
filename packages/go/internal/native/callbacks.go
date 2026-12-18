@@ -28,6 +28,11 @@ type storeSet struct {
 	userSecret userSecretStore
 	state      stateStore
 	transport  transportSender
+
+	// communicationInfoValidator is the application's optional check on
+	// the communication info peers send; nil when none is installed. Set
+	// through ProtocolInstance.SetCommunicationInfoValidator.
+	communicationInfoValidator communicationInfoJudge
 }
 
 // storeHandle is the integer identifier passed across the FFI boundary as

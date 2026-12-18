@@ -167,11 +167,16 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::communication_info_wire::{ReceivedWire, VALIDATOR_FAILED, VerdictWire};
 use crate::secret_batch;
 use derec_library::protocol::{
     ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
     DeRecTransport, DeRecUserSecretStore, SecretStoreFuture, ShareStoreFuture, StateStoreFuture,
     TransportFuture,
+};
+use derec_library::protocol::{
+    CommunicationInfoFuture, CommunicationInfoRejected, DeRecCommunicationInfoValidator,
+    ReceivedCommunicationInfo,
 };
 use derec_library::{
     Error,
@@ -188,6 +193,8 @@ use derec_library::{
     },
     types::ChannelId,
 };
+use serde::Serialize as _;
+use serde_wasm_bindgen::Serializer;
 
 /// A simple string-backed error for wrapping JS call failures.
 #[derive(Debug)]
@@ -1392,6 +1399,33 @@ impl DeRecTransport for JsTransport {
                 .await
                 .map_err(|_| TransportError::SendFailed)?;
             Ok(())
+        })
+    }
+}
+
+/// Adapter wrapping a JS `DeRecCommunicationInfoValidator` object: its
+/// `validate(received)` returns, or resolves to, `{ entries }` to keep those
+/// entries or `{ rejected }` to refuse the peer. See
+/// [`crate::communication_info_wire`] for both shapes. A throw, a rejected
+/// promise or any other answer refuses the peer.
+pub struct JsCommunicationInfoValidator(pub JsValue);
+
+impl DeRecCommunicationInfoValidator for JsCommunicationInfoValidator {
+    fn validate(&self, received: ReceivedCommunicationInfo) -> CommunicationInfoFuture<'_> {
+        let obj = self.0.clone();
+        Box::pin(async move {
+            let failed = || CommunicationInfoRejected::new(VALIDATOR_FAILED);
+            let arg = ReceivedWire::from(received)
+                .serialize(&Serializer::json_compatible())
+                .map_err(|_| failed())?;
+            let returned =
+                call_method(&obj, "validate", &Array::of1(&arg)).map_err(|_| failed())?;
+            let answer = JsFuture::from(Promise::resolve(&returned))
+                .await
+                .map_err(|_| failed())?;
+            serde_wasm_bindgen::from_value::<VerdictWire>(answer)
+                .map_err(|_| failed())?
+                .into_verdict()
         })
     }
 }

@@ -14,8 +14,8 @@ use crate::Error;
 use crate::protocol::types::PairingKeyMaterialExt;
 use crate::protocol::types::Timeouts;
 use crate::protocol::{
-    DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecTransport,
-    DeRecUserSecretStore,
+    DeRecChannelStore, DeRecCommunicationInfoValidator, DeRecSecretStore, DeRecShareStore,
+    DeRecStateStore, DeRecTransport, DeRecUserSecretStore,
 };
 use crate::protocol_version::{self, ProtocolVersion};
 use crate::transport;
@@ -127,6 +127,7 @@ impl<
             replica_id: None,
             parameter_range: None,
             max_subshares: None,
+            communication_info_validator: None,
             secret_id,
         })
     }
@@ -269,6 +270,21 @@ impl<
     /// stored map. Pass the complete new map, not a delta.
     pub fn set_communication_info(&mut self, info: HashMap<String, String>) {
         self.communication_info = info;
+    }
+
+    /// Replace, or with `None` remove, the check on the communication info
+    /// every peer sends.
+    ///
+    /// The runtime counterpart to
+    /// [`DeRecProtocolBuilder::with_communication_info_validator`](crate::protocol::DeRecProtocolBuilder::with_communication_info_validator).
+    /// It applies to what arrives from now on, and to every pending pairing
+    /// or update accepted from now on; what is already stored is not judged
+    /// again.
+    pub fn set_communication_info_validator(
+        &mut self,
+        validator: Option<Box<dyn DeRecCommunicationInfoValidator>>,
+    ) {
+        self.communication_info_validator = validator;
     }
 
     /// Replace the endpoints this device advertises, in preference order.

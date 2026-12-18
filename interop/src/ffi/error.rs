@@ -145,6 +145,11 @@ pub const DEREC_CODE_FINISH_PAIRING_RESPONDER: i32 = 23;
 /// peer for a fresh contact. `DEREC_CATEGORY_INVALID_INPUT`.
 pub const DEREC_CODE_CONTACT_IN_USE: i32 = 24;
 
+/// The application's communication-info validator refused what a peer sent;
+/// the peer was told so with status `REJECTED` and the validator's reason.
+/// `DEREC_CATEGORY_INVALID_INPUT`.
+pub const DEREC_CODE_COMMUNICATION_INFO_REJECTED: i32 = 25;
+
 pub const DEREC_CODE_EMPTY_TRANSPORT_URI: i32 = 40;
 pub const DEREC_CODE_INVALID_CONTACT_MESSAGE: i32 = 41;
 pub const DEREC_CODE_INVALID_PAIR_REQUEST_MESSAGE: i32 = 42;

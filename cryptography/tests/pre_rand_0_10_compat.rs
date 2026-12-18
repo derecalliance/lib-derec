@@ -1,7 +1,8 @@
 //! Material produced before the move to `rand` 0.10 and `ml-kem` 0.3.
 //!
-//! A responder's stored secret still finishes its side of a pairing, since it
-//! holds the ML-KEM shared secret rather than a key. An initiator's stored
+//! A responder's stored secret still finishes its side of a pairing, by XOR
+//! as its release did, since it holds the ML-KEM shared secret rather than a
+//! key. It reads as the deprecated legacy responder material. An initiator's stored
 //! decapsulation key does not: it is in the expanded form, and only the
 //! 64-byte seed form is accepted. Shares helpers already hold do not verify
 //! either: their Merkle commitments predate the 0.0.9 leaf and node hashing.
@@ -12,7 +13,7 @@ mod fixture;
 use ark_serialize::CanonicalDeserialize;
 use derec_cryptography::pairing::{
     self, DerecPairingError, InitiatorSecretKeyMaterial, PairingContactMessageMaterial,
-    PairingRequestMessageMaterial, ResponderSecretKeyMaterial, mlkem,
+    PairingRequestMessageMaterial, PairingSecretKeyMaterial, mlkem,
 };
 use derec_cryptography::vss::{self, Subshare, VSSShare};
 
@@ -41,9 +42,16 @@ fn an_expanded_decapsulation_key_is_rejected() {
 }
 
 #[test]
+#[allow(deprecated)]
 fn an_old_initiator_no_longer_loads_but_an_old_responder_still_finishes() {
     let contact: PairingContactMessageMaterial = decode(fixture::CONTACT);
-    let responder: ResponderSecretKeyMaterial = decode(fixture::RESPONDER_SECRET);
+    // A store holds the material tagged with its role, `1` for a responder.
+    let stored = [vec![1u8], bytes(fixture::RESPONDER_SECRET)].concat();
+    let material = PairingSecretKeyMaterial::deserialize_uncompressed(stored.as_slice())
+        .expect("stored responder material deserializes");
+    let PairingSecretKeyMaterial::LegacyResponder(responder) = &material else {
+        panic!("expected legacy responder material");
+    };
 
     // Initiator material from before the fingerprint nonce lacks that field.
     assert!(
@@ -65,7 +73,7 @@ fn an_old_initiator_no_longer_loads_but_an_old_responder_still_finishes() {
         .try_into()
         .expect("fixture key is 32 bytes");
     assert_eq!(
-        pairing::finish_pairing_responder(&responder, &contact, &commitment, &nonce).unwrap(),
+        pairing::finish_pairing_responder_legacy(responder, &contact, &commitment, &nonce).unwrap(),
         pairing::channel_key(&handshake_key, &nonce)
     );
 }

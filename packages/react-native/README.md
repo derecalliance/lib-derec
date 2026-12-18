@@ -201,6 +201,11 @@ it or 'TimedOut' when it did not acknowledge within
 `timeouts.sharing_round_secs`, and `error` is the failure rendered for
 display.
 
+Each collected share is reported as a `RecoveryShareReceived { channel_id,
+shares_received, share_size }` event, `share_size` being the share's size in
+bytes. Recovery sets no size limit on a share (see
+[Shares grow, and recovery sets no size limit](#shares-grow-and-recovery-sets-no-size-limit)).
+
 A recovery reconstructs nothing until every helper it asked has answered (a
 share, a refusal or a corrupted share all count) or
 `timeouts.get_share_response_secs` has passed since the requests went out;
@@ -434,6 +439,19 @@ const { request } = primitives.unpairing.request.extract(bytes, key);
 // request.channel_id === old
 ```
 
+#### Pairing primitives with a peer before 1.0
+
+`pairing.response.produce` and `pairing.response.process` derive the handshake
+key from the ML-KEM and ECDH shared secrets bound to their ciphertexts. A peer
+before protocol version 1.0 knows only the older combiner, the ML-KEM shared
+secret XOR the ECDH shared secret: pair with it through
+`pairing.response.produce_legacy` and `pairing.response.process_legacy`, which
+take the same arguments and return the same result. Both sides must use the
+same combiner; a response produced by one and processed by the other makes
+`process` throw `protocol_violation`. The legacy twins are deprecated and are
+removed once versions before 1.0 are no longer supported. `DeRecProtocol`
+picks the combiner itself.
+
 ### After a pairing
 
 By default, when a helper pairing completes on the owner, the library starts a sharing round on its own: the latest snapshot is published as the next version to every paired helper, the new one included, with the stored weights and threshold. Two builder switches decide what happens at that moment instead:
@@ -474,6 +492,79 @@ The republish after an unpair is always on, whatever `sharing_after_pairing` say
 
 ---
 
+## Checking a peer's communication info
+
+A peer's `communication_info` is free-form, and the protocol sets no limit on
+how many entries it holds or how long they are. An owner stores each helper's
+entries and puts them in the vault that every share carries, so one helper's
+entries make every helper's share larger. A `CommunicationInfoValidator` is
+how an application holds peers to its own rules: which keys it keeps, and how
+long they may be. It is optional.
+
+```ts
+import type { CommunicationInfoValidator } from '@derec-alliance/react-native';
+
+const nameOnly: CommunicationInfoValidator = {
+  validate(received) {
+    const name = received.entries['name'];
+    if (name !== undefined && name.length > 64) {
+      return { rejected: 'name is too long' };
+    }
+    const entries: Record<string, string> = {};
+    if (name !== undefined) entries['name'] = name;
+    return { entries };
+  },
+};
+
+const protocol = new DeRecProtocolBuilder(secretId)
+  // ...stores, transport, endpoints...
+  .withCommunicationInfoValidator(nameOnly)
+  .build();
+
+// Or at run time; `null` removes it.
+await protocol.setCommunicationInfoValidator(nameOnly);
+```
+
+- **When it is called.** Whenever a peer's communication info arrives, before
+  it is stored or offered to the application: a `PairRequest` for a contact
+  this device created (on arrival and again on accept), a `PairResponse` to a
+  contact it scanned, and an `UpdateChannelInfo` that carries communication
+  info (on arrival and again on accept). `received` is a
+  `ReceivedCommunicationInfo { channel_id, peer_kind, origin, entries }`:
+  `origin` (`"pair_request"`, `"pair_response"` or `"update_channel_info"`)
+  says which, `channel_id` (a decimal string) on which channel, and
+  `peer_kind` the role the peer pairs as. Give the same answer for the same
+  input: the call on accept is the one the stored record follows.
+- **What it is given.** The peer's free-form entries. The reserved `derec.*`
+  entries are the library's and are not included; a reserved key in the
+  answer is dropped.
+- **Keeping entries.** `validate` returns, or resolves to, `{ entries }`:
+  what the application is shown (`ActionRequired`'s
+  `peer_communication_info` / `updated_communication_info`) and what is
+  stored.
+- **Refusing the peer.** `{ rejected: reason }` is answered with status
+  `REJECTED` and the reason as memo, whatever `withAutoRespondOnFailure` says:
+  the validator is already the application's decision. The reason reaches the
+  peer, so say what it can change. A refused `PairRequest` is reported as
+  `PairingRefused`; a refused `PairResponse` makes `process()` reject and asks
+  the peer to drop its side; a refused update is reported as an answered
+  `RequestFailed` and leaves the stored record as it was. All three carry the
+  error code `"communication_info_rejected"` (25) and the channel. A
+  validator that throws, rejects or answers any other shape refuses the peer
+  too.
+- **Without one,** every peer's entries are stored as received.
+
+`validate` runs on the JavaScript thread while the flow that received the
+entries waits on the protocol's worker, as a store call does (see
+[Threading model](#threading-model)), so it must not call a `DeRecProtocol`
+method itself.
+
+What is already stored is not judged again when a validator is set. The
+owner can still trim a helper's entries when it restores: see
+[Shares grow, and recovery sets no size limit](#shares-grow-and-recovery-sets-no-size-limit).
+
+---
+
 ## When `process()` fails
 
 `process()` settles expired deadlines (sharing-round and unpair timeouts)
@@ -492,6 +583,10 @@ try {
   report(failure.channel_id, failure);
 }
 ```
+
+An error about one channel names it in `channel_id`: `channel_already_paired`,
+`contact_in_use`, `communication_info_rejected`, `fingerprint_mismatch`,
+`role_mismatch`, `unsupported_by_peer`, and a failed `process()`.
 
 A request this device fails to handle does not reject the call; see
 [Failed requests](#failed-requests).
@@ -628,6 +723,10 @@ declared in `src/types.ts`:
   the same-connection pattern for unreachable peers are in
   [Transports](https://derec-alliance.gitbook.io/docs/protocol-specification/transports);
   they are recommendations, not protocol requirements.
+- **`CommunicationInfoValidator`** (optional) — the application's check on
+  the communication info every peer sends, set with
+  `withCommunicationInfoValidator`; see
+  [Checking a peer's communication info](#checking-a-peers-communication-info).
 
 Every method is `async` and keyed by decimal-string ids — see the next
 section for why that differs from `DeRecProtocol`'s own methods. Full field-
@@ -1011,6 +1110,46 @@ and BREACH). Each guess costs a new version, which only the owner creates,
 after a contact change the owner's application has to accept. Keep the `updateChannelInfo` auto-accept flag
 off, and treat a helper that keeps changing its contact details as suspect.
 
+### A peer's communication info goes into every share
+
+The vault every share carries holds each helper's `communication_info`, as
+the helper sent it. Nothing in the protocol bounds its size, so a single
+helper can make every helper's share as large as it likes: with a 100 kB
+"name", every share is over 100 kB. A helper that bounds what it stores
+(`max_share_size`) then refuses the owner's shares with
+`SIZE_LIMIT_EXCEEDED`, and the owner sees it at sharing time.
+
+The library does not choose a limit, since what a reasonable contact detail
+is depends on the application. An owner's application should set a
+[validator](#checking-a-peers-communication-info) that keeps only the keys it
+uses and bounds their length, and keep the `updateChannelInfo` auto-accept
+flag off so a change of contact details is seen before it is stored.
+
+### Shares grow, and recovery sets no size limit
+
+A share carries the whole encrypted vault, so its size follows the owner's
+secrets and every helper's communication info, and grows with them. The
+owner's own `parameter_range.max_share_size` is what the device stores for
+others as a helper; it is not a limit on the owner's shares, at sharing or at
+recovery:
+
+- **At sharing,** nothing compares a share with the owner's own limit. A
+  secret is expected to grow.
+- **At recovery,** a share is never set aside for its size. A limit chosen on
+  the recovering device cannot know the size the secret was shared at, and
+  would turn every honest helper's answer into a failure at the one moment
+  the owner needs it.
+
+Instead, each collected share's size is reported as `share_size` on
+`RecoveryShareReceived`, and the recovered `secret` carries every helper's
+`communication_info`. The flow is discovery, then recovery, then restore, and
+the owner decides at the last step: when a share is larger than the
+application expects, show the size and which helper's details account for
+it, and ask the owner to confirm before calling `restore`. The application
+may also edit a helper's `communication_info` in the recovered `secret`
+before passing it to `restore`, for example to drop an oversized entry with
+the owner's consent; `restore` stores what it is given.
+
 ### Decoding a recovered vault has no memory limit
 
 In recovery the vault is decrypted from shares that nothing authenticates,
@@ -1019,9 +1158,7 @@ exhaust memory. The decoder parses the vault while it inflates it: a
 payload that is not JSON is refused after its first bytes, and padding is
 not buffered. A payload that is valid JSON still receives the memory its
 largest value claims, and gzip lets a payload claim up to about 1030 times
-its own size. The library sets no limit. When memory runs out, the process is killed by the operating system or aborts inside the native library, with no error and no event. To bound it, configure
-`parameter_range.max_share_size`: a recovery share larger than that is refused before anything is
-decoded, so a vault can claim at most about 1030 times that size.
+its own size. The library sets no limit. When memory runs out, the process is killed by the operating system or aborts inside the native library, with no error and no event. To bound it, cap the size of the messages your transport accepts, as `process` already requires: a share arrives in one message, so a vault can claim at most about 1030 times that cap. A recovering owner's shares grow with its secrets and with every helper's communication info, so choose the cap with that in mind, and let the owner raise it when a recovery needs more.
 
 ## License
 

@@ -209,6 +209,7 @@ pub(crate) enum Event {
     RecoveryShareReceived {
         channel_id: String,
         shares_received: u32,
+        share_size: u64,
     },
     RecoveryShareRefused {
         channel_id: String,
@@ -907,9 +908,11 @@ impl Event {
             DeRecEvent::RecoveryShareReceived {
                 channel_id,
                 shares_received,
+                share_size,
             } => Self::RecoveryShareReceived {
                 channel_id: channel_id.to_string(),
                 shares_received: shares_received as u32,
+                share_size: share_size as u64,
             },
             DeRecEvent::RecoveryShareRefused {
                 channel_id,

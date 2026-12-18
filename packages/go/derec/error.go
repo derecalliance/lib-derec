@@ -22,7 +22,8 @@ import "github.com/derecalliance/lib-derec/packages/go/internal/native"
 //     Code == CodeRestoreConflict: the existing channel ids that collide
 //     with the recovered Secret. Empty otherwise.
 //   - ChannelID is the channel the error is about: set for
-//     CodeChannelAlreadyPaired, CodeContactInUse, CodeFingerprintMismatch and CodeRoleMismatch,
+//     CodeChannelAlreadyPaired, CodeContactInUse, CodeCommunicationInfoRejected,
+//     CodeFingerprintMismatch and CodeRoleMismatch,
 //     and on a failed protocol Process to the channel the failing message
 //     arrived on. Nil otherwise.
 //
@@ -124,6 +125,11 @@ const (
 	// written or sent; ask the peer for a fresh contact. ChannelID names the
 	// channel.
 	CodeContactInUse int32 = 24
+	// CodeCommunicationInfoRejected: the application's
+	// CommunicationInfoValidator refused a peer's communication info. The
+	// peer was answered with status REJECTED and the validator's reason as
+	// memo. ChannelID names the channel.
+	CodeCommunicationInfoRejected int32 = 25
 
 	CodeEmptyTransportURI          int32 = 40
 	CodeInvalidContactMessage      int32 = 41

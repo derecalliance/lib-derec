@@ -11,6 +11,52 @@ them unless it names a specific binding.
 
 ### Unreleased
 
+- **Changed: two devices at 1.0 or later bind the pairing ciphertexts into
+  the channel key.** The pairing handshake key was the ML-KEM shared secret
+  XOR the ECDH shared secret, which depends on the shared secrets alone and
+  does not preserve IND-CCA security. It is now NIST SP 800-227's
+  `KeyCombineCCAH`: `SHA3-256(k1 ‖ k2 ‖ ML-KEM ciphertext ‖ requester's ECDH
+  key ‖ creator's ML-KEM key ‖ creator's ECDH key ‖
+  "DeRec-pair-v1/ML-KEM-1024/secp256k1")`. No attack on the earlier combiner
+  is known in DeRec's flow; the reasoning is in the library README's "The
+  pairing handshake combiner" and the official docs' trust and threat model.
+  - The protocol layer chooses on its own: each side reads the peer's
+    `derec.protocol_version` from the encrypted pairing messages, and a peer
+    below 1.0 is still paired by XOR. Existing channels keep their key.
+  - **Breaking (`derec-cryptography`):** `finish_pairing_initiator` and
+    `finish_pairing_responder` keep their signatures and derive the new
+    key. `ResponderSecretKeyMaterial` gains `sent_request`, the request the
+    responder sent, which the new key hashes; `pairing_request_message`
+    fills it. `PairingSecretKeyMaterial` is now `#[non_exhaustive]`, so a
+    `match` on it outside the crate needs a `_` arm. Stored responder
+    material from earlier releases reads as the new
+    `PairingSecretKeyMaterial::LegacyResponder` variant. A scanner that
+    started a pairing before upgrading must pair again if the contact
+    creator is at 1.0.
+  - **Added, deprecated (`derec-cryptography`):**
+    `finish_pairing_initiator_legacy`, `finish_pairing_responder_legacy`,
+    `LegacyResponderSecretKeyMaterial` (with `From<&ResponderSecretKeyMaterial>`)
+    and the `LegacyResponder` variant derive the XOR key for a peer below
+    1.0. They are removed, with nothing else changing, once versions below
+    1.0 are no longer supported.
+  - **Changed (primitives, every SDK):** `primitives::pairing::response::produce`
+    and `process` (FFI `produce_pair_response_message` /
+    `process_pair_response_message`, WASM `pairing_response_produce` /
+    `pairing_response_process`; `Pairing.Response.Produce`/`Process` in .NET,
+    `pairing.Response.Produce`/`Process` in Go,
+    `primitives.pairing.response.produce`/`process` in TypeScript) use the new
+    combiner. Their signatures are unchanged.
+  - **Added, deprecated:** `produce_legacy` and `process_legacy` (FFI
+    `produce_pair_response_message_legacy` /
+    `process_pair_response_message_legacy`, WASM
+    `pairing_response_produce_legacy` / `pairing_response_process_legacy`;
+    `ProduceLegacy`/`ProcessLegacy` in .NET and Go,
+    `produce_legacy`/`process_legacy` in TypeScript) pair with a peer below
+    1.0 by XOR. They are removed once versions below 1.0 are no longer
+    supported. Both sides must use the same combiner; a mix fails the
+    requester's channel-id check (`protocol_violation`).
+  - Once every peer is at 1.0, `with_min_protocol_version(1.0)` refuses the
+    rest, and no pairing uses XOR.
 - **Fixed: another party could push a device's version to `u32::MAX` and
   stop it from publishing.** A single helper could report `u32::MAX` in
   Discovery, which the docs told the application to pass to `restore` as
@@ -56,6 +102,43 @@ them unless it names a specific binding.
     skip, and turning `with_sharing_after_pairing` off when the application
     wants a step of its own before the first share. See the library README's
     "`NoKeys` is for controlled settings".
+- **Fixed: an owner's own `max_share_size` could make its recovery fail, and
+  one helper could make every share larger.** A share carries the whole
+  vault, which holds every helper's `communication_info` as the helper sent
+  it, with no limit on its size. Recovery set aside any share larger than the
+  recovering device's own `parameter_range.max_share_size`, as a corrupted
+  share (`Malformed`). One helper with a 100 kB contact detail, or secrets
+  that simply grew, turned every honest helper's answer into a corruption at
+  the moment the owner needed it, and nothing said a larger limit would help.
+  *(behaviour change; the SDK constructor change is breaking for code that
+  calls the C ABI directly)*
+  - Recovery no longer applies a size limit. `max_share_size` is what a
+    helper stores for others, as before. Each collected share's size is now
+    reported as `share_size` on `RecoveryShareReceived`, in every SDK; the
+    owner sees it, with the helpers' `communication_info` the recovered
+    secret carries, and decides before `restore`. The application may edit a
+    helper's `communication_info` in the recovered secret before passing it
+    to `restore`.
+  - New optional trait `DeRecCommunicationInfoValidator`
+    (`ICommunicationInfoValidator` in .NET, `CommunicationInfoValidator` in
+    Go and TypeScript), set with `with_communication_info_validator` or
+    `set_communication_info_validator`. It is called whenever a peer's
+    communication info arrives (pairing, both legs, and `UpdateChannelInfo`)
+    and returns the entries to keep, or refuses the peer. A refusal is
+    answered with `REJECTED` and the validator's reason, and reported with
+    the new code `25`, `communication_info_rejected`
+    (`Error::CommunicationInfoRejected { channel_id, reason }`,
+    `DeRecCode.CommunicationInfoRejected`,
+    `derec.CodeCommunicationInfoRejected`), which names the channel in every
+    SDK.
+  - `derec_protocol_new` takes an eleventh argument, the validator's
+    callback table or null, and `derec_protocol_set_communication_info_validator`
+    is new. The SDKs pass it for you.
+  - The docs on bounding a recovered vault's decoding now point at the
+    transport's message size limit, which `process` already requires, in
+    place of `max_share_size`. See the library README's "A peer's
+    communication info goes into every share" and "Shares grow, and recovery
+    sets no size limit".
 
 ### 1.0.0-alpha.5
 

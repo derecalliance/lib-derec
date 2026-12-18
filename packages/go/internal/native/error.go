@@ -45,7 +45,8 @@ type Error struct {
 	// otherwise.
 	ConflictingChannelIDs []uint64
 	// ChannelID is the channel the error is about: the one named by
-	// CodeChannelAlreadyPaired, CodeContactInUse, CodeFingerprintMismatch and
+	// CodeChannelAlreadyPaired, CodeContactInUse,
+	// CodeCommunicationInfoRejected, CodeFingerprintMismatch and
 	// CodeRoleMismatch, or, on a failed Process, the channel the failing
 	// message arrived on. Nil otherwise.
 	ChannelID *uint64

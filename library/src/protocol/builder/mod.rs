@@ -46,6 +46,7 @@ use crate::transport::TransportValidationError;
 use crate::types::ReplicaId;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
+use derec_types::traits::DeRecCommunicationInfoValidator;
 
 /// Minimum number of shares required to reconstruct the secret, absent an
 /// explicit [`DeRecProtocolBuilder::with_threshold`](crate::protocol::DeRecProtocolBuilder::with_threshold) call. This is the sole
@@ -120,6 +121,7 @@ pub struct DeRecProtocolBuilder<
     replica_id: Option<u64>,
     parameter_range: Option<ParameterRange>,
     max_subshares: Option<u64>,
+    communication_info_validator: Option<Box<dyn DeRecCommunicationInfoValidator>>,
 }
 
 impl
@@ -162,6 +164,7 @@ impl
             replica_id: None,
             parameter_range: None,
             max_subshares: None,
+            communication_info_validator: None,
         }
     }
 }
@@ -284,6 +287,7 @@ impl<
         protocol.replica_id = replica_id;
         protocol.parameter_range = self.parameter_range;
         protocol.max_subshares = self.max_subshares;
+        protocol.communication_info_validator = self.communication_info_validator;
         protocol.unsafe_connection = unsafe_connection;
         Ok(protocol)
     }

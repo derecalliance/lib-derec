@@ -24,14 +24,15 @@ use derec_library::protocol::utils::reserved_keys::{
     DEREC_PROTOCOL_VERSION_KEY, DEREC_REPLICA_ID_KEY, strip_reserved,
 };
 use derec_library::protocol::{
-    Action, AutoAcceptPolicy, ChannelRequest, ChannelStoreFuture, CorruptionReason,
-    DeRecChannelStore, DeRecEvent, DeRecFlow, DeRecProtocol, DeRecProtocolBuilder,
+    Action, AutoAcceptPolicy, ChannelRequest, ChannelStoreFuture, CommunicationInfoFuture,
+    CommunicationInfoRejected, CorruptionReason, DeRecChannelStore,
+    DeRecCommunicationInfoValidator, DeRecEvent, DeRecFlow, DeRecProtocol, DeRecProtocolBuilder,
     DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecStores, DeRecTransport,
     DeRecUserSecretStore, ExpiredChannelCleanup, IgnoreReason, KeyRotation, MissingPolicy,
-    NotRestoredReason, PendingActionKind, RecoverFailureReason, RecoveryHelper, Refusal,
-    RestoreError, SecretKind, SecretStoreError, SecretStoreFuture, SecretValue, Share,
-    ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateStoreFuture, TransportError,
-    TransportFuture, VerifyFailureReason,
+    NotRestoredReason, PendingActionKind, ReceivedCommunicationInfo, RecoverFailureReason,
+    RecoveryHelper, Refusal, RestoreError, SecretKind, SecretStoreError, SecretStoreFuture,
+    SecretValue, Share, ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateStoreFuture,
+    TransportError, TransportFuture, VerifyFailureReason,
 };
 use derec_library::protocol_version::{self, ProtocolVersion};
 use derec_library::transport::TransportValidationError;
@@ -111,6 +112,7 @@ pub async fn run_all() {
     run_auto_accept_flow().await;
     run_start_pairing_rejects_already_paired_channel().await;
     run_scan_over_own_contact_is_refused().await;
+    run_communication_info_validator().await;
     run_pairing_rejects_incompatible_parameter_range().await;
     run_pairing_expiry_flow().await;
     run_unconfirmed_joiner_flow().await;
@@ -7026,6 +7028,13 @@ async fn run_silent_helper_recovery_flow() {
         .count();
     assert_eq!(received, 2, "helper-a and helper-b answer");
     assert!(
+        recovery_events.iter().all(|e| match e {
+            DeRecEvent::RecoveryShareReceived { share_size, .. } => *share_size > 0,
+            _ => true,
+        }),
+        "every collected share reports its size"
+    );
+    assert!(
         !recovery_events
             .iter()
             .any(|e| matches!(e, DeRecEvent::SecretRecovered { .. })),
@@ -10578,6 +10587,113 @@ async fn run_scan_over_own_contact_is_refused() {
         "  owner scans a contact on its own contact's channel → Err(ContactInUse), own contact kept, nothing sent  ✓"
     );
     println!("Protocol start(Pairing) refuses a contact on the own contact's channel test passed.");
+}
+
+/// Keeps a peer's `name` entry alone, and refuses a name longer than
+/// [`MAX_NAME`].
+struct NameOnly;
+
+const MAX_NAME: usize = 64;
+
+impl DeRecCommunicationInfoValidator for NameOnly {
+    fn validate(&self, received: ReceivedCommunicationInfo) -> CommunicationInfoFuture<'_> {
+        let verdict = match received.entries.get("name") {
+            Some(name) if name.len() > MAX_NAME => {
+                Err(CommunicationInfoRejected::new("name is too long"))
+            }
+            name => Ok(name
+                .map(|n| HashMap::from([("name".to_owned(), n.clone())]))
+                .unwrap_or_default()),
+        };
+        Box::pin(future::ready(verdict))
+    }
+}
+
+/// The free-form communication info `peer` stores for the helper on
+/// `channel_id`.
+async fn stored_free_form(peer: &Peer, channel_id: ChannelId) -> HashMap<String, String> {
+    let record = peer
+        .protocol
+        .channel_store
+        .load(
+            peer.protocol.secret_id(),
+            ChannelQuery::Helper { channel_id },
+        )
+        .await
+        .expect("load")
+        .and_then(|r| r.as_helper().cloned())
+        .expect("the peer keeps the helper");
+    strip_reserved(&record.communication_info)
+}
+
+/// End-to-end: an application's communication-info validator trims what a
+/// peer sends before it is stored, and refuses an update it does not accept,
+/// leaving the stored record as it was.
+async fn run_communication_info_validator() {
+    println!("=== Protocol communication-info validator trims and refuses a peer's entries ===");
+
+    let mut owner = Peer::new("owner", "https://owner.example.com");
+    let mut helper = Peer::new("helper", "https://helper.example.com");
+    owner
+        .protocol
+        .set_communication_info_validator(Some(Box::new(NameOnly)));
+    helper.protocol.set_communication_info(HashMap::from([
+        ("name".to_owned(), "Bob".to_owned()),
+        ("bio".to_owned(), "x".repeat(4096)),
+    ]));
+
+    let channel_id = pair(&mut owner, &mut helper, ChannelId(1110)).await;
+    assert_eq!(
+        stored_free_form(&owner, channel_id).await,
+        HashMap::from([("name".to_owned(), "Bob".to_owned())]),
+        "the owner stores the helper's entries as its validator left them"
+    );
+    println!("  helper pairs with a 4 kB bio → owner stores its name alone  ✓");
+
+    helper
+        .protocol
+        .start(DeRecFlow::UpdateChannelInfo {
+            target: Target::Single(channel_id),
+            communication_info: Some(HashMap::from([("name".to_owned(), "x".repeat(100 * 1024))])),
+            own_transports: Vec::new(),
+        })
+        .await
+        .expect("helper start(UpdateChannelInfo)");
+    for (_, bytes) in helper.drain() {
+        let events = deliver(&mut owner, &bytes).await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                DeRecEvent::RequestFailed { action_kind: PendingActionKind::UpdateChannelInfo, responded: true, status, error_code, .. }
+                    if *status == StatusEnum::Rejected as i32 && error_code == "communication_info_rejected"
+            )),
+            "the owner refuses the update and has answered it; got {events:?}"
+        );
+    }
+    let answers: Vec<DeRecEvent> = {
+        let mut out = Vec::new();
+        for (_, bytes) in owner.drain() {
+            out.extend(deliver(&mut helper, &bytes).await);
+        }
+        out
+    };
+    assert!(
+        answers.iter().any(|e| matches!(
+            e,
+            DeRecEvent::ChannelInfoUpdateRejected { status, memo, .. }
+                if *status == StatusEnum::Rejected as i32 && memo == "name is too long"
+        )),
+        "the helper learns the update was rejected, and why; got {answers:?}"
+    );
+    assert_eq!(
+        stored_free_form(&owner, channel_id).await,
+        HashMap::from([("name".to_owned(), "Bob".to_owned())]),
+        "a refused update leaves the stored record as it was"
+    );
+    println!(
+        "  helper updates to a 100 kB name → owner refuses (REJECTED, reason sent), record unchanged  ✓"
+    );
+    println!("Protocol communication-info validator test passed.");
 }
 
 /// End-to-end: incompatible `ParameterRange` advertised by the two

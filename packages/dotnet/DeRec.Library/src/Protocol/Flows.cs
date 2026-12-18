@@ -688,6 +688,17 @@ public sealed record RecoveryShareReceivedEvent : DeRecEvent
     public override string EventType => "RecoveryShareReceived";
     public required ulong ChannelId { get; init; }
     public required uint SharesReceived { get; init; }
+
+    /// <summary>
+    /// Size in bytes of the share this helper sent. No size limit applies to
+    /// a recovery: a share carries the whole encrypted secret, which grows
+    /// with the owner's secrets and with every helper's communication info.
+    /// Show it to the owner when a share is larger than expected — for
+    /// example before asking the owner to confirm the recovered secret and
+    /// restore it — together with the helpers' communication info the
+    /// recovered secret carries.
+    /// </summary>
+    public required ulong ShareSize { get; init; }
 }
 
 /// <summary>
@@ -1769,6 +1780,7 @@ public sealed class DeRecEventConverter : JsonConverter<DeRecEvent>
             {
                 ChannelId = ReadId(root.GetProperty("channel_id")),
                 SharesReceived = root.GetProperty("shares_received").GetUInt32(),
+                ShareSize = root.GetProperty("share_size").GetUInt64(),
             },
             "RecoveryShareRefused" => new RecoveryShareRefusedEvent
             {

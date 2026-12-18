@@ -129,6 +129,12 @@ public static partial class Pairing
         /// <see cref="DeRecCode.IncompatibleParameterRange"/> and no key is
         /// derived.
         /// </summary>
+        /// <remarks>
+        /// The handshake key combines the ML-KEM and ECDH shared secrets by
+        /// binding the ciphertexts. A requester that speaks a protocol version
+        /// before 1.0 knows only the XOR combiner: answer it with
+        /// <see cref="ProduceLegacy"/>.
+        /// </remarks>
         /// <param name="unsafeConnection">Accept plaintext peer endpoints
         /// (<c>http://</c>, <c>grpc://</c>). Development only.</param>
         public static ProduceResult Produce(
@@ -138,22 +144,56 @@ public static partial class Pairing
             byte[]? communicationInfo = null,
             byte[]? parameterRange = null,
             bool unsafeConnection = false
+        ) => ToProduceResult(
+            Native.Pairing.produce_pair_response_message(
+                channelId,
+                requestProtoBytes,
+                (UIntPtr)requestProtoBytes.Length,
+                secretKeyMaterial,
+                (UIntPtr)secretKeyMaterial.Length,
+                communicationInfo,
+                (UIntPtr)(communicationInfo?.Length ?? 0),
+                parameterRange,
+                (UIntPtr)(parameterRange?.Length ?? 0),
+                unsafeConnection ? 1u : 0u
+            )
+        );
+
+        /// <summary>
+        /// <see cref="Produce"/> for a requester that speaks a protocol
+        /// version before 1.0: the handshake key is the ML-KEM shared secret
+        /// XOR the ECDH shared secret, the only combiner those versions know.
+        /// Both sides of a pairing must use the same combiner.
+        /// </summary>
+        /// <param name="unsafeConnection">Accept plaintext peer endpoints
+        /// (<c>http://</c>, <c>grpc://</c>). Development only.</param>
+        [Obsolete("Pairs with peers before protocol version 1.0 through the XOR combiner, which does not bind the ciphertexts; removed once those versions are no longer supported. Use Produce.")]
+        public static ProduceResult ProduceLegacy(
+            ulong channelId,
+            byte[] requestProtoBytes,
+            byte[] secretKeyMaterial,
+            byte[]? communicationInfo = null,
+            byte[]? parameterRange = null,
+            bool unsafeConnection = false
+        ) => ToProduceResult(
+            Native.Pairing.produce_pair_response_message_legacy(
+                channelId,
+                requestProtoBytes,
+                (UIntPtr)requestProtoBytes.Length,
+                secretKeyMaterial,
+                (UIntPtr)secretKeyMaterial.Length,
+                communicationInfo,
+                (UIntPtr)(communicationInfo?.Length ?? 0),
+                parameterRange,
+                (UIntPtr)(parameterRange?.Length ?? 0),
+                unsafeConnection ? 1u : 0u
+            )
+        );
+
+        private static ProduceResult ToProduceResult(
+            Native.Pairing.ProducePairResponseMessageResult nativeResult
         )
         {
-            Native.Pairing.ProducePairResponseMessageResult nativeResult =
-                Native.Pairing.produce_pair_response_message(
-                    channelId,
-                    requestProtoBytes,
-                    (UIntPtr)requestProtoBytes.Length,
-                    secretKeyMaterial,
-                    (UIntPtr)secretKeyMaterial.Length,
-                    communicationInfo,
-                    (UIntPtr)(communicationInfo?.Length ?? 0),
-                    parameterRange,
-                    (UIntPtr)(parameterRange?.Length ?? 0),
-                    unsafeConnection ? 1u : 0u
-                );
-
             try
             {
                 Utils.ThrowIfError(nativeResult.Error);
@@ -213,6 +253,14 @@ public static partial class Pairing
         /// one carrying no nonce with
         /// <see cref="DeRecCode.InvalidPairResponseMessage"/>.
         /// </summary>
+        /// <remarks>
+        /// The handshake key combines the ML-KEM and ECDH shared secrets by
+        /// binding the ciphertexts. A contact creator that speaks a protocol
+        /// version before 1.0 knows only the XOR combiner: finish the pairing
+        /// with <see cref="ProcessLegacy"/>. Mixing the two combiners fails
+        /// with <see cref="DeRecCode.ProtocolViolation"/>, because the rekeyed
+        /// channel ids no longer agree.
+        /// </remarks>
         public static ProcessResult Process(
             ContactMessage contactMessage,
             byte[] responseProtoBytes,
@@ -222,7 +270,7 @@ public static partial class Pairing
         {
             byte[] contactMessageBytes = Request.EncodeContact(contactMessage);
 
-            Native.Pairing.ProcessPairResponseMessageResult nativeResult =
+            return ToProcessResult(
                 Native.Pairing.process_pair_response_message(
                     contactMessageBytes,
                     (UIntPtr)contactMessageBytes.Length,
@@ -232,8 +280,44 @@ public static partial class Pairing
                     (UIntPtr)secretKeyMaterial.Length,
                     parameterRange,
                     (UIntPtr)(parameterRange?.Length ?? 0)
-                );
+                )
+            );
+        }
 
+        /// <summary>
+        /// <see cref="Process"/> for a contact creator that speaks a protocol
+        /// version before 1.0: the handshake key is the ML-KEM shared secret
+        /// XOR the ECDH shared secret, the only combiner those versions know.
+        /// Both sides of a pairing must use the same combiner.
+        /// </summary>
+        [Obsolete("Pairs with peers before protocol version 1.0 through the XOR combiner, which does not bind the ciphertexts; removed once those versions are no longer supported. Use Process.")]
+        public static ProcessResult ProcessLegacy(
+            ContactMessage contactMessage,
+            byte[] responseProtoBytes,
+            byte[] secretKeyMaterial,
+            byte[]? parameterRange = null
+        )
+        {
+            byte[] contactMessageBytes = Request.EncodeContact(contactMessage);
+
+            return ToProcessResult(
+                Native.Pairing.process_pair_response_message_legacy(
+                    contactMessageBytes,
+                    (UIntPtr)contactMessageBytes.Length,
+                    responseProtoBytes,
+                    (UIntPtr)responseProtoBytes.Length,
+                    secretKeyMaterial,
+                    (UIntPtr)secretKeyMaterial.Length,
+                    parameterRange,
+                    (UIntPtr)(parameterRange?.Length ?? 0)
+                )
+            );
+        }
+
+        private static ProcessResult ToProcessResult(
+            Native.Pairing.ProcessPairResponseMessageResult nativeResult
+        )
+        {
             try
             {
                 Utils.ThrowIfError(nativeResult.Error);

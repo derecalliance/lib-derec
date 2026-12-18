@@ -177,6 +177,8 @@ func must(err error) {
 }
 ```
 
+`pairing.Response.Produce` and `pairing.Response.Process` derive the handshake key by combining the ML-KEM and ECDH shared secrets with a combiner that binds the ciphertexts. Peers that speak a protocol version before 1.0 know only the XOR combiner, which does not bind them: pair with such a peer through the deprecated `pairing.Response.ProduceLegacy` / `pairing.Response.ProcessLegacy`, which take the same arguments and return the same results. Both sides must use the same combiner; a legacy response finished with `Process` (or the reverse) is refused with `derec.CodeProtocolViolation`. The legacy twins are removed once those versions are no longer supported. `protocol.DeRecProtocol` picks the combiner itself.
+
 To reject a pairing request, build a `PairResponseMessage` with a non-OK status encrypted against the peer's ECIES public key — the higher-level `protocol.DeRecProtocol`'s `Reject` method does this for you. A peer's non-OK response surfaces from `pairing.Response.Process` as a `*derec.Error` with `Code == derec.CodeNonOKStatus`, carrying `PeerStatus` / `PeerMemo`.
 
 ### `HashedKeys` flow (PrePair)
@@ -447,6 +449,38 @@ ordinary store failure, reported as an `EventTypeRequestFailed` event (see
 an app with no limit returns `nil`. See
 [Helper-side admission control](https://github.com/derecalliance/lib-derec/tree/main/library#helper-side-admission-control).
 
+#### Checking a peer's communication info
+
+A peer's communication info is free-form: the protocol sets no limit on how many entries it holds or how long they are, and what it holds is the peer's word. An owner stores each helper's entries and puts them in every share it sends, so a single helper can make every share as large as its entries (a 100 kB "name" makes every share over 100 kB). An owner should therefore bound what it accepts. The library does not choose a limit, since what a reasonable contact detail is depends on the application; it lets the application install a `protocol.CommunicationInfoValidator`:
+
+```go
+type nameOnly struct{}
+
+// Validate keeps the peer's name alone and refuses a name over 64 bytes.
+func (nameOnly) Validate(received protocol.ReceivedCommunicationInfo) (map[string]string, error) {
+	name, ok := received.Entries["name"]
+	if !ok {
+		return map[string]string{}, nil
+	}
+	if len(name) > 64 {
+		return nil, &protocol.CommunicationInfoRejected{Reason: "name is too long"}
+	}
+	return map[string]string{"name": name}, nil
+}
+
+err := p.SetCommunicationInfoValidator(nameOnly{}) // nil removes it
+```
+
+It is optional; without one, every peer's entries are stored as received. Go has no builder, so the validator is installed on a constructed `*protocol.DeRecProtocol` with `SetCommunicationInfoValidator`, which also replaces an earlier one; passing `nil` removes it.
+
+`Validate` is called whenever a peer's communication info arrives, before it is stored or shown to the application: for a `PairRequest` on a contact this device created (when it arrives and again on `Accept`), for a `PairResponse` to a contact this device scanned, and for an `UpdateChannelInfo` that carries communication info (when it arrives and again on `Accept`). `received` carries the `ChannelID`, the peer's role (`PeerKind`), which message carried it (`Origin`: `CommunicationInfoOriginPairRequest`, `CommunicationInfoOriginPairResponse` or `CommunicationInfoOriginUpdateChannelInfo`) and the free-form `Entries`; the reserved `derec.*` entries are not included, the library handles those itself. Give the same answer for the same input: the second call, on `Accept`, is what the stored record follows.
+
+- **Keep:** return the entries to keep and a `nil` error: those received, fewer, or shortened ones. That is what the application is shown and what is stored; a returned `derec.*` key is dropped.
+- **Reject:** return a `*protocol.CommunicationInfoRejected` error. The peer is answered with status `REJECTED` and `Reason` as memo, whatever `AutoRespondOnFailure` says, so write a reason the peer can act on and nothing it should not learn. The refusal carries the code `derec.CodeCommunicationInfoRejected` (`communication_info_rejected`): on a `PairRequest` as `EventTypePairingRefused` (no record of the peer is kept); on a `PairResponse` as the error `Process` returns (the pairing is abandoned); on an `UpdateChannelInfo` as an `EventTypeRequestFailed` event with `Responded == true`, or as the error of `Accept` (the stored record is left as it was). The peer sees `EventTypeChannelInfoUpdateRejected` (or, for pairing, a `Process` error with `CodeNonOKStatus`) with the status and memo.
+- Any other error, or a panic, also refuses the peer, with a reason the library chooses: it cannot tell which entries were meant to be kept.
+
+Keep `AutoAcceptPolicy.UpdateChannelInfo` off as well, so a change of contact details is seen before it is stored. See [Checking a peer's communication info](https://github.com/derecalliance/lib-derec/tree/main/library#checking-a-peers-communication-info).
+
 ### Constructing an instance
 
 ```go
@@ -704,7 +738,7 @@ The republish after an unpair is always on: removing a helper that held a share 
 
 A pairing has a lifetime, `Timeouts.PairingSecs` (default 30). Both sides enforce it and nothing is sent on expiry: `Start(FlowKindPairing, …)` refuses a contact older than it with `derec.CodePairingExpired`; the contact's creator reports a request on such a contact, or a request older than the lifetime, as `EventTypeMessageIgnored` with `IgnoreReasonExpired` before any `ActionRequired`, and `Accept` refuses a request that outlived it with `derec.CodePairingExpired`. Pairing involves both parties, so treat an expiry as a retry and ask the user to scan or share a fresh contact. Keep the scanner's `ExpiredChannels` timeout at least `PairingSecs` plus the time a response takes to arrive.
 
-During recovery, each collected share is reported as `EventTypeRecoveryShareReceived` (`ChannelID`, `SharesReceived`). A recovery reconstructs nothing until every helper it asked has answered, or `Timeouts.GetShareResponseSecs` has passed since the requests went out (each silent helper is then reported by `Tick` as `EventTypeRecoverSecretFailed` with `Reason == RecoverFailureReasonTimedOut`; `RecoverFailureReasonNoSharedKey` and `RecoverFailureReasonDispatchFailed` mean the request was never sent, and `Error` carries the cause). It then decides exactly once:
+During recovery, each collected share is reported as `EventTypeRecoveryShareReceived` (`ChannelID`, `SharesReceived`, and `ShareSize`, the share's size in bytes). A recovery reconstructs nothing until every helper it asked has answered, or `Timeouts.GetShareResponseSecs` has passed since the requests went out (each silent helper is then reported by `Tick` as `EventTypeRecoverSecretFailed` with `Reason == RecoverFailureReasonTimedOut`; `RecoverFailureReasonNoSharedKey` and `RecoverFailureReasonDispatchFailed` mean the request was never sent, and `Error` carries the cause). It then decides exactly once:
 
 - `EventTypeSecretRecovered` (`Secret`) — one secret reconstructs and every collected share is part of it.
 - `EventTypeRecoveryDisputed` (`Version`, `Secret`, `SupportedBy`, `DisputedBy`) — one secret reconstructs, but other helpers hold valid shares of a different split that does not. Either side can be the owner's: colluding helpers can forge a complete split, and the honest ones may be too few to reconstruct theirs. Show the owner what `Secret` holds and who stands on each side, and pass it to `Restore` only once they confirm it.
@@ -720,6 +754,8 @@ A helper that answers with a non-OK status is reported as `EventTypeRecoveryShar
 After recovery, pass the typed `Secret` from a `SecretRecovered` event (or, once the owner confirms it, a `RecoveryDisputed` event's or a `RecoveryConflict` candidate's) to `p.Restore(secret, version, newestVersion, keep)` on the same `*protocol.DeRecProtocol` that ran recovery — it is the one holding the recovery-mode channels — to commit canonical helper state, keep the recovery channels named in `keep` (`[]protocol.KeepRecoveryChannel`; `nil` keeps none) in place of their helpers' old channels, and wipe the other recovery-mode channels. `newestVersion` is the newest version at least two helpers reported in Discovery (`version` itself when that is newer): the recovered secrets are recorded at it, so the next publish is `newestVersion+1`, since a helper ignores a version older than the newest it stores (`IgnoreReasonSuperseded`). A helper with no endpoint in the recovered roster gets no channel; `Restore` returns an event with `Type == EventTypePeerNotRestored` and `Reason == NotRestoredReasonNoTransports` for it and restores the rest. If channels already exist at ids `Restore` is about to write, `Restore` fails with a `*derec.Error` whose `Code` is `derec.CodeRestoreConflict` and whose `ConflictingChannelIDs` (`[]uint64`) lists exactly those ids — clear them and retry. Do not pass the `Secret` of a `ReplicaSecretReceived` event: the device that received it has already hydrated it, so `Restore` fails with `derec.CodeAlreadyRestored`.
 
 **Choosing the versions.** A Discovery report is the helper's word, with no share behind it. Recommend recovering the newest version a majority of helpers hold, and let the owner choose. Take `newestVersion` from the newest version **at least two** helpers reported, or the recovered version when that is newer: a version only one helper reports may be a lie meant to push this device's version out of reach, and leaving it out costs at most that helper ignoring the next publish. Tell the owner about a helper whose version no other helper matches, as a suspicion, not proof. Publish once right after restoring. A `newestVersion` of `2^32 - 1` is refused with `derec.CodeInvalidInput`, since nothing could be published after it. A device that does reach it, which an honest device never does, fails every `Start(protocol.FlowKindProtectSecret, ...)` with `derec.CodeVersionExhausted` (68); the way forward is a new vault, under a new secret id. See [Choose the versions to recover and restore](https://derec-alliance.gitbook.io/docs/getting-started/recommendations-for-applications#choose-the-versions-to-recover-and-restore) and, for why the library bounds the version this way and no further, [Versions set by another party](https://derec-alliance.gitbook.io/docs/concepts/trust-and-threat-model#versions-set-by-another-party).
+
+**Shares grow, and recovery sets no size limit.** A share carries the whole encrypted vault, so its size follows the owner's secrets and every helper's communication info. The owner's own `ParameterRange.MaxShareSize` limits what it stores for others as a helper, not its own shares: recovery never sets a share aside for its size, since a limit chosen on the recovering device cannot know the size the secret was shared at. Instead, the owner decides before `Restore`: when a share is larger than the application expects, show its `ShareSize` and the helpers' `CommunicationInfo` from the recovered `Secret` that account for it, and ask the owner to confirm before calling `Restore`. The application may also edit a helper's `CommunicationInfo` in the recovered `Secret` before passing it to `Restore`, for example to drop an oversized entry with the owner's consent; `Restore` stores what it is given. See [Shares grow, and recovery sets no size limit](https://github.com/derecalliance/lib-derec/tree/main/library#shares-grow-and-recovery-sets-no-size-limit).
 
 **Restore or join.** `SecretRecovered` writes nothing, so decide first. Restore is for an owner that lost access to its other devices. When the user still has one, do not restore: pair the new device with it as a replica — pair, confirm the fingerprint, then run `Start(protocol.FlowKindReplicaDiscovery, nil)`.
 
@@ -742,7 +778,7 @@ Reference: the repository's end-to-end tests drive a complete Owner + two Helper
 
 ## Package Layout
 
-- [`derec`](derec/) — the shared error vocabulary: `derec.Error` (`Category`, `Code`, `Message`, `PeerStatus`, `PeerMemo`, `Expected`, `Got`, `ConflictingChannelIDs`, `ChannelID` — the channel the error is about, set for `CodeChannelAlreadyPaired`, `CodeContactInUse`, `CodeFingerprintMismatch` and `CodeRoleMismatch` and on a failed `Process` — plus `CategoryName()`/`CodeName()` returning the library's stable names) and the `Category*`/`Code*` constants every fallible call can return; and `derec.CurrentProtocolVersion()`, the core's protocol version for audit logs.
+- [`derec`](derec/) — the shared error vocabulary: `derec.Error` (`Category`, `Code`, `Message`, `PeerStatus`, `PeerMemo`, `Expected`, `Got`, `ConflictingChannelIDs`, `ChannelID` — the channel the error is about, set for `CodeChannelAlreadyPaired`, `CodeContactInUse`, `CodeCommunicationInfoRejected`, `CodeFingerprintMismatch` and `CodeRoleMismatch` and on a failed `Process` — plus `CategoryName()`/`CodeName()` returning the library's stable names) and the `Category*`/`Code*` constants every fallible call can return; and `derec.CurrentProtocolVersion()`, the core's protocol version for audit logs.
 - [`derecpb`](derecpb/) — generated protobuf Go types for the DeRec wire messages (`TransportProtocol`, `CommunicationInfo`, `ContactMessage`, …).
 - [`primitives`](primitives/) — one package per flow (`pairing`, `sharing`, `verification`, `recovery`, `discovery`, `unpairing`, `envelope`), each exposing stateless `Request`/`Response` produce/extract/process functions operating on raw bytes.
 - [`protocol`](protocol/) — the stateful `DeRecProtocol` orchestrator, its six store interfaces, `Config`, `FlowKind`/`ContactMode` constants, and the `Event` type.
@@ -781,7 +817,11 @@ The vault (the user's secrets, every helper's channel key and `CommunicationInfo
 
 ### Decoding a recovered vault has no memory limit
 
-In recovery the vault is decrypted from shares that nothing authenticates, so a forged recovery group can deliver any payload, including one built to exhaust memory. The decoder parses the vault while it inflates it: a payload that is not JSON is refused after its first bytes, and padding is not buffered. A payload that is valid JSON still receives the memory its largest value claims, and gzip lets a payload claim up to about 1030 times its own size. The library sets no limit. When memory runs out, the process is killed by the operating system or aborts inside the native library, with no error and no event. To bound it, configure `ParameterRange.MaxShareSize`: a recovery share larger than that is refused before anything is decoded, so a vault can claim at most about 1030 times that size.
+In recovery the vault is decrypted from shares that nothing authenticates, so a forged recovery group can deliver any payload, including one built to exhaust memory. The decoder parses the vault while it inflates it: a payload that is not JSON is refused after its first bytes, and padding is not buffered. A payload that is valid JSON still receives the memory its largest value claims, and gzip lets a payload claim up to about 1030 times its own size. The library sets no limit. When memory runs out, the process is killed by the operating system or aborts inside the native library, with no error and no event. To bound it, cap the size of the messages your transport accepts, as `process` already requires: a share arrives in one message, so a vault can claim at most about 1030 times that cap. A recovering owner's shares grow with its secrets and with every helper's communication info, so choose the cap with that in mind, and let the owner raise it when a recovery needs more.
+
+### A peer's communication info goes into every share
+
+Every share carries the vault, and the vault holds each helper's communication info as the helper sent it. Nothing in the protocol bounds its size, so one helper can make every helper's share as large as it likes, and a helper that bounds what it stores (`MaxShareSize`) then refuses the owner's shares with `SIZE_LIMIT_EXCEEDED`. An owner's application should install a validator that keeps only the keys it uses and bounds their length; see [Checking a peer's communication info](#checking-a-peers-communication-info).
 
 ### The `derec.*` `communicationInfo` namespace is library-owned
 

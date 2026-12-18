@@ -70,6 +70,8 @@ public sealed class DeRecProtocol : IDisposable
     private readonly NP.StateStoreLoadAllDelegate _stateLoadAll;
     private readonly NP.FreeBufferDelegate _stateFreeBuffer;
     private readonly NP.TransportSendDelegate _transportSend;
+    private readonly NP.CommunicationInfoValidatorValidateDelegate _communicationInfoValidatorValidate;
+    private readonly NP.FreeBufferDelegate _communicationInfoValidatorFreeBuffer;
     // ReSharper restore NotAccessedField.Local
 
     // Strong refs so the store/transport interfaces outlive any callback.
@@ -81,6 +83,8 @@ public sealed class DeRecProtocol : IDisposable
     private readonly IStateStore _stateStore;
     private readonly ITransport _transport;
     // ReSharper restore PrivateFieldCanBeConvertedToLocalVariable
+    // The installed validator, or null when none is.
+    private ICommunicationInfoValidator? _communicationInfoValidator;
 
     private static JsonSerializerOptions JsonOpts => DeRecJsonOptions.Wire;
 
@@ -103,6 +107,7 @@ public sealed class DeRecProtocol : IDisposable
         IUserSecretStore? userSecretStore,
         IStateStore? stateStore,
         ITransport? transport,
+        ICommunicationInfoValidator? communicationInfoValidator,
         DeRecProtocolConfig config)
     {
         SecretId = secretId;
@@ -112,6 +117,7 @@ public sealed class DeRecProtocol : IDisposable
         _userSecretStore = userSecretStore!;
         _stateStore = stateStore!;
         _transport = transport!;
+        _communicationInfoValidator = communicationInfoValidator;
 
         _channelLoad = ChannelLoadImpl;
         _channelSave = ChannelSaveImpl;
@@ -158,6 +164,9 @@ public sealed class DeRecProtocol : IDisposable
         _stateFreeBuffer = FreeBufferImpl;
 
         _transportSend = TransportSendImpl;
+
+        _communicationInfoValidatorValidate = CommunicationInfoValidatorValidateImpl;
+        _communicationInfoValidatorFreeBuffer = FreeBufferImpl;
 
         var channelCb = new NP.ChannelStoreCallbacks
         {
@@ -223,6 +232,7 @@ public sealed class DeRecProtocol : IDisposable
             UserData = IntPtr.Zero,
             Send = Marshal.GetFunctionPointerForDelegate(_transportSend),
         };
+        var validatorCb = CommunicationInfoValidatorCallbacks();
 
         // The canonical config JSON plus `secret_id`, which is per instance
         // and travels beside the config rather than inside it.
@@ -244,7 +254,8 @@ public sealed class DeRecProtocol : IDisposable
                 shareStore is null ? null : &shareCb,
                 userSecretStore is null ? null : &userSecretCb,
                 stateStore is null ? null : &stateCb,
-                transport is null ? null : &transportCb);
+                transport is null ? null : &transportCb,
+                communicationInfoValidator is null ? null : &validatorCb);
         }
 
         ThrowOnError(result.Error);
@@ -682,6 +693,40 @@ public sealed class DeRecProtocol : IDisposable
         var err = NP.derec_protocol_set_communication_info(_handle, json, (UIntPtr)json.Length);
         ThrowOnError(err);
     }
+
+    /// <summary>
+    /// Install, replace or, with <c>null</c>, remove the check on the
+    /// communication info every peer sends — the runtime counterpart to
+    /// <see cref="DeRecProtocolBuilder.WithCommunicationInfoValidator"/>. See
+    /// <see cref="ICommunicationInfoValidator"/> for when it is called and
+    /// what its answer does.
+    /// </summary>
+    public void SetCommunicationInfoValidator(ICommunicationInfoValidator? validator)
+    {
+        EnsureNotDisposed();
+        DeRecError err;
+        if (validator is null)
+        {
+            unsafe { err = NP.derec_protocol_set_communication_info_validator(_handle, null); }
+            ThrowOnError(err);
+            _communicationInfoValidator = null;
+            return;
+        }
+        var previous = _communicationInfoValidator;
+        _communicationInfoValidator = validator;
+        var cb = CommunicationInfoValidatorCallbacks();
+        unsafe { err = NP.derec_protocol_set_communication_info_validator(_handle, &cb); }
+        if (err.Category != 0)
+            _communicationInfoValidator = previous;
+        ThrowOnError(err);
+    }
+
+    private NP.CommunicationInfoValidatorCallbacks CommunicationInfoValidatorCallbacks() => new()
+    {
+        UserData = IntPtr.Zero,
+        Validate = Marshal.GetFunctionPointerForDelegate(_communicationInfoValidatorValidate),
+        FreeBuffer = Marshal.GetFunctionPointerForDelegate(_communicationInfoValidatorFreeBuffer),
+    };
 
     /// <summary>
     /// Replace every endpoint this node advertises, in preference order —
@@ -1687,6 +1732,55 @@ public sealed class DeRecProtocol : IDisposable
         }
         catch { return -1; }
     }
+
+    private int CommunicationInfoValidatorValidateImpl(
+        IntPtr userData, IntPtr receivedPtr, UIntPtr receivedLen,
+        out IntPtr outPtr, out UIntPtr outLen)
+    {
+        try
+        {
+            byte[] buf = new byte[(int)receivedLen];
+            Marshal.Copy(receivedPtr, buf, 0, buf.Length);
+            var dto = JsonSerializer.Deserialize<ReceivedCommunicationInfoDto>(buf, JsonOpts)
+                ?? throw new InvalidOperationException("communication info validator received null");
+            var received = new ReceivedCommunicationInfo(
+                ulong.Parse(dto.channel_id, System.Globalization.CultureInfo.InvariantCulture),
+                (LibPairing.SenderKind)dto.peer_kind,
+                ParseCommunicationInfoOrigin(dto.origin),
+                dto.entries);
+            if (_communicationInfoValidator is null)
+                throw new InvalidOperationException("no communication info validator is installed");
+            var verdict = _communicationInfoValidator.Validate(received)
+                ?? throw new InvalidOperationException("communication info validator returned null");
+            byte[] json = verdict.Rejected is not null
+                ? JsonSerializer.SerializeToUtf8Bytes(new RejectedVerdictDto(verdict.Rejected), JsonOpts)
+                : JsonSerializer.SerializeToUtf8Bytes(new KeepVerdictDto(verdict.Entries!), JsonOpts);
+            return WriteOut(json, out outPtr, out outLen);
+        }
+        catch
+        {
+            outPtr = IntPtr.Zero;
+            outLen = UIntPtr.Zero;
+            return -1;
+        }
+    }
+
+    private static CommunicationInfoOrigin ParseCommunicationInfoOrigin(string origin) => origin switch
+    {
+        "pair_request" => CommunicationInfoOrigin.PairRequest,
+        "pair_response" => CommunicationInfoOrigin.PairResponse,
+        "update_channel_info" => CommunicationInfoOrigin.UpdateChannelInfo,
+        _ => throw new InvalidOperationException($"unknown communication info origin `{origin}`"),
+    };
+
+    // The JSON a validator is given and answers; see
+    // `CommunicationInfoValidatorCallbacks` in derec_ffi.h.
+    private sealed record ReceivedCommunicationInfoDto(
+        string channel_id, int peer_kind, string origin, Dictionary<string, string> entries);
+
+    private sealed record KeepVerdictDto(IReadOnlyDictionary<string, string> entries);
+
+    private sealed record RejectedVerdictDto(string rejected);
 
     // Mirror the Rust-side `crate::protocol::types::ChannelRecord` /
     // `HelperChannel` / `ReplicaMember` / `TransportProtocol` shapes produced

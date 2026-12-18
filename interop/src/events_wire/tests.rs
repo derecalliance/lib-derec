@@ -927,6 +927,7 @@ mod golden {
             Event::RecoveryShareReceived {
                 channel_id: "1039".into(),
                 shares_received: 2,
+                share_size: 4096,
             },
             Event::RecoveryShareRefused {
                 channel_id: "1041".into(),

@@ -17,7 +17,7 @@ use crate::protocol::peer_capabilities::announced_info;
 use crate::protocol::stores::{StoreSet, Stores};
 use crate::protocol::types::{ChannelQuery, ChannelRecord};
 use crate::protocol::utils::reserved_keys::{is_reserved_key, strip_reserved};
-use crate::protocol::{DeRecChannelStore, DeRecTransport};
+use crate::protocol::{CommunicationInfoOrigin, DeRecChannelStore, DeRecTransport};
 use crate::{Error, Result, protocol::types::Target, types::ChannelId};
 use derec_proto::{
     CommunicationInfo, DeRecResult, MessageBody, StatusEnum, TransportProtocol,
@@ -38,13 +38,15 @@ const EMPTY_UPDATE_ERROR: Error = Error::InvalidInput(EMPTY_UPDATE);
     tracing::instrument(skip_all, fields(trace_id = exchange.trace_id, channel_id = exchange.channel_id.0))
 )]
 pub(in crate::protocol) async fn handle<S: StoreSet>(
-    _stores: &mut Stores<'_, S>,
-    _local: &Local<'_>,
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
     exchange: &Exchange<'_>,
     inner: MessageBody,
 ) -> Result<Vec<DeRecEvent>> {
     match inner {
-        MessageBody::UpdateChannelInfoRequest(request) => on_request(exchange, request),
+        MessageBody::UpdateChannelInfoRequest(request) => {
+            on_request(stores, local, exchange, request).await
+        }
         MessageBody::UpdateChannelInfoResponse(response) => on_response(exchange, &response),
         _ => Err(Error::Invariant(
             "unexpected MessageBody variant in update_channel_info handler",
@@ -123,10 +125,18 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     #[cfg(feature = "logging")]
     let transport_protocol_updated = !request.supported_transports.is_empty();
 
-    let incoming = request
-        .communication_info
-        .as_ref()
-        .map(CommunicationInfo::to_map);
+    let incoming = match request.communication_info.as_ref() {
+        None => None,
+        Some(info) => match judge(local, channel_id, &channel, info).await {
+            Ok(judged) => Some(judged),
+            Err(error) => {
+                if let Error::CommunicationInfoRejected { reason, .. } = &error {
+                    reject(stores, local, exchange, StatusEnum::Rejected, reason).await?;
+                }
+                return Err(error);
+            }
+        },
+    };
     let advertised = request.advertised_endpoints();
     let new_transport = if advertised.is_empty() {
         // An update that changes only `communication_info` says nothing
@@ -214,6 +224,29 @@ fn outgoing_info(local: &Local<'_>, info: &HashMap<String, String>) -> Communica
     CommunicationInfo::from_map(&entries)
 }
 
+/// The entries of an update's `info` that can change what is stored for the
+/// peer on `channel` (see [`announced_info`]), as the application's validator
+/// leaves them.
+async fn judge(
+    local: &Local<'_>,
+    channel_id: ChannelId,
+    channel: &ChannelRecord,
+    info: &CommunicationInfo,
+) -> Result<HashMap<String, String>> {
+    let peer_kind = match channel {
+        ChannelRecord::Helper(h) => h.peer_role,
+        ChannelRecord::Replica(r) => r.role.to_sender_kind(),
+    };
+    local
+        .judge_peer_info(
+            channel_id,
+            peer_kind,
+            CommunicationInfoOrigin::UpdateChannelInfo,
+            announced_info(&info.to_map()),
+        )
+        .await
+}
+
 /// The `communication_info` to store for a peer whose update carries
 /// `incoming`, given what is `stored` for it.
 ///
@@ -299,9 +332,11 @@ pub(in crate::protocol) fn failure_response(status: StatusEnum, memo: &str) -> M
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = exchange.trace_id, channel_id = exchange.channel_id.0))
 )]
-fn on_request(
+async fn on_request<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
     exchange: &Exchange<'_>,
-    request: UpdateChannelInfoRequestMessage,
+    mut request: UpdateChannelInfoRequestMessage,
 ) -> Result<Vec<DeRecEvent>> {
     if request.communication_info.is_none() && request.supported_transports.is_empty() {
         if let Some(obligation) = exchange.obligation {
@@ -312,6 +347,32 @@ fn on_request(
 
     for tp in &request.supported_transports {
         tp.validate()?;
+    }
+
+    // The application is offered the entries as its validator left them,
+    // which is also what accepting the update stores.
+    if let Some(info) = &request.communication_info {
+        let channel_id = exchange.channel_id;
+        let channel = stores
+            .channels
+            .load(local.secret_id, ChannelQuery::Helper { channel_id })
+            .await?
+            .ok_or(Error::InvalidInput(
+                "channel id not present in channel store",
+            ))?;
+        match judge(local, channel_id, &channel, info).await {
+            Ok(judged) => request.communication_info = Some(CommunicationInfo::from_map(&judged)),
+            Err(error) => {
+                // The validator is the application's own decision, so the
+                // refusal is sent now rather than left to
+                // `auto_respond_on_failure`; it is reported as an answered
+                // `RequestFailed`.
+                if let Error::CommunicationInfoRejected { reason, .. } = &error {
+                    reject(stores, local, exchange, StatusEnum::Rejected, reason).await?;
+                }
+                return Err(error);
+            }
+        }
     }
 
     Ok(vec![DeRecEvent::ActionRequired {

@@ -43,8 +43,8 @@ use super::protocol::handle::pairing::{
     DeRecProtocolCreateContactResult, DeRecProtocolFingerprintResult,
 };
 use super::protocol::stores::{
-    ChannelStoreCallbacks, SecretStoreCallbacks, ShareStoreCallbacks, StateStoreCallbacks,
-    TransportCallbacks, UserSecretStoreCallbacks,
+    ChannelStoreCallbacks, CommunicationInfoValidatorCallbacks, SecretStoreCallbacks,
+    ShareStoreCallbacks, StateStoreCallbacks, TransportCallbacks, UserSecretStoreCallbacks,
 };
 use super::protocol_version::DeRecProtocolVersion;
 use super::protocol_version::DeRecProtocolVersionResult;
@@ -284,6 +284,11 @@ fn generated() -> serde_json::Value {
             free_buffer
         },
         TransportCallbacks { user_data, send },
+        CommunicationInfoValidatorCallbacks {
+            user_data,
+            validate,
+            free_buffer
+        },
         DeRecProtocolVersion { major, minor },
         DeRecProtocolVersionResult { error, version },
         ProduceGetShareRequestMessageResult {

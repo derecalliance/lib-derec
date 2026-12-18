@@ -149,6 +149,11 @@ type builtCallbacks struct {
 	UserSecret UserSecretStoreCallbacks
 	State      StateStoreCallbacks
 	Transport  TransportCallbacks
+
+	// CommunicationInfoValidator is handed to
+	// derec_protocol_set_communication_info_validator when the application
+	// installs a validator; it dispatches through the same handle.
+	CommunicationInfoValidator CommunicationInfoValidatorCallbacks
 }
 
 // buildCallbacks registers s under a new handle and assembles the six
@@ -167,6 +172,8 @@ func buildCallbacks(s *storeSet) (*builtCallbacks, error) {
 		UserSecret: buildUserSecretStoreCallbacks(h),
 		State:      buildStateStoreCallbacks(h),
 		Transport:  buildTransportCallbacks(h),
+
+		CommunicationInfoValidator: buildCommunicationInfoValidatorCallbacks(h),
 	}, nil
 }
 

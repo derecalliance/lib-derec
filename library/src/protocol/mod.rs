@@ -217,8 +217,10 @@ pub use derec_primitives::keychain::ChannelKeyDerive;
 use derec_proto::ParameterRange;
 use derec_proto::TransportProtocol;
 pub use derec_types::traits::{
-    ChannelStoreFuture, DeRecChannelStore, DeRecSecretStore, DeRecShareStore, DeRecStateStore,
-    DeRecStores, DeRecTransport, DeRecUserSecretStore, IntoDeRecStores, SecretStoreFuture,
+    ChannelStoreFuture, CommunicationInfoFuture, CommunicationInfoOrigin,
+    CommunicationInfoRejected, DeRecChannelStore, DeRecCommunicationInfoValidator,
+    DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecStores, DeRecTransport,
+    DeRecUserSecretStore, IntoDeRecStores, ReceivedCommunicationInfo, SecretStoreFuture,
     ShareStoreFuture, StateStoreFuture, TransportFuture,
 };
 pub use error::{
@@ -384,6 +386,9 @@ pub struct DeRecProtocol<
     /// `Some(max)` bounds the total subshares of every sharing round;
     /// `None` applies no bound.
     pub(crate) max_subshares: Option<u64>,
+    /// Configured via [`DeRecProtocolBuilder::with_communication_info_validator`](crate::protocol::DeRecProtocolBuilder::with_communication_info_validator)
+    /// or [`Self::set_communication_info_validator`].
+    pub(crate) communication_info_validator: Option<Box<dyn DeRecCommunicationInfoValidator>>,
     /// Identifier of the single secret this protocol instance manages.
     ///
     /// Set at construction (`DeRecProtocolBuilder::new(secret_id)`) and

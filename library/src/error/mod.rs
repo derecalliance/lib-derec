@@ -152,6 +152,24 @@ pub enum Error {
     #[error("channel {channel_id:?} is used by this device's own contact")]
     ContactInUse { channel_id: ChannelId },
 
+    /// The application's
+    /// [`DeRecCommunicationInfoValidator`](crate::protocol::DeRecCommunicationInfoValidator)
+    /// refused the communication info a peer sent on `channel_id`, and the
+    /// peer was told so with status `REJECTED` and `reason` as memo.
+    ///
+    /// A refused `PairRequest` is answered with a refusal, reported as
+    /// [`DeRecEvent::PairingRefused`](crate::protocol::DeRecEvent::PairingRefused),
+    /// and no record of the peer is kept. A refused `PairResponse` abandons
+    /// the pairing this device started and asks the peer to drop its side. A
+    /// refused `UpdateChannelInfo` is answered, reported as an answered
+    /// [`DeRecEvent::RequestFailed`](crate::protocol::DeRecEvent::RequestFailed),
+    /// and leaves the stored record as it was.
+    #[error("channel {channel_id:?}: communication info rejected: {reason}")]
+    CommunicationInfoRejected {
+        channel_id: ChannelId,
+        reason: String,
+    },
+
     /// A replica-mode flow was attempted but the protocol was built without
     /// [`DeRecProtocolBuilder::with_replica_id`](crate::protocol::DeRecProtocolBuilder::with_replica_id).
     /// Surfaces at the entry points of every flow that requires a local
@@ -269,13 +287,15 @@ pub enum Error {
 
 impl Error {
     /// The channel this error is about, for the variants that name one:
-    /// [`Error::ChannelAlreadyPaired`], [`Error::ContactInUse`], [`Error::FingerprintMismatch`],
+    /// [`Error::ChannelAlreadyPaired`], [`Error::ContactInUse`],
+    /// [`Error::CommunicationInfoRejected`], [`Error::FingerprintMismatch`],
     /// [`Error::RoleMismatch`] and [`Error::UnsupportedByPeer`]. Every SDK
     /// reports it as the error's `channel_id`.
     pub fn channel_id(&self) -> Option<ChannelId> {
         match self {
             Error::ChannelAlreadyPaired { channel_id }
             | Error::ContactInUse { channel_id }
+            | Error::CommunicationInfoRejected { channel_id, .. }
             | Error::FingerprintMismatch { channel_id }
             | Error::RoleMismatch { channel_id, .. }
             | Error::UnsupportedByPeer { channel_id, .. } => Some(*channel_id),

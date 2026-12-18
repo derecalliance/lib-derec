@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use super::DeRecProtocolBuilder;
 use derec_proto::ParameterRange;
+use derec_types::traits::DeRecCommunicationInfoValidator;
 
 impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transport>
     DeRecProtocolBuilder<
@@ -22,6 +23,23 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
     /// Default: empty.
     pub fn with_communication_info(mut self, info: HashMap<String, String>) -> Self {
         self.communication_info = info;
+        self
+    }
+
+    /// Check, and trim, the communication info every peer sends, before it is
+    /// stored or offered to the application.
+    ///
+    /// A peer's entries are its own word and the protocol sets no limit on
+    /// them; an owner puts every helper's entries in each share it sends. See
+    /// [`DeRecCommunicationInfoValidator`] for when it is called and what its
+    /// answer does.
+    ///
+    /// Default: none — every peer's entries are stored as received.
+    pub fn with_communication_info_validator(
+        mut self,
+        validator: impl DeRecCommunicationInfoValidator + 'static,
+    ) -> Self {
+        self.communication_info_validator = Some(Box::new(validator));
         self
     }
 

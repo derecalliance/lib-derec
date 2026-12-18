@@ -398,6 +398,21 @@ func (p *DeRecProtocol) SetCommunicationInfo(info map[string]string) error {
 	return p.instance.SetCommunicationInfo(info)
 }
 
+// SetCommunicationInfoValidator installs v as the check on the
+// communication info every peer sends, replacing any earlier one; a nil v
+// removes it, and every peer's entries are then stored as received. See
+// CommunicationInfoValidator for when it is called and what its answer
+// does.
+func (p *DeRecProtocol) SetCommunicationInfoValidator(v CommunicationInfoValidator) error {
+	if p.closed {
+		return errors.New("protocol: SetCommunicationInfoValidator: protocol is closed")
+	}
+	if v == nil {
+		return p.instance.SetCommunicationInfoValidator(nil)
+	}
+	return p.instance.SetCommunicationInfoValidator(v)
+}
+
 // Process hands an inbound wire-encoded DeRecMessage envelope to the
 // protocol core and returns the resulting events, decoded from the JSON
 // array derec_protocol_process emits — see events.go for the per-event

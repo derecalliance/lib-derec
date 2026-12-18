@@ -687,6 +687,117 @@ public interface ITransport
 }
 
 /// <summary>
+/// Which message carried a peer's communication info.
+/// </summary>
+public enum CommunicationInfoOrigin
+{
+    /// <summary>A <c>PairRequest</c> for a contact this device created: the peer scanned it.</summary>
+    PairRequest,
+    /// <summary>A <c>PairResponse</c> to a contact this device scanned.</summary>
+    PairResponse,
+    /// <summary>An <c>UpdateChannelInfo</c> request on a paired channel.</summary>
+    UpdateChannelInfo,
+}
+
+/// <summary>
+/// A peer's communication info, as handed to an
+/// <see cref="ICommunicationInfoValidator"/>.
+/// </summary>
+/// <param name="ChannelId">
+/// The channel it arrived on: the pairing channel for
+/// <see cref="CommunicationInfoOrigin.PairRequest"/> and
+/// <see cref="CommunicationInfoOrigin.PairResponse"/>, the paired channel for
+/// <see cref="CommunicationInfoOrigin.UpdateChannelInfo"/>.
+/// </param>
+/// <param name="PeerKind">The role the peer pairs or is paired as.</param>
+/// <param name="Origin">Which message carried it.</param>
+/// <param name="Entries">
+/// The peer's free-form entries. The reserved <c>derec.*</c> entries are not
+/// included: the library reads and stores those itself.
+/// </param>
+public sealed record ReceivedCommunicationInfo(
+    ulong ChannelId,
+    Pairing.SenderKind PeerKind,
+    CommunicationInfoOrigin Origin,
+    IReadOnlyDictionary<string, string> Entries);
+
+/// <summary>
+/// An <see cref="ICommunicationInfoValidator"/>'s answer: the entries to keep
+/// (<see cref="Keep"/>), or a refusal of the peer (<see cref="Reject"/>).
+/// </summary>
+public sealed class CommunicationInfoVerdict
+{
+    /// <summary>The entries to keep; <c>null</c> for a refusal.</summary>
+    public IReadOnlyDictionary<string, string>? Entries { get; }
+
+    /// <summary>
+    /// Why the peer is refused; <c>null</c> when entries are kept. It is sent
+    /// to the peer as the memo of the refusal, so it should say what the peer
+    /// can change, and nothing the peer should not learn.
+    /// </summary>
+    public string? Rejected { get; }
+
+    private CommunicationInfoVerdict(IReadOnlyDictionary<string, string>? entries, string? rejected)
+    {
+        Entries = entries;
+        Rejected = rejected;
+    }
+
+    /// <summary>
+    /// Keep <paramref name="entries"/>: those received, or fewer, or shortened
+    /// ones. They are what the application is shown and what is stored.
+    /// </summary>
+    public static CommunicationInfoVerdict Keep(IReadOnlyDictionary<string, string> entries) =>
+        new(entries ?? throw new ArgumentNullException(nameof(entries)), null);
+
+    /// <summary>Refuse the peer for <paramref name="reason"/>.</summary>
+    public static CommunicationInfoVerdict Reject(string reason) =>
+        new(null, reason ?? throw new ArgumentNullException(nameof(reason)));
+}
+
+/// <summary>
+/// Checks, and may trim, the communication info a peer sends. Optional:
+/// without one, every peer's entries are stored as received.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A peer's communication info is free-form: the protocol sets no limit on how
+/// many entries it holds or how long they are, and what it holds is the peer's
+/// word. An owner stores each helper's entries and puts them in every share it
+/// sends, so a helper can make every share as large as its entries. A
+/// validator is how an application holds them to its own rules.
+/// </para>
+/// <para>
+/// <b>When it is called.</b> Whenever a peer's communication info arrives,
+/// before it is stored or offered to the application: a <c>PairRequest</c>
+/// for a contact this device created, when it arrives and again when the
+/// pairing is accepted; a <c>PairResponse</c> to a contact this device
+/// scanned, before the peer is stored; an <c>UpdateChannelInfo</c> that
+/// carries communication info, when it arrives and again when it is accepted.
+/// The second call on accept is what the stored record follows, so a validator
+/// should give the same answer for the same input.
+/// </para>
+/// <para>
+/// <b>What it returns.</b> <see cref="CommunicationInfoVerdict.Keep"/> stores
+/// the entries returned; a reserved <c>derec.*</c> key among them is dropped.
+/// <see cref="CommunicationInfoVerdict.Reject"/> refuses the peer, which is
+/// answered with status <c>REJECTED</c> and the reason as memo whatever the
+/// <c>AutoRespondOnFailure</c> setting, and reported with
+/// <see cref="DeRecCode.CommunicationInfoRejected"/>: as a
+/// <c>PairingRefused</c> event for a <c>PairRequest</c>, as the exception
+/// <c>ProcessAsync</c> throws for a <c>PairResponse</c>, and as a
+/// <c>RequestFailed</c> event (or the exception of <c>AcceptAsync</c>) for an
+/// <c>UpdateChannelInfo</c>, whose stored record is left as it was. A thrown
+/// exception also refuses the peer.
+/// </para>
+/// </remarks>
+public interface ICommunicationInfoValidator
+{
+    /// <summary>Judge <paramref name="received"/>: the entries to keep, or a refusal.</summary>
+    CommunicationInfoVerdict Validate(ReceivedCommunicationInfo received);
+}
+
+/// <summary>
 /// Tag identifying which category of in-flight orchestrator state a
 /// <see cref="StateItem"/> belongs to. Numeric values must match the
 /// Rust-side <c>StateKind</c>.

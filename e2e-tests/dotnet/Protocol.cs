@@ -71,6 +71,7 @@ internal static class Protocol
         RunOrchestratorPairingRefusalTest();
         RunStartPairingRejectsAlreadyPairedTest();
         RunScanOverOwnContactIsRefusedTest();
+        RunCommunicationInfoValidatorTest();
         RunOrchestratorCommunicationInfoPairTest();
         RunStateKeyVersionTest();
         RunOrchestratorSharingRoundKeyTest();
@@ -2887,6 +2888,8 @@ internal static class Protocol
         int received = recoveryEvents.OfType<RecoveryShareReceivedEvent>().Count();
         if (received != 2)
             throw new InvalidOperationException($"HelperA and HelperB must answer; got {received} RecoveryShareReceived");
+        if (recoveryEvents.OfType<RecoveryShareReceivedEvent>().Any(e => e.ShareSize == 0))
+            throw new InvalidOperationException("every RecoveryShareReceived must report the share's size");
         if (recoveryEvents.Any(e => e is SecretRecoveredEvent or RecoveryDisputedEvent or RecoveryConflictEvent or RecoveryIncompleteEvent))
             throw new InvalidOperationException(
                 $"nothing is decided while HelperC's answer is due: [{string.Join(", ", recoveryEvents.Select(e => e.EventType))}]");
@@ -7275,6 +7278,101 @@ internal static class Protocol
         Console.WriteLine("Orchestrator start(Pairing) refuses a contact on the own contact's channel test passed.\n");
     }
 
+    /// <summary>
+    /// Keeps a peer's <c>name</c> entry alone, and refuses a name longer than
+    /// <see cref="MaxName"/>.
+    /// </summary>
+    private sealed class NameOnlyValidator : ICommunicationInfoValidator
+    {
+        public const int MaxName = 64;
+
+        public CommunicationInfoVerdict Validate(ReceivedCommunicationInfo received)
+        {
+            if (!received.Entries.TryGetValue("name", out var name))
+                return CommunicationInfoVerdict.Keep(new Dictionary<string, string>());
+            if (name.Length > MaxName)
+                return CommunicationInfoVerdict.Reject("name is too long");
+            return CommunicationInfoVerdict.Keep(new Dictionary<string, string> { ["name"] = name });
+        }
+    }
+
+    /// <summary>
+    /// The free-form communication info <paramref name="peer"/> stores for
+    /// the helper on <paramref name="channelId"/>.
+    /// </summary>
+    private static Dictionary<string, string> StoredFreeForm(Node peer, ulong channelId)
+    {
+        var record = peer.ChannelStore.Load(peer.Protocol.SecretId, channelId, 0)?.Helper
+            ?? throw new InvalidOperationException("the peer keeps the helper");
+        return record.CommunicationInfo
+            .Where(kv => !kv.Key.StartsWith("derec.", StringComparison.Ordinal))
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
+    }
+
+    /// <summary>
+    /// An application's communication-info validator trims what a peer sends
+    /// before it is stored, and refuses an update it does not accept, leaving
+    /// the stored record as it was. The validator is installed through the
+    /// builder for the pairing and re-installed through
+    /// <see cref="DeRecProtocol.SetCommunicationInfoValidator"/> for the
+    /// update, so both paths are exercised. Mirrors
+    /// <c>run_communication_info_validator</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunCommunicationInfoValidatorTest()
+    {
+        Console.WriteLine("=== Orchestrator communication-info validator trims and refuses a peer's entries test ===");
+
+        using var owner = MakeNode("Owner", "https://owner.validator.example.com",
+            new NodeOptions(CommunicationInfoValidator: new NameOnlyValidator()));
+        using var helper = MakeNode("Helper", "https://helper.validator.example.com");
+        helper.Protocol.SetCommunicationInfo(new Dictionary<string, string>
+        {
+            ["name"] = "Bob",
+            ["bio"] = new string('x', 4096),
+        });
+
+        ulong channelId = DoOrchestratorPair(owner, owner.Transport, helper, helper.Transport, 1110UL,
+            Pairing.SenderKind.Helper);
+        var stored = StoredFreeForm(owner, channelId);
+        if (stored.Count != 1 || !stored.TryGetValue("name", out var storedName) || storedName != "Bob")
+            throw new InvalidOperationException(
+                $"the owner stores the helper's entries as its validator left them; got [{string.Join(", ", stored.Select(kv => $"{kv.Key}={kv.Value.Length}B"))}]");
+        Console.WriteLine("  helper pairs with a 4 kB bio → owner stores its name alone  ✓");
+
+        owner.Protocol.SetCommunicationInfoValidator(null);
+        owner.Protocol.SetCommunicationInfoValidator(new NameOnlyValidator());
+
+        helper.Protocol.StartAsync(FlowKind.UpdateChannelInfo, new UpdateChannelInfoParams
+        {
+            Target = Target.One(channelId),
+            CommunicationInfo = new Dictionary<string, string> { ["name"] = new string('x', 100 * 1024) },
+            OwnTransports = Array.Empty<UpdateChannelInfoParams.TransportProtocolDto>(),
+        }).GetAwaiter().GetResult();
+        var ownerEvents = PumpAll(helper.Transport, owner);
+        if (!ownerEvents.OfType<RequestFailedEvent>().Any(e =>
+                e.ActionKind == PendingActionKind.UpdateChannelInfo
+                && e.Responded
+                && e.Status == Org.Derecalliance.Derec.Protobuf.StatusEnum.Rejected
+                && e.ErrorCode == "communication_info_rejected"))
+            throw new InvalidOperationException(
+                $"the owner refuses the update and has answered it; got [{string.Join(", ", ownerEvents.Select(e => e.EventType))}]");
+
+        var answers = PumpAll(owner.Transport, helper);
+        if (!answers.OfType<ChannelInfoUpdateRejectedEvent>().Any(e =>
+                e.Status == Org.Derecalliance.Derec.Protobuf.StatusEnum.Rejected
+                && e.Memo == "name is too long"))
+            throw new InvalidOperationException(
+                $"the helper learns the update was rejected, and why; got [{string.Join(", ", answers.Select(e => e.EventType))}]");
+
+        stored = StoredFreeForm(owner, channelId);
+        if (stored.Count != 1 || !stored.TryGetValue("name", out storedName) || storedName != "Bob")
+            throw new InvalidOperationException("a refused update leaves the stored record as it was");
+        Console.WriteLine("  helper updates to a 100 kB name → owner refuses (REJECTED, reason sent), record unchanged  ✓");
+
+        Console.WriteLine("Orchestrator communication-info validator test passed.\n");
+    }
+
     private static ulong PairReplicaHandshake(Node owner, Node replica, ulong channelId)
     {
         byte[] contact = owner.Protocol.CreateContactAsync(channelId, ContactMode.InlineKeys)
@@ -7494,7 +7592,8 @@ internal static class Protocol
         KeyRotation? KeyRotation = null,
         bool? SharingAfterPairing = null,
         bool? DiscoveryAfterPairing = null,
-        ProtocolVersion? MinProtocolVersion = null);
+        ProtocolVersion? MinProtocolVersion = null,
+        ICommunicationInfoValidator? CommunicationInfoValidator = null);
 
     private const int DefaultThreshold = 2;
 
@@ -7667,6 +7766,8 @@ internal static class Protocol
             builder = builder.WithSharingAfterPairing(sharingAfterPairing);
         if (options.DiscoveryAfterPairing is bool discoveryAfterPairing)
             builder = builder.WithDiscoveryAfterPairing(discoveryAfterPairing);
+        if (options.CommunicationInfoValidator is { } validator)
+            builder = builder.WithCommunicationInfoValidator(validator);
 
         return new Node(builder.Build(), transport, channelStore, shareStore, secretStore, userSecretStore, stateStore);
     }
@@ -8121,6 +8222,7 @@ internal static class Protocol
             || DeRecCode.InvalidKeepVersion != 67
             || DeRecCode.VersionExhausted != 68
             || DeRecCode.ContactInUse != 24
+            || DeRecCode.CommunicationInfoRejected != 25
             || DeRecCode.TransportSendFailed != 123
             || DeRecCategory.StateStore != 15
             || DeRecCategory.Transport != 16)
@@ -8371,6 +8473,7 @@ internal static class Protocol
         Expect(DeRecCode.Name(DeRecCode.InvalidKeepVersion), "invalid_keep_version", "code 67");
         Expect(DeRecCode.Name(DeRecCode.VersionExhausted), "version_exhausted", "code 68");
         Expect(DeRecCode.Name(DeRecCode.ContactInUse), "contact_in_use", "code 24");
+        Expect(DeRecCode.Name(DeRecCode.CommunicationInfoRejected), "communication_info_rejected", "code 25");
         Expect(DeRecCode.Name(9999), "unknown", "unknown code");
         Expect(DeRecCategory.Name(DeRecCategory.Pairing), "pairing", "category 2");
         Expect(DeRecCategory.Name(DeRecCategory.InvalidInput), "input", "category 12");

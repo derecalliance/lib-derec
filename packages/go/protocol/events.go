@@ -327,7 +327,11 @@ type Event struct {
 	// SecretsDiscovered.
 	Secrets []DiscoveredSecret `json:"secrets"`
 
-	// RecoveryShareReceived, RecoveryIncomplete.
+	// RecoveryShareReceived, RecoveryIncomplete. RecoveryShareReceived also
+	// sets ShareSize (see the ActionRequired fields below): the length in
+	// bytes of the share just collected. Recovery sets no size limit on a
+	// share; show the owner each share's size, and the helpers'
+	// communication info from the recovered secret, before calling Restore.
 	//
 	// A recovery reconstructs nothing until every helper it asked has
 	// answered (a share, a refusal or a corrupted share), or the
@@ -397,7 +401,8 @@ type Event struct {
 	//     twice sends two responses.
 	//
 	// PairingRefused also sets ErrorCode (incompatible_parameter_range,
-	// replica_id_conflict or incompatible_protocol_version) and Message, the
+	// replica_id_conflict, incompatible_protocol_version or
+	// communication_info_rejected) and Message, the
 	// local description of the refusal, never sent to the requester.
 	Responded bool   `json:"responded"`
 	ErrorCode string `json:"error_code"`
@@ -413,7 +418,8 @@ type Event struct {
 	//     GetShare they name the share being asked for).
 	//   - ShareDescription, ShareSize: StoreShare. ShareSize is the length in
 	//     bytes of the share the helper would store — what a size or quota
-	//     decision is made on.
+	//     decision is made on. ShareSize is also set, outside ActionRequired,
+	//     on RecoveryShareReceived.
 	//   - UnpairMemo: Unpair — the peer's memo.
 	//   - UpdatedCommunicationInfo: UpdateChannelInfo — the map the peer is
 	//     replacing its stored communication info with. nil means the update

@@ -24,9 +24,9 @@ use crate::protocol::types::Transports;
 use crate::protocol::types::{ChannelQuery, ChannelStatus, ReplicaFilter};
 use crate::protocol::utils::reserved_keys::strip_reserved;
 use crate::protocol::{
-    ChannelKey, DeRecChannelStore, DeRecEvent, DeRecSecretStore, DeRecTransport,
-    PairingKeyMaterial, PendingAction, PendingActionKind, SecretKind, SecretValue, now_secs,
-    obligation,
+    ChannelKey, CommunicationInfoOrigin, DeRecChannelStore, DeRecEvent, DeRecSecretStore,
+    DeRecTransport, PairingKeyMaterial, PendingAction, PendingActionKind, SecretKind, SecretValue,
+    now_secs, obligation,
 };
 use crate::types::ReplicaId;
 use crate::{
@@ -110,6 +110,26 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
         .await;
     }
 
+    // Judged again for the same reason: the stored record follows the
+    // validator as it stands when the pairing is admitted.
+    let peer_communication_info = match local
+        .judge_peer_info(
+            channel_id,
+            peer_sender_kind,
+            CommunicationInfoOrigin::PairRequest,
+            peer_communication_info,
+        )
+        .await
+    {
+        Ok(info) => info,
+        Err(error) => {
+            return super::refuse_rejected_info(
+                stores, local, channel_id, request, error, trace_id,
+            )
+            .await;
+        }
+    };
+
     let Some(SecretValue::PairingSecret(pairing_secret)) = stores
         .secrets
         .load(secret_id, channel_id, SecretKind::PairingSecret)
@@ -126,14 +146,27 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
         replica_id_to_inject,
         local.advertisement(),
     ));
-    let resp = response::produce(
-        channel_id,
-        request,
-        &pairing_secret,
-        comm_info,
-        pairing.parameter_range.cloned(),
-        local.policy,
-    )?;
+    let resp = if peer_capabilities.binds_pairing_ciphertexts() {
+        response::produce(
+            channel_id,
+            request,
+            &pairing_secret,
+            comm_info,
+            pairing.parameter_range.cloned(),
+            local.policy,
+        )?
+    } else {
+        #[allow(deprecated)]
+        let legacy = response::produce_legacy(
+            channel_id,
+            request,
+            &pairing_secret,
+            comm_info,
+            pairing.parameter_range.cloned(),
+            local.policy,
+        )?;
+        legacy
+    };
 
     let new_channel_id = resp.channel_id;
 
@@ -328,16 +361,18 @@ pub(super) async fn send_refusal<S: StoreSet>(
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = trace_id, channel_id = channel_id.0))
 )]
+/// Offer an inbound `PairRequest` to the application.
+///
+/// `peer_communication_info` is the peer's, as the application's validator
+/// left it: what the action shows is what accepting it stores.
 pub(super) fn on_request(
     local: &Local<'_>,
     channel_id: ChannelId,
     request: &PairRequestMessage,
+    peer_communication_info: HashMap<String, String>,
     trace_id: u64,
 ) -> Result<Vec<DeRecEvent>> {
     let peer_kind = super::request_sender_kind(request)?;
-
-    let (peer_communication_info, _peer_replica_id) =
-        super::extract_communication_info(&request.communication_info, peer_kind)?;
 
     let kind = peer_kind.counterparty();
     // Called for its error alone: a replica pairing this device cannot
@@ -393,7 +428,20 @@ pub(super) async fn on_response<S: StoreSet>(
         }
     };
 
-    let result = response::process(&contact, response, pairing_secret, pairing.parameter_range)?;
+    // Responder material stored before 1.0 can finish a pairing only through
+    // XOR; a contact creator that combined otherwise fails the rekeyed
+    // channel id check.
+    #[allow(deprecated)]
+    let stored_before_1_0 = matches!(pairing_secret, PairingSecretKeyMaterial::LegacyResponder(_));
+    let creator = super::advertised_capabilities(&response.communication_info);
+    let result = if !stored_before_1_0 && creator.binds_pairing_ciphertexts() {
+        response::process(&contact, response, pairing_secret, pairing.parameter_range)?
+    } else {
+        #[allow(deprecated)]
+        let legacy =
+            response::process_legacy(&contact, response, pairing_secret, pairing.parameter_range)?;
+        legacy
+    };
 
     let new_channel_id = result.channel_id;
 
@@ -443,6 +491,39 @@ pub(super) async fn on_response<S: StoreSet>(
         }
         return Err(error);
     }
+
+    // The peer's entries are judged before anything of it is stored. A
+    // refusal closes the pairing as a capability refusal does, so the peer
+    // drops its side rather than waiting for its expiry sweep.
+    let peer_communication_info = match local
+        .judge_peer_info(
+            channel_id,
+            peer_kind,
+            CommunicationInfoOrigin::PairResponse,
+            peer_communication_info,
+        )
+        .await
+    {
+        Ok(info) => info,
+        Err(error) => {
+            abandon_pairing(stores, local, channel_id).await?;
+            let closed = close_refused_pairing(
+                stores,
+                kind,
+                new_channel_id,
+                ChannelKey::new(0, result.shared_key),
+                &helper_placeholder.transports,
+                &error,
+                trace_id,
+            )
+            .await;
+            if let Err(_close_error) = closed {
+                #[cfg(feature = "logging")]
+                tracing::warn!(error = %_close_error, "the refused pairing could not be closed");
+            }
+            return Err(error);
+        }
+    };
 
     // The responder announced its id only now, so this is the first chance to
     // see a collision. Unlike the responder, the initiator has no way to tell
@@ -593,6 +674,7 @@ async fn close_refused_pairing<S: StoreSet>(
 ) -> Result<()> {
     let memo = match refusal {
         Error::IncompatibleProtocolVersion { .. } => REFUSED_VERSION_MEMO,
+        Error::CommunicationInfoRejected { reason, .. } => reason.as_str(),
         _ => REFUSED_ROTATION_MEMO,
     };
     if own_kind != SenderKind::Owner {

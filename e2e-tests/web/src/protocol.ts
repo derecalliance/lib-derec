@@ -12,6 +12,7 @@ import { channelFilterMatches, ContactMode, DeRecProtocol, DeRecProtocolBuilder,
 import type {
   ChannelStatusName,
   ChannelStore,
+  CommunicationInfoValidator,
   ContactMessage,
   DeRecError,
   DeRecEvent,
@@ -20,6 +21,7 @@ import type {
   KeepRecoveryChannel,
   KeyRotation,
   ParameterRange,
+  ReceivedCommunicationInfo,
   ReplicaFilter,
   ReplicaRoleName,
   RecoveryHelper,
@@ -2530,9 +2532,17 @@ async function runSilentHelperRecoveryFlow(): Promise<void> {
     recoveryEvents.push(...(await owner.protocol.process(drainOne(helper, label))));
   }
 
-  const received = recoveryEvents.filter((e) => e.type === "RecoveryShareReceived").length;
+  const shares = recoveryEvents.filter(
+    (e): e is Extract<DeRecEvent, { type: "RecoveryShareReceived" }> => e.type === "RecoveryShareReceived",
+  );
+  const received = shares.length;
   if (received !== 2) {
     throw new Error(`HelperA and HelperB answer: expected 2 RecoveryShareReceived, got ${received}`);
+  }
+  for (const share of shares) {
+    if (typeof share.share_size !== "number" || share.share_size <= 0) {
+      throw new Error(`RecoveryShareReceived.share_size must be the share's size in bytes, got ${String(share.share_size)}`);
+    }
   }
   if (recoveryEvents.some((e) => e.type === "SecretRecovered")) {
     throw new Error(
@@ -7118,6 +7128,114 @@ async function runScanOverOwnContactIsRefusedFlow(): Promise<void> {
   console.log("\n✓ start(Pairing) refuses a contact on the own contact's channel flow passed.\n");
 }
 
+/** The longest `name` entry {@link nameOnly} accepts. */
+const MAX_NAME = 64;
+
+/**
+ * Keeps a peer's `name` entry alone, and refuses a name longer than
+ * {@link MAX_NAME}. Records every call it is given.
+ */
+function nameOnly(calls: ReceivedCommunicationInfo[]): CommunicationInfoValidator {
+  return {
+    validate(received) {
+      calls.push(received);
+      const name = received.entries["name"];
+      if (name !== undefined && name.length > MAX_NAME) {
+        return { rejected: "name is too long" };
+      }
+      const entries: Record<string, string> = {};
+      if (name !== undefined) entries["name"] = name;
+      return { entries };
+    },
+  };
+}
+
+/** The free-form communication info `node` stores for its peer on `channelId`. */
+async function storedFreeForm(node: Node, channelId: string): Promise<Record<string, string>> {
+  const bytes = await node.channelStore.load(String(node.protocol.secretId()), channelId, "0");
+  if (!bytes) {
+    throw new Error(`the peer on channel ${channelId} must be kept`);
+  }
+  const info: Record<string, string> = JSON.parse(new TextDecoder().decode(bytes)).Helper.communication_info;
+  return Object.fromEntries(Object.entries(info).filter(([k]) => !k.startsWith("derec.")));
+}
+
+/**
+ * An application's communication-info validator trims what a peer sends
+ * before it is stored, and refuses an update it does not accept, leaving the
+ * stored record as it was. Mirrors `run_communication_info_validator` in
+ * `e2e-tests/rust/src/protocol.rs`.
+ */
+async function runCommunicationInfoValidatorFlow(): Promise<void> {
+  console.log("=== [Protocol] communication-info validator trims and refuses a peer's entries ===\n");
+
+  const owner = makeNode("Owner", "https://validator-owner.example.com");
+  const helper = makeNode("Helper", "https://validator-helper.example.com");
+  const calls: ReceivedCommunicationInfo[] = [];
+  await owner.protocol.setCommunicationInfoValidator(nameOnly(calls));
+  await helper.protocol.setCommunicationInfo({ name: "Bob", bio: "x".repeat(4096) });
+
+  const { longTermChannelId } = await doPair(helper, owner, 1110n, "Validator");
+  const kept = await storedFreeForm(owner, longTermChannelId);
+  if (JSON.stringify(kept) !== JSON.stringify({ name: "Bob" })) {
+    throw new Error(`the owner stores the helper's entries as its validator left them, got ${JSON.stringify(kept)}`);
+  }
+  const pairingCall = calls.find((c) => c.origin === "pair_response");
+  if (
+    !pairingCall ||
+    pairingCall.peer_kind !== SenderKind.Helper ||
+    typeof pairingCall.channel_id !== "string" ||
+    pairingCall.entries["bio"]?.length !== 4096
+  ) {
+    throw new Error(`the validator must be given the helper's PairResponse entries, got ${JSON.stringify(calls.map((c) => [c.origin, c.peer_kind]))}`);
+  }
+  console.log("  helper pairs with a 4 kB bio → owner stores its name alone  ✓");
+
+  calls.length = 0;
+  await helper.protocol.start(FlowKind.UpdateChannelInfo, {
+    target: BigInt(longTermChannelId),
+    communication_info: { name: "x".repeat(100 * 1024) },
+  });
+  for (const outbound of helper.transport.drain()) {
+    const events = await owner.protocol.process(outbound.message);
+    const refused = events.some(
+      (e) =>
+        e.type === "RequestFailed" &&
+        e.action_kind === "UpdateChannelInfo" &&
+        e.responded &&
+        e.status === StatusEnum.Rejected &&
+        e.error_code === "communication_info_rejected",
+    );
+    if (!refused) {
+      throw new Error(`the owner refuses the update and has answered it; got [${events.map((e) => e.type).join(", ")}]`);
+    }
+  }
+  if (!calls.some((c) => c.origin === "update_channel_info" && c.channel_id === longTermChannelId)) {
+    throw new Error(`the validator must be given the update on channel ${longTermChannelId}`);
+  }
+  const answers: DeRecEvent[] = [];
+  for (const outbound of owner.transport.drain()) {
+    answers.push(...(await helper.protocol.process(outbound.message)));
+  }
+  if (
+    !answers.some(
+      (e) =>
+        e.type === "ChannelInfoUpdateRejected" &&
+        e.status === StatusEnum.Rejected &&
+        e.memo === "name is too long",
+    )
+  ) {
+    throw new Error(`the helper learns the update was rejected, and why; got [${answers.map((e) => e.type).join(", ")}]`);
+  }
+  const after = await storedFreeForm(owner, longTermChannelId);
+  if (JSON.stringify(after) !== JSON.stringify({ name: "Bob" })) {
+    throw new Error(`a refused update leaves the stored record as it was, got ${JSON.stringify(after)}`);
+  }
+  console.log("  helper updates to a 100 kB name → owner refuses (REJECTED, reason sent), record unchanged  ✓");
+
+  console.log("\n✓ communication-info validator flow passed.\n");
+}
+
 export async function runProtocolSmoke(): Promise<void> {
   console.log("━━━ [Protocol] Starting ━━━\n");
 
@@ -7191,6 +7309,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runAutoAcceptFlow();
   await runStartPairingRejectsAlreadyPairedChannelFlow();
   await runScanOverOwnContactIsRefusedFlow();
+  await runCommunicationInfoValidatorFlow();
   await runExpiredChannelCleanupFlow();
   await runBindingInputContractFlow();
   await runStoreAnswerContractFlow();

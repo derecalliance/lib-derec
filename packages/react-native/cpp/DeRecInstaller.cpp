@@ -62,7 +62,9 @@ uint64_t parseSecretIdFromConfigJson(const std::string& json) {
 /// order — channel, secret, share, user_secret, state, transport, which is
 /// neither alphabetical nor the order the six `with*Store` builder methods
 /// appear in (see `interop/src/ffi/protocol/handle/mod.rs`'s
-/// `derec_protocol_new` declaration).
+/// `derec_protocol_new` declaration). The optional
+/// `stores.communicationInfoValidator` is bridged by a
+/// `CommunicationInfoValidatorBinding` and passed last, or null when absent.
 jsi::Value protocolNew(jsi::Runtime& rt,
                        const std::shared_ptr<Invoker>& invoker,
                        const jsi::Value&,
@@ -79,11 +81,14 @@ jsi::Value protocolNew(jsi::Runtime& rt,
   auto state = std::make_shared<InstanceState>();
   auto bridge = std::make_shared<JsCallbackBridge>(*invoker, state);
   std::shared_ptr<StoreBindings> stores = StoreBindings::create(rt, storesObj, *bridge, state);
+  std::shared_ptr<CommunicationInfoValidatorBinding> validator =
+      CommunicationInfoValidatorBinding::create(
+          rt, storesObj.getProperty(rt, "communicationInfoValidator"), stores);
 
   DeRecProtocolNewResult result = derec_protocol_new(
       reinterpret_cast<const uint8_t*>(configJson.data()), configJson.size(), info.ptr, info.len,
       stores->channel(), stores->secret(), stores->share(), stores->userSecret(), stores->state(),
-      stores->transport());
+      stores->transport(), validator ? validator->callbacks() : nullptr);
   if (result.error.code != DEREC_CODE_OK) {
     throwDeRecError(rt, result.error);
   }
@@ -114,7 +119,8 @@ jsi::Value protocolNew(jsi::Runtime& rt,
   // `drainAndJoin` (part of that same teardown) does not return until every
   // such call has finished.
   std::shared_ptr<ProtocolHost> host(
-      new ProtocolHost(result.handle, secretId, invoker, state, std::move(stores)),
+      new ProtocolHost(result.handle, secretId, invoker, state, std::move(stores),
+                       std::move(validator)),
       [bridge](ProtocolHost* p) mutable {
         delete p;
         // `bridge` (captured by value) is released only after the `delete`

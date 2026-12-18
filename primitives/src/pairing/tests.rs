@@ -28,6 +28,12 @@ use crate::pairing::{
     },
 };
 
+#[allow(deprecated)]
+use crate::pairing::response::{
+    process_legacy as process_pairing_response_message_legacy,
+    produce_legacy as produce_pairing_response_message_legacy,
+};
+
 fn test_policy() -> TransportPolicy {
     TransportPolicy::new(true)
 }
@@ -2844,9 +2850,32 @@ fn endpoint_at(uri: &str) -> Vec<TransportProtocol> {
     }]
 }
 
+/// The creator's side of a pairing: [`produce_pairing_response_message`] or
+/// its legacy twin.
+type ProduceResponse = fn(
+    ChannelId,
+    &PairRequestMessage,
+    &PairingSecretKeyMaterial,
+    Option<derec_proto::CommunicationInfo>,
+    Option<ParameterRange>,
+    TransportPolicy,
+) -> Result<ProducePairingResponseMessageResult, Error>;
+
 /// One `InlineKeys` handshake up to the scanner holding the decrypted pair
 /// response, plus the key the creator derived.
 fn inline_keys_handshake() -> (
+    ContactMessage,
+    PairResponseMessage,
+    PairingSecretKeyMaterial,
+    derec_types::models::SharedKey,
+) {
+    inline_keys_handshake_with(produce_pairing_response_message)
+}
+
+/// [`inline_keys_handshake`] with the creator answering through `produce`.
+fn inline_keys_handshake_with(
+    produce: ProduceResponse,
+) -> (
     ContactMessage,
     PairResponseMessage,
     PairingSecretKeyMaterial,
@@ -2883,7 +2912,7 @@ fn inline_keys_handshake() -> (
         envelope,
         shared_key,
         ..
-    } = produce_pairing_response_message(
+    } = produce(
         ChannelId(42),
         &request,
         &creator_secret,
@@ -2927,6 +2956,75 @@ fn both_sides_derive_the_channel_key_from_the_revealed_nonce() {
             .expect("the honest response completes pairing");
     assert_eq!(shared_key, creator_key);
     assert_eq!(fingerprint(&shared_key), fingerprint(&creator_key));
+}
+
+#[test]
+#[allow(deprecated)]
+fn both_legacy_sides_derive_the_same_channel_key() {
+    let (contact, response, scanner_secret, creator_key) =
+        inline_keys_handshake_with(produce_pairing_response_message_legacy);
+
+    let ProcessPairingResponseMessageResult { shared_key, .. } =
+        process_pairing_response_message_legacy(&contact, &response, &scanner_secret, None)
+            .expect("a legacy pairing completes between legacy sides");
+    assert_eq!(shared_key, creator_key);
+}
+
+/// The two combiners give different keys, so a pairing that mixes them is
+/// caught by the requester's check of the rekeyed channel id.
+#[test]
+#[allow(deprecated)]
+fn a_pairing_that_mixes_the_combiners_is_refused() {
+    let (contact, response, scanner_secret, _) =
+        inline_keys_handshake_with(produce_pairing_response_message_legacy);
+    assert!(matches!(
+        process_pairing_response_message(&contact, &response, &scanner_secret, None),
+        Err(Error::Pairing(PairingError::ProtocolViolation(_)))
+    ));
+
+    let (contact, response, scanner_secret, _) = inline_keys_handshake();
+    assert!(matches!(
+        process_pairing_response_message_legacy(&contact, &response, &scanner_secret, None),
+        Err(Error::Pairing(PairingError::ProtocolViolation(_)))
+    ));
+}
+
+/// Responder material stored by a release before 1.0 reads as the legacy
+/// variant, which finishes only a legacy pairing.
+#[test]
+#[allow(deprecated)]
+fn legacy_responder_material_finishes_only_a_legacy_pairing() {
+    use derec_cryptography::pairing::LegacyResponderSecretKeyMaterial;
+
+    let as_stored_before_1_0 = |secret: PairingSecretKeyMaterial| match &secret {
+        PairingSecretKeyMaterial::Responder(m) => {
+            PairingSecretKeyMaterial::LegacyResponder(LegacyResponderSecretKeyMaterial::from(m))
+        }
+        _ => panic!("the scanner holds responder material"),
+    };
+
+    let (contact, response, scanner_secret, _) = inline_keys_handshake();
+    assert!(matches!(
+        process_pairing_response_message(
+            &contact,
+            &response,
+            &as_stored_before_1_0(scanner_secret),
+            None
+        ),
+        Err(Error::Pairing(PairingError::Invariant(_)))
+    ));
+
+    let (contact, response, scanner_secret, creator_key) =
+        inline_keys_handshake_with(produce_pairing_response_message_legacy);
+    let ProcessPairingResponseMessageResult { shared_key, .. } =
+        process_pairing_response_message_legacy(
+            &contact,
+            &response,
+            &as_stored_before_1_0(scanner_secret),
+            None,
+        )
+        .expect("legacy responder material finishes a legacy pairing");
+    assert_eq!(shared_key, creator_key);
 }
 
 #[test]

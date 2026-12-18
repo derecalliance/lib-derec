@@ -165,6 +165,16 @@ var processed = Pairing.Response.Process(
 // before sending any further traffic.
 ```
 
+`Response.Produce` and `Response.Process` combine the ML-KEM and ECDH shared
+secrets into the handshake key by binding the ciphertexts. A peer that speaks a
+protocol version before 1.0 knows only the XOR combiner: pair with it through
+`Response.ProduceLegacy` / `Response.ProcessLegacy`, which take the same
+arguments and return the same results. Both sides must use the same combiner;
+mixing them makes `Process` throw `DeRecCode.ProtocolViolation` because the
+rekeyed channel ids disagree. The legacy twins are `[Obsolete]` and are removed
+once those versions are no longer supported. `DeRecProtocol` picks the
+combiner itself.
+
 To reject a pairing request, build a `PairResponseMessage` with a non-OK
 `StatusEnum` and encrypt it against `request.ecies_public_key` using the
 pairing envelope primitives. The higher-level `DeRecProtocol` orchestrator's
@@ -527,6 +537,16 @@ exactly once:
   pass the candidate they confirm to `RestoreAsync`;
 - `RecoveryIncompleteEvent { SecretId, Version, SharesReceived }` — nothing
   reconstructs. The recovery is closed; start it again to retry.
+
+A recovery sets no size limit on the shares it collects: this device's own
+`MaxShareSize` is what it stores for others, not a bound on its own shares. A
+share carries the whole encrypted secret, which grows with the owner's secrets
+and with every helper's communication info, so a limit chosen at recovery time
+could leave the secret unrecoverable. `RecoveryShareReceivedEvent.ShareSize`
+reports each collected share's size in bytes. Show it, together with the
+helpers' communication info the recovered `Secret` carries, and let the owner
+decide before passing the secret to `RestoreAsync`. The application may edit a
+helper's `CommunicationInfo` in the recovered secret before restoring it.
 
 `SupportedBy` / `DisputedBy` name helpers as `RecoveryHelper(ChannelId,
 CommunicationInfo)`, the `CommunicationInfo` being what the helper advertised
@@ -1025,6 +1045,53 @@ With sharing on, every completed pairing starts its own round and consumes its o
 
 The republish after an unpair is always on: removing a helper that held a share republishes to the helpers that remain, whatever `WithSharingAfterPairing` says. An unpaired helper may keep its share and its channel key; only a fresh split sent to the helpers that remain makes that share useless, and the publish is how the owner's replicas learn the helper was removed.
 
+### Checking a peer's communication info
+
+A peer's communication info is free-form: the protocol sets no limit on how
+many entries it holds or how long they are, and what it holds is the peer's
+word. An owner stores each helper's entries and puts them in every share it
+sends, so a helper can make every share as large as its entries. An owner
+should bound them with an `ICommunicationInfoValidator`, set with
+`WithCommunicationInfoValidator` on the builder or
+`SetCommunicationInfoValidator` on the protocol (`null` removes it). It is
+optional: without one, every peer's entries are stored as received.
+
+```csharp
+sealed class NameOnly : ICommunicationInfoValidator
+{
+    public CommunicationInfoVerdict Validate(ReceivedCommunicationInfo received) =>
+        !received.Entries.TryGetValue("name", out var name)
+            ? CommunicationInfoVerdict.Keep(new Dictionary<string, string>())
+            : name.Length > 64
+                ? CommunicationInfoVerdict.Reject("name is too long")
+                : CommunicationInfoVerdict.Keep(new Dictionary<string, string> { ["name"] = name });
+}
+```
+
+`Validate` is called whenever a peer's communication info arrives, before it
+is stored or offered to the application: a `PairRequest` for a contact this
+device created (on arrival and again on accept), a `PairResponse` to a contact
+this device scanned, and an `UpdateChannelInfo` that carries communication
+info (on arrival and again on accept). `ReceivedCommunicationInfo` carries the
+`ChannelId`, the `PeerKind`, the `Origin` (`CommunicationInfoOrigin`) and the
+peer's `Entries`, without the reserved `derec.*` ones. Give the same answer for
+the same input: the call on accept is what the stored record follows.
+
+- `CommunicationInfoVerdict.Keep(entries)` keeps those entries — the ones
+  received, fewer, or shortened ones. They are what the application is shown
+  and what is stored; a `derec.*` key among them is dropped.
+- `CommunicationInfoVerdict.Reject(reason)` refuses the peer. It is answered
+  with status `REJECTED` and `reason` as memo, whatever
+  `WithAutoRespondOnFailure` says, and the refusal is reported with
+  `DeRecCode.CommunicationInfoRejected` (`communication_info_rejected`, 25): as
+  a `PairingRefusedEvent` for a `PairRequest`, as the `DeRecException`
+  `ProcessAsync` throws for a `PairResponse`, and as a `RequestFailedEvent`
+  (or the exception `AcceptAsync` throws) for an `UpdateChannelInfo`, whose
+  stored record is left as it was. The reason reaches the peer, so say what
+  it can change and nothing it should not learn.
+
+A validator that throws, or returns `null`, refuses the peer the same way.
+
 ### Store interfaces
 
 `DeRecProtocolBuilder` requires five application-supplied stores, bundled in a
@@ -1389,7 +1456,7 @@ catch (DeRecException ex) when (ex.Code == DeRecCode.VersionMismatch)
 same thing across categories.
 
 `DeRecException.ChannelId` (`ulong?`) names the channel an error is about:
-set for `ChannelAlreadyPaired`, `ContactInUse`, `FingerprintMismatch` and `RoleMismatch`, and
+set for `ChannelAlreadyPaired`, `ContactInUse`, `CommunicationInfoRejected`, `FingerprintMismatch` and `RoleMismatch`, and
 on a failed `ProcessAsync` (below).
 
 ### When `ProcessAsync` fails
@@ -1517,9 +1584,7 @@ exhaust memory. The decoder parses the vault while it inflates it: a
 payload that is not JSON is refused after its first bytes, and padding is
 not buffered. A payload that is valid JSON still receives the memory its
 largest value claims, and gzip lets a payload claim up to about 1030 times
-its own size. The library sets no limit. When memory runs out, the process is killed by the operating system or aborts inside the native library, with no error and no event. To bound it, configure
-`ParameterRange.MaxShareSize`: a recovery share larger than that is refused before anything is
-decoded, so a vault can claim at most about 1030 times that size.
+its own size. The library sets no limit. When memory runs out, the process is killed by the operating system or aborts inside the native library, with no error and no event. To bound it, cap the size of the messages your transport accepts, as `process` already requires: a share arrives in one message, so a vault can claim at most about 1030 times that cap. A recovering owner's shares grow with its secrets and with every helper's communication info, so choose the cap with that in mind, and let the owner raise it when a recovery needs more.
 
 ### The `derec.*` namespace in `CommunicationInfo` is library-owned
 

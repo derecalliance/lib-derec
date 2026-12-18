@@ -124,4 +124,35 @@ class StoreBindings : public std::enable_shared_from_this<StoreBindings> {
   TransportCallbacks transportCallbacks_{};
 };
 
+/// Bridges an application's `CommunicationInfoValidator` to the C ABI's
+/// `CommunicationInfoValidatorCallbacks`. Runs on the same `JsCallbackBridge`
+/// as the stores of the protocol it is installed on, so a `validate` call
+/// hops to the JavaScript thread and back exactly as a store call does.
+///
+/// The library copies the callback struct but keeps calling through its
+/// `user_data`, so the owning `ProtocolHost` retains every binding it
+/// installs until the handle is freed.
+class CommunicationInfoValidatorBinding
+    : public std::enable_shared_from_this<CommunicationInfoValidatorBinding> {
+ public:
+  /// Null when `validator` is `null` or `undefined`: no validator. A value
+  /// that is not an object is refused via `throwArgumentError`.
+  static std::shared_ptr<CommunicationInfoValidatorBinding> create(
+      facebook::jsi::Runtime& rt, const facebook::jsi::Value& validator,
+      std::shared_ptr<StoreBindings> stores);
+
+  const CommunicationInfoValidatorCallbacks* callbacks() const { return &callbacks_; }
+
+  StoreBindings& stores() const { return *stores_; }
+  const std::shared_ptr<facebook::jsi::Object>& validator() const { return validator_; }
+
+ private:
+  CommunicationInfoValidatorBinding(std::shared_ptr<StoreBindings> stores,
+                                    std::shared_ptr<facebook::jsi::Object> validator);
+
+  std::shared_ptr<StoreBindings> stores_;
+  std::shared_ptr<facebook::jsi::Object> validator_;
+  CommunicationInfoValidatorCallbacks callbacks_{};
+};
+
 }  // namespace derec

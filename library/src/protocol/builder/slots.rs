@@ -123,6 +123,7 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
             replica_id: self.replica_id,
             parameter_range: self.parameter_range,
             max_subshares: self.max_subshares,
+            communication_info_validator: self.communication_info_validator,
         }
     }
 }
@@ -178,6 +179,7 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
             replica_id: self.replica_id,
             parameter_range: self.parameter_range,
             max_subshares: self.max_subshares,
+            communication_info_validator: self.communication_info_validator,
         }
     }
 }
@@ -233,6 +235,7 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
             replica_id: self.replica_id,
             parameter_range: self.parameter_range,
             max_subshares: self.max_subshares,
+            communication_info_validator: self.communication_info_validator,
         }
     }
 }
@@ -291,6 +294,7 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
             replica_id: self.replica_id,
             parameter_range: self.parameter_range,
             max_subshares: self.max_subshares,
+            communication_info_validator: self.communication_info_validator,
         }
     }
 }
@@ -342,6 +346,7 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore>
             replica_id: self.replica_id,
             parameter_range: self.parameter_range,
             max_subshares: self.max_subshares,
+            communication_info_validator: self.communication_info_validator,
         }
     }
 }
@@ -402,6 +407,7 @@ impl<ChannelStore, ShareStore, SecretStore, UserSecretStore, StateStore, Transpo
             replica_id: self.replica_id,
             parameter_range: self.parameter_range,
             max_subshares: self.max_subshares,
+            communication_info_validator: self.communication_info_validator,
         }
     }
 }

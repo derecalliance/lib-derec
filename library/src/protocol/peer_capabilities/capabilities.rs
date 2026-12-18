@@ -57,6 +57,13 @@ impl PeerCapabilities {
         self.version.major >= 1
     }
 
+    /// Whether a pairing with the peer combines the ML-KEM and ECDH shared
+    /// secrets with the ciphertext-binding combiner, as both sides at 1.0 or
+    /// later do. A peer before 1.0 knows only XOR.
+    pub(crate) fn binds_pairing_ciphertexts(&self) -> bool {
+        self.is_1_0_or_later()
+    }
+
     /// Whether the peer, as a replica-group member, leaves as soon as it is
     /// told it is removed. Before 0.1 a member only flags itself and leaves
     /// when a roster that omits it arrives.
@@ -190,6 +197,18 @@ mod tests {
             (DEREC_KEY_ROTATION_KEY, "enabled"),
         ]));
         assert!(!caps.follows_rotation());
+    }
+
+    #[test]
+    fn pairing_binds_the_ciphertexts_from_1_0() {
+        let speaking = |version| PeerCapabilities {
+            version,
+            ..PeerCapabilities::default()
+        };
+        assert!(!PeerCapabilities::default().binds_pairing_ciphertexts());
+        assert!(!speaking(v(0, 1)).binds_pairing_ciphertexts());
+        assert!(speaking(v(1, 0)).binds_pairing_ciphertexts());
+        assert!(speaking(v(1, 1)).binds_pairing_ciphertexts());
     }
 
     #[test]

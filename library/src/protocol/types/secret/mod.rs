@@ -144,10 +144,12 @@
 //! The library sets no limit. When memory runs out, a native process is
 //! killed by the operating system or aborts, with no error and no event;
 //! under WebAssembly the call fails with a trap, after which the instance
-//! must not be used. An application bounds this with
-//! `parameter_range.max_share_size`: a recovery share larger than it is
-//! refused before anything is decoded, so a payload can claim at most about
-//! 1030 times that size.
+//! must not be used. An application bounds this by capping the size of the
+//! messages its transport accepts, as
+//! [`DeRecProtocol::process`](crate::protocol::DeRecProtocol::process)
+//! requires: a share arrives in one message, so a payload can claim at most
+//! about 1030 times that cap. A forged group needs shares from at least two
+//! Helpers.
 //!
 //! # Conformance
 //!

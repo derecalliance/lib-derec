@@ -542,6 +542,7 @@ dependencies = [
  "ml-kem",
  "rand 0.10.5",
  "sha2 0.11.3",
+ "sha3",
  "subtle",
  "thiserror",
  "zeroize",

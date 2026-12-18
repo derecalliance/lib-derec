@@ -3,6 +3,10 @@
 
 //! The pairing protocol's message and key-material types.
 
+// The deprecated legacy responder material is defined, stored and read here;
+// its derives and the enum that carries it use it on purpose.
+#![allow(deprecated)]
+
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize, SerializationError};
 use std::io::{Read, Write};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -76,7 +80,48 @@ pub struct ResponderSecretKeyMaterial {
     /// ECIES secret key. Used to decrypt incoming pairing messages and to derive the
     /// ECDH component of the final shared key.
     pub ecies_secret_key: Vec<u8>,
+    /// The pairing request this material was produced with. Its ML-KEM
+    /// ciphertext and ECIES public key are hashed into the handshake key by
+    /// [`finish_pairing_responder`](super::finish_pairing_responder).
+    #[zeroize(skip)]
+    pub sent_request: PairingRequestMessageMaterial,
 }
+
+/// Responder secret key material stored by a release before the handshake
+/// key bound the ciphertexts: it holds no copy of the request it sent.
+///
+/// Read from a stored [`PairingSecretKeyMaterial::LegacyResponder`], or taken
+/// from current material with [`From`], and consumed by
+/// [`finish_pairing_responder_legacy`](super::finish_pairing_responder_legacy).
+#[deprecated(
+    since = "1.0.0-alpha.6",
+    note = "pairs with peers before protocol version 1.0 through the XOR combiner, which does \
+            not bind the ciphertexts; removed once those versions are no longer supported; \
+            use `ResponderSecretKeyMaterial`"
+)]
+#[derive(CanonicalSerialize, CanonicalDeserialize, Clone, Zeroize, ZeroizeOnDrop)]
+pub struct LegacyResponderSecretKeyMaterial {
+    /// ML-KEM-1024 shared secret established during encapsulation.
+    pub mlkem_shared_secret: [u8; 32],
+    /// ECIES secret key.
+    pub ecies_secret_key: Vec<u8>,
+}
+
+impl From<&ResponderSecretKeyMaterial> for LegacyResponderSecretKeyMaterial {
+    fn from(material: &ResponderSecretKeyMaterial) -> Self {
+        Self {
+            mlkem_shared_secret: material.mlkem_shared_secret,
+            ecies_secret_key: material.ecies_secret_key.clone(),
+        }
+    }
+}
+
+/// Discriminant of [`PairingSecretKeyMaterial::Initiator`].
+const INITIATOR_TAG: u8 = 0;
+/// Discriminant of [`PairingSecretKeyMaterial::LegacyResponder`].
+const LEGACY_RESPONDER_TAG: u8 = 1;
+/// Discriminant of [`PairingSecretKeyMaterial::Responder`].
+const RESPONDER_TAG: u8 = 2;
 
 /// Secret key material for an in-progress pairing session.
 ///
@@ -85,19 +130,32 @@ pub struct ResponderSecretKeyMaterial {
 /// - [`Initiator`](PairingSecretKeyMaterial::Initiator): held by the party that created the
 ///   contact message. Contains an ML-KEM decapsulation key; no shared secret yet.
 /// - [`Responder`](PairingSecretKeyMaterial::Responder): held by the party that replied with
-///   the pairing request. Contains the ML-KEM shared secret; no decapsulation key.
+///   the pairing request. Contains the ML-KEM shared secret and the request it sent; no
+///   decapsulation key.
+/// - [`LegacyResponder`](PairingSecretKeyMaterial::LegacyResponder): responder material
+///   stored by a release before the handshake key bound the ciphertexts. Only read, never
+///   produced.
 ///
-/// Both variants carry an ECIES secret key, accessible via [`ecies_secret_key`](Self::ecies_secret_key).
+/// Every variant carries an ECIES secret key, accessible via [`ecies_secret_key`](Self::ecies_secret_key).
 ///
 /// # Serialization
 ///
 /// Implements [`ark_serialize::CanonicalSerialize`] / [`ark_serialize::CanonicalDeserialize`]
-/// manually. The wire format is a single discriminant byte (`0` = Initiator, `1` = Responder)
-/// followed by the serialized inner struct.
+/// manually. The wire format is a single discriminant byte followed by the
+/// serialized inner struct: `0` for Initiator, `1` for LegacyResponder (the
+/// only responder form earlier releases wrote) and `2` for Responder.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
+#[non_exhaustive]
 pub enum PairingSecretKeyMaterial {
     Initiator(InitiatorSecretKeyMaterial),
     Responder(ResponderSecretKeyMaterial),
+    #[deprecated(
+        since = "1.0.0-alpha.6",
+        note = "pairs with peers before protocol version 1.0 through the XOR combiner, which \
+                does not bind the ciphertexts; removed once those versions are no longer \
+                supported; use `Responder`"
+    )]
+    LegacyResponder(LegacyResponderSecretKeyMaterial),
 }
 
 impl PairingSecretKeyMaterial {
@@ -105,6 +163,7 @@ impl PairingSecretKeyMaterial {
         match self {
             Self::Initiator(m) => &m.ecies_secret_key,
             Self::Responder(m) => &m.ecies_secret_key,
+            Self::LegacyResponder(m) => &m.ecies_secret_key,
         }
     }
 }
@@ -114,6 +173,7 @@ impl ark_serialize::Valid for PairingSecretKeyMaterial {
         match self {
             Self::Initiator(m) => m.check(),
             Self::Responder(m) => m.check(),
+            Self::LegacyResponder(m) => m.check(),
         }
     }
 }
@@ -126,11 +186,15 @@ impl ark_serialize::CanonicalSerialize for PairingSecretKeyMaterial {
     ) -> Result<(), SerializationError> {
         match self {
             Self::Initiator(m) => {
-                0u8.serialize_with_mode(&mut writer, compress)?;
+                INITIATOR_TAG.serialize_with_mode(&mut writer, compress)?;
                 m.serialize_with_mode(writer, compress)
             }
             Self::Responder(m) => {
-                1u8.serialize_with_mode(&mut writer, compress)?;
+                RESPONDER_TAG.serialize_with_mode(&mut writer, compress)?;
+                m.serialize_with_mode(writer, compress)
+            }
+            Self::LegacyResponder(m) => {
+                LEGACY_RESPONDER_TAG.serialize_with_mode(&mut writer, compress)?;
                 m.serialize_with_mode(writer, compress)
             }
         }
@@ -140,6 +204,7 @@ impl ark_serialize::CanonicalSerialize for PairingSecretKeyMaterial {
         1 + match self {
             Self::Initiator(m) => m.serialized_size(compress),
             Self::Responder(m) => m.serialized_size(compress),
+            Self::LegacyResponder(m) => m.serialized_size(compress),
         }
     }
 }
@@ -152,11 +217,16 @@ impl ark_serialize::CanonicalDeserialize for PairingSecretKeyMaterial {
     ) -> Result<Self, SerializationError> {
         let tag = u8::deserialize_with_mode(&mut reader, compress, validate)?;
         match tag {
-            0 => Ok(Self::Initiator(
+            INITIATOR_TAG => Ok(Self::Initiator(
                 InitiatorSecretKeyMaterial::deserialize_with_mode(reader, compress, validate)?,
             )),
-            1 => Ok(Self::Responder(
+            RESPONDER_TAG => Ok(Self::Responder(
                 ResponderSecretKeyMaterial::deserialize_with_mode(reader, compress, validate)?,
+            )),
+            LEGACY_RESPONDER_TAG => Ok(Self::LegacyResponder(
+                LegacyResponderSecretKeyMaterial::deserialize_with_mode(
+                    reader, compress, validate,
+                )?,
             )),
             _ => Err(SerializationError::InvalidData),
         }

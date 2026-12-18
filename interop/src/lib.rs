@@ -20,6 +20,9 @@ pub mod dto;
 #[cfg(any(target_arch = "wasm32", feature = "ffi"))]
 mod events_wire;
 
+#[cfg(any(target_arch = "wasm32", feature = "ffi"))]
+mod communication_info_wire;
+
 // Private: the C ABI is exported by the linker from the `#[unsafe(no_mangle)]
 // extern "C"` items inside, not by Rust visibility, so nothing is gained by
 // making the module path public and it would invite Rust callers onto a

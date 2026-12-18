@@ -197,7 +197,9 @@ const EVENTS = {
     fields: { type: 'required', channel_id: 'required', secrets: 'required' },
     nested: { secrets: DISCOVERED_SECRET },
   },
-  RecoveryShareReceived: { fields: { type: 'required', channel_id: 'required', shares_received: 'required' } },
+  RecoveryShareReceived: {
+    fields: { type: 'required', channel_id: 'required', shares_received: 'required', share_size: 'required' },
+  },
   RecoveryShareRefused: { fields: { type: 'required', channel_id: 'required', version: 'required', ...STATUS_MEMO } },
   RecoveryShareCorrupted: {
     fields: { type: 'required', channel_id: 'required', version: 'required', reason: 'required' },

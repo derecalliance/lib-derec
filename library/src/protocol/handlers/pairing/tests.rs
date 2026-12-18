@@ -3500,7 +3500,14 @@ mod rotated_group_response_tests {
                 }],
             }
         };
-        let produced = response::produce(
+        // A peer before 1.0 combines the pairing secrets by XOR.
+        #[allow(deprecated)]
+        let produce = if peer_advertises {
+            response::produce
+        } else {
+            response::produce_legacy
+        };
+        let produced = produce(
             CONTACT,
             &pair_request,
             &joiner_secret,
@@ -3670,7 +3677,11 @@ mod reserved_entries_in_events_tests {
         let (request, _, _) = request_from_a_helper();
         let local = LocalFixture::new(SECRET_ID);
 
-        let events = on_request(&local.local(), CHANNEL, &request, 0).expect("on_request");
+        let peer_kind = super::super::request_sender_kind(&request).expect("sender kind");
+        let (info, _) =
+            super::super::extract_communication_info(&request.communication_info, peer_kind)
+                .expect("communication info");
+        let events = on_request(&local.local(), CHANNEL, &request, info, 0).expect("on_request");
 
         let [DeRecEvent::ActionRequired { action, .. }] = events.as_slice() else {
             panic!("expected one ActionRequired, got {events:?}");
@@ -3752,6 +3763,386 @@ mod reserved_entries_in_events_tests {
                     "the stored record keeps {key}"
                 );
             }
+        });
+    }
+}
+
+mod communication_info_validator_tests {
+    use crate::Error;
+    use crate::extensions::channel_store::ChannelStoreExt as _;
+    use crate::protocol::builder::DeRecProtocolBuilder;
+    use crate::protocol::tests::{
+        InMemChannelStore, InMemPersistedStateStore, InMemSecretStore, InMemShareStore,
+        InMemUserSecretStore, RecordingTransport, run_async,
+    };
+    use crate::protocol::types::{HelperChannel, HelperFilter, Target};
+    use crate::protocol::utils::reserved_keys::is_reserved_key;
+    use crate::protocol::{
+        Action, AutoAcceptPolicy, CommunicationInfoFuture, CommunicationInfoOrigin,
+        CommunicationInfoRejected, DeRecCommunicationInfoValidator, DeRecEvent, DeRecFlow,
+        DeRecProtocol, ReceivedCommunicationInfo,
+    };
+    use derec_proto::{ContactMode, SenderKind, StatusEnum};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    const SECRET_ID: u64 = 0x25;
+
+    type Device = DeRecProtocol<
+        InMemChannelStore,
+        InMemShareStore,
+        InMemSecretStore,
+        InMemUserSecretStore,
+        InMemPersistedStateStore,
+        RecordingTransport,
+    >;
+
+    type Calls = Arc<Mutex<Vec<ReceivedCommunicationInfo>>>;
+
+    /// Keeps the `name` entry alone and records every call.
+    struct KeepName(Calls);
+
+    impl DeRecCommunicationInfoValidator for KeepName {
+        fn validate(&self, received: ReceivedCommunicationInfo) -> CommunicationInfoFuture<'_> {
+            self.0.lock().unwrap().push(received.clone());
+            let kept = received
+                .entries
+                .into_iter()
+                .filter(|(k, _)| k == "name")
+                .chain([("derec.min_protocol_version".to_owned(), "9.9".to_owned())])
+                .collect();
+            Box::pin(async move { Ok(kept) })
+        }
+    }
+
+    /// Refuses every peer.
+    struct RefuseAll;
+
+    const REASON: &str = "name is too long";
+
+    impl DeRecCommunicationInfoValidator for RefuseAll {
+        fn validate(&self, _: ReceivedCommunicationInfo) -> CommunicationInfoFuture<'_> {
+            Box::pin(async move { Err(CommunicationInfoRejected::new(REASON)) })
+        }
+    }
+
+    fn device(uri: &str, name: &str) -> Device {
+        DeRecProtocolBuilder::new(SECRET_ID)
+            .with_channel_store(InMemChannelStore::default())
+            .with_share_store(InMemShareStore::default())
+            .with_secret_store(InMemSecretStore::default())
+            .with_user_secret_store(InMemUserSecretStore::default())
+            .with_transport(RecordingTransport::default())
+            .with_state_store(InMemPersistedStateStore::default())
+            .with_own_transports([uri])
+            .with_auto_accept(AutoAcceptPolicy::all())
+            .with_sharing_after_pairing(false)
+            .with_communication_info(HashMap::from([
+                ("name".to_owned(), name.to_owned()),
+                ("bio".to_owned(), "x".repeat(4096)),
+            ]))
+            .build()
+            .expect("device builds")
+    }
+
+    /// Hand every envelope `from` sent so far to `to`, and return what each
+    /// `process` call gave.
+    async fn deliver(from: &Device, to: &mut Device) -> Vec<crate::Result<Vec<DeRecEvent>>> {
+        let envelopes = from.transport.sent_envelopes();
+        from.transport.clear();
+        let mut results = Vec::new();
+        for envelope in envelopes {
+            results.push(to.process(&envelope).await.map_err(|e| e.source));
+        }
+        results
+    }
+
+    /// Alice (owner) scans Bob's (helper) contact; returns after Bob's
+    /// `PairRequest` handling, with Bob's response still in his outbox.
+    async fn scan(alice: &mut Device, bob: &mut Device) -> Vec<crate::Result<Vec<DeRecEvent>>> {
+        let contact = bob
+            .create_contact(None, ContactMode::InlineKeys, None)
+            .await
+            .expect("contact");
+        alice
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Owner,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("scan");
+        deliver(alice, bob).await
+    }
+
+    async fn only_peer(device: &Device) -> Option<HelperChannel> {
+        let mut peers = device
+            .channel_store
+            .helpers_matching(SECRET_ID, HelperFilter::default())
+            .await
+            .expect("list");
+        assert!(peers.len() <= 1, "{peers:?}");
+        peers.pop()
+    }
+
+    fn free_form(info: &HashMap<String, String>) -> HashMap<String, String> {
+        info.iter()
+            .filter(|(k, _)| !is_reserved_key(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
+    fn named(name: &str) -> HashMap<String, String> {
+        HashMap::from([("name".to_owned(), name.to_owned())])
+    }
+
+    /// The creator of the contact judges the scanner's entries when the
+    /// `PairRequest` arrives and again when it is accepted, and stores what
+    /// its validator kept; a reserved key in the answer is dropped.
+    #[test]
+    fn a_pair_request_is_stored_as_the_validator_left_it() {
+        run_async(async {
+            let calls = Calls::default();
+            let mut alice = device("https://alice.example", "Alice");
+            let mut bob = device("https://bob.example", "Bob");
+            bob.set_communication_info_validator(Some(Box::new(KeepName(calls.clone()))));
+
+            for result in scan(&mut alice, &mut bob).await {
+                result.expect("Bob accepts");
+            }
+
+            let stored = only_peer(&bob).await.expect("Bob keeps Alice");
+            assert_eq!(free_form(&stored.communication_info), named("Alice"));
+            assert_ne!(
+                stored
+                    .communication_info
+                    .get("derec.min_protocol_version")
+                    .map(String::as_str),
+                Some("9.9"),
+                "a reserved key the validator returns is dropped"
+            );
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 2, "judged on arrival and on accept");
+            for call in calls.iter() {
+                assert_eq!(call.origin, CommunicationInfoOrigin::PairRequest);
+                assert_eq!(call.peer_kind, SenderKind::Owner);
+                assert_eq!(call.entries.get("bio").map(String::len), Some(4096));
+                assert!(!call.entries.keys().any(|k| is_reserved_key(k)));
+            }
+        });
+    }
+
+    /// Without auto-accept, the action the application is asked to decide
+    /// shows the entries as the validator left them, for a pairing and for
+    /// an update alike.
+    #[test]
+    fn the_application_is_shown_what_the_validator_left() {
+        run_async(async {
+            let calls = Calls::default();
+            let mut alice = device("https://alice.example", "Alice");
+            let mut bob = device("https://bob.example", "Bob");
+            bob.auto_accept = AutoAcceptPolicy::default();
+            bob.set_communication_info_validator(Some(Box::new(KeepName(calls.clone()))));
+
+            let results = scan(&mut alice, &mut bob).await;
+            let [Ok(events)] = results.as_slice() else {
+                panic!("got {results:?}");
+            };
+            let action = events
+                .iter()
+                .find_map(|e| match e {
+                    DeRecEvent::ActionRequired { action, .. } => Some(action.clone()),
+                    _ => None,
+                })
+                .expect("ActionRequired");
+            let Action::Pairing {
+                peer_communication_info,
+                ..
+            } = action.action()
+            else {
+                panic!("expected a pairing action");
+            };
+            assert_eq!(peer_communication_info, &named("Alice"));
+            bob.accept(action).await.expect("accept");
+            deliver(&bob, &mut alice).await;
+
+            update_name(&mut alice, &mut bob, "Alice B.").await;
+            let pending = bob.transport.sent_envelopes();
+            assert!(
+                pending.is_empty(),
+                "nothing answered before the app decides"
+            );
+            alice
+                .start(DeRecFlow::UpdateChannelInfo {
+                    target: Target::All,
+                    communication_info: Some(HashMap::from([
+                        ("name".to_owned(), "Alice C.".to_owned()),
+                        ("bio".to_owned(), "z".repeat(4096)),
+                    ])),
+                    own_transports: Vec::new(),
+                })
+                .await
+                .expect("update");
+            let results = deliver(&alice, &mut bob).await;
+            let shown = results
+                .iter()
+                .flat_map(|r| r.as_ref().expect("handled"))
+                .find_map(|e| match e {
+                    DeRecEvent::ActionRequired { action, .. } => {
+                        action.updated_communication_info()
+                    }
+                    _ => None,
+                })
+                .expect("an update action");
+            assert_eq!(free_form(&shown), named("Alice C."));
+        });
+    }
+
+    /// The scanner judges the creator's entries before storing the peer.
+    #[test]
+    fn a_pair_response_is_stored_as_the_validator_left_it() {
+        run_async(async {
+            let calls = Calls::default();
+            let mut alice = device("https://alice.example", "Alice");
+            let mut bob = device("https://bob.example", "Bob");
+            alice.set_communication_info_validator(Some(Box::new(KeepName(calls.clone()))));
+
+            scan(&mut alice, &mut bob).await;
+            for result in deliver(&bob, &mut alice).await {
+                result.expect("Alice completes the pairing");
+            }
+
+            let stored = only_peer(&alice).await.expect("Alice keeps Bob");
+            assert_eq!(free_form(&stored.communication_info), named("Bob"));
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].origin, CommunicationInfoOrigin::PairResponse);
+            assert_eq!(calls[0].peer_kind, SenderKind::Helper);
+        });
+    }
+
+    /// A refused `PairRequest` is answered with `REJECTED` and the
+    /// validator's reason, and no record of the peer is kept.
+    #[test]
+    fn a_refused_pair_request_is_answered_and_not_stored() {
+        run_async(async {
+            let mut alice = device("https://alice.example", "Alice");
+            let mut bob = device("https://bob.example", "Bob");
+            bob.set_communication_info_validator(Some(Box::new(RefuseAll)));
+
+            let results = scan(&mut alice, &mut bob).await;
+
+            let [Ok(events)] = results.as_slice() else {
+                panic!("expected one handled request, got {results:?}");
+            };
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    DeRecEvent::PairingRefused { status, memo, error_code, .. }
+                        if *status == StatusEnum::Rejected as i32
+                            && memo == REASON
+                            && error_code == "communication_info_rejected"
+                )),
+                "got {events:?}"
+            );
+            assert!(only_peer(&bob).await.is_none());
+            assert_eq!(
+                bob.transport.sent_envelopes().len(),
+                1,
+                "the refusal is sent"
+            );
+        });
+    }
+
+    /// A refused `PairResponse` abandons the pairing and tells the peer to
+    /// drop its side, with the validator's reason as memo.
+    #[test]
+    fn a_refused_pair_response_abandons_the_pairing() {
+        run_async(async {
+            let mut alice = device("https://alice.example", "Alice");
+            let mut bob = device("https://bob.example", "Bob");
+            alice.set_communication_info_validator(Some(Box::new(RefuseAll)));
+
+            scan(&mut alice, &mut bob).await;
+            let results = deliver(&bob, &mut alice).await;
+
+            assert!(
+                matches!(
+                    results.as_slice(),
+                    [Err(Error::CommunicationInfoRejected { reason, .. })] if reason == REASON
+                ),
+                "got {results:?}"
+            );
+            assert!(only_peer(&alice).await.is_none());
+            assert_eq!(
+                alice.transport.sent_envelopes().len(),
+                1,
+                "the unpair is sent"
+            );
+            for result in deliver(&alice, &mut bob).await {
+                result.expect("Bob handles the unpair");
+            }
+            assert!(only_peer(&bob).await.is_none(), "Bob drops his side");
+        });
+    }
+
+    async fn paired() -> (Device, Device) {
+        let mut alice = device("https://alice.example", "Alice");
+        let mut bob = device("https://bob.example", "Bob");
+        scan(&mut alice, &mut bob).await;
+        deliver(&bob, &mut alice).await;
+        (alice, bob)
+    }
+
+    async fn update_name(alice: &mut Device, bob: &mut Device, name: &str) {
+        let mut info = named(name);
+        info.insert("bio".to_owned(), "y".repeat(4096));
+        alice
+            .start(DeRecFlow::UpdateChannelInfo {
+                target: Target::All,
+                communication_info: Some(info),
+                own_transports: Vec::new(),
+            })
+            .await
+            .expect("update");
+        let _ = deliver(alice, bob).await;
+    }
+
+    /// An `UpdateChannelInfo` is stored as the validator left it.
+    #[test]
+    fn an_update_is_stored_as_the_validator_left_it() {
+        run_async(async {
+            let calls = Calls::default();
+            let (mut alice, mut bob) = paired().await;
+            bob.set_communication_info_validator(Some(Box::new(KeepName(calls.clone()))));
+
+            update_name(&mut alice, &mut bob, "Alice B.").await;
+
+            let stored = only_peer(&bob).await.expect("Bob keeps Alice");
+            assert_eq!(free_form(&stored.communication_info), named("Alice B."));
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 2, "judged on arrival and on accept");
+            assert!(
+                calls
+                    .iter()
+                    .all(|c| c.origin == CommunicationInfoOrigin::UpdateChannelInfo
+                        && c.peer_kind == SenderKind::Owner)
+            );
+        });
+    }
+
+    /// A refused `UpdateChannelInfo` leaves the stored record as it was.
+    #[test]
+    fn a_refused_update_leaves_the_record_as_it_was() {
+        run_async(async {
+            let (mut alice, mut bob) = paired().await;
+            let before = only_peer(&bob).await.expect("Bob keeps Alice");
+            bob.set_communication_info_validator(Some(Box::new(RefuseAll)));
+
+            update_name(&mut alice, &mut bob, "Mallory").await;
+
+            let after = only_peer(&bob).await.expect("Bob keeps Alice");
+            assert_eq!(after.communication_info, before.communication_info);
         });
     }
 }

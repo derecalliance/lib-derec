@@ -39,22 +39,29 @@ fn on_request_rejects_scheme_mismatched_transport_protocol() {
         timestamp: Some(current_timestamp()),
     };
 
-    let result = on_request(
-        &Exchange {
-            channel_id,
-            key: &ChannelKey::new(0, (shared_key).clone()),
-            trace_id: 0,
-            obligation: None,
-        },
-        request,
-    );
+    run_async(async {
+        let mut rig = StoreRig::new();
+        let lf = LocalFixture::new(1);
+        let result = on_request(
+            &mut rig.stores(),
+            &lf.local(),
+            &Exchange {
+                channel_id,
+                key: &ChannelKey::new(0, (shared_key).clone()),
+                trace_id: 0,
+                obligation: None,
+            },
+            request,
+        )
+        .await;
 
-    assert!(matches!(
-        result,
-        Err(Error::Transport(
-            TransportValidationError::SchemeMismatch { .. }
-        ))
-    ));
+        assert!(matches!(
+            result,
+            Err(Error::Transport(
+                TransportValidationError::SchemeMismatch { .. }
+            ))
+        ));
+    });
 }
 
 /// Which transports this device serves has no bearing on where a peer

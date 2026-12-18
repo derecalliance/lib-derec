@@ -150,7 +150,20 @@
 #define DEREC_CODE_FINISH_PAIRING_INITIATOR 22
 
 #define DEREC_CODE_FINISH_PAIRING_RESPONDER 23
+
+/**
+ * `start(Pairing)` was given a contact whose `channel_id` is the one this
+ * device's own unfinished contact uses; nothing is written or sent. Ask the
+ * peer for a fresh contact. `DEREC_CATEGORY_INVALID_INPUT`.
+ */
 #define DEREC_CODE_CONTACT_IN_USE 24
+
+/**
+ * The application's communication-info validator refused what a peer sent;
+ * the peer was told so with status `REJECTED` and the validator's reason.
+ * `DEREC_CATEGORY_INVALID_INPUT`.
+ */
+#define DEREC_CODE_COMMUNICATION_INFO_REJECTED 25
 
 #define DEREC_CODE_EMPTY_TRANSPORT_URI 40
 
@@ -1095,6 +1108,36 @@ typedef struct TransportCallbacks {
                   size_t len);
 } TransportCallbacks;
 
+/**
+ * Caller-supplied callbacks for a `DeRecCommunicationInfoValidator`.
+ *
+ * Installed with
+ * [`derec_protocol_set_communication_info_validator`](crate::ffi::protocol::handle::config::derec_protocol_set_communication_info_validator).
+ */
+typedef struct CommunicationInfoValidatorCallbacks {
+  void *user_data;
+  /**
+   * Judge a peer's communication info.
+   *
+   * `received` is the UTF-8 JSON object `{ "channel_id": "<u64>",
+   * "peer_kind": <i32>, "origin": "pair_request" | "pair_response" |
+   * "update_channel_info", "entries": { … } }`. Write the answer into
+   * `out_ptr`/`out_len` as UTF-8 JSON: `{ "entries": { … } }` to keep
+   * those entries, or `{ "rejected": "<reason>" }` to refuse the peer, and
+   * return `0`. A non-zero return, or any other answer, refuses the peer:
+   * the library cannot tell which entries were meant to be kept.
+   */
+  int32_t (*validate)(void *user_data,
+                      const uint8_t *received_ptr,
+                      size_t received_len,
+                      uint8_t **out_ptr,
+                      size_t *out_len);
+  /**
+   * Release a buffer `validate` wrote.
+   */
+  void (*free_buffer)(void *user_data, uint8_t *ptr, size_t len);
+} CommunicationInfoValidatorCallbacks;
+
 typedef struct DeRecProtocolVersion {
   uint32_t major;
   uint32_t minor;
@@ -1699,6 +1742,11 @@ struct ExtractPairRequestResult extract_pair_request(const uint8_t *request_ptr,
  * parameter range; otherwise it must be serialized
  * [`derec_proto::ParameterRange`] proto bytes.
  *
+ * The handshake key combines the ML-KEM and ECDH shared secrets by binding
+ * the ciphertexts; answer a requester that speaks a protocol version before
+ * 1.0 with [`produce_pair_response_message_legacy`]. See
+ * [`derec_library::primitives::pairing::response::produce`].
+ *
  * # Safety
  *
  * Non-null input pointers must point to the corresponding readable byte ranges.
@@ -1713,6 +1761,30 @@ struct ProducePairResponseMessageResult produce_pair_response_message(uint64_t c
                                                                       const uint8_t *parameter_range_ptr,
                                                                       size_t parameter_range_len,
                                                                       uint32_t unsafe_connection);
+
+/**
+ * [`produce_pair_response_message`] for a requester that speaks a protocol
+ * version before 1.0: the handshake key is the ML-KEM shared secret XOR the
+ * ECDH shared secret, the only combiner those versions know.
+ *
+ * Deprecated: removed once protocol versions before 1.0 are no longer
+ * supported. See
+ * [`derec_library::primitives::pairing::response::produce_legacy`].
+ *
+ * # Safety
+ *
+ * Non-null input pointers must point to the corresponding readable byte ranges.
+ */
+struct ProducePairResponseMessageResult produce_pair_response_message_legacy(uint64_t channel_id,
+                                                                             const uint8_t *request_proto_ptr,
+                                                                             size_t request_proto_len,
+                                                                             const uint8_t *secret_key_material_ptr,
+                                                                             size_t secret_key_material_len,
+                                                                             const uint8_t *communication_info_ptr,
+                                                                             size_t communication_info_len,
+                                                                             const uint8_t *parameter_range_ptr,
+                                                                             size_t parameter_range_len,
+                                                                             uint32_t unsafe_connection);
 
 /**
  * # Safety
@@ -1732,6 +1804,10 @@ struct ExtractPairResponseResult extract_pair_response(const uint8_t *response_p
  * range; otherwise it must be serialized [`derec_proto::ParameterRange`]
  * proto bytes. See [`derec_library::primitives::pairing::response::process`].
  *
+ * The handshake key combines the ML-KEM and ECDH shared secrets by binding
+ * the ciphertexts; finish a pairing with a contact creator that speaks a
+ * protocol version before 1.0 with [`process_pair_response_message_legacy`].
+ *
  * # Safety
  *
  * Non-null input pointers must point to the corresponding readable byte ranges.
@@ -1744,6 +1820,28 @@ struct ProcessPairResponseMessageResult process_pair_response_message(const uint
                                                                       size_t secret_key_material_len,
                                                                       const uint8_t *parameter_range_ptr,
                                                                       size_t parameter_range_len);
+
+/**
+ * [`process_pair_response_message`] for a contact creator that speaks a
+ * protocol version before 1.0: the handshake key is the ML-KEM shared secret
+ * XOR the ECDH shared secret, the only combiner those versions know.
+ *
+ * Deprecated: removed once protocol versions before 1.0 are no longer
+ * supported. See
+ * [`derec_library::primitives::pairing::response::process_legacy`].
+ *
+ * # Safety
+ *
+ * Non-null input pointers must point to the corresponding readable byte ranges.
+ */
+struct ProcessPairResponseMessageResult process_pair_response_message_legacy(const uint8_t *contact_message_ptr,
+                                                                             size_t contact_message_len,
+                                                                             const uint8_t *response_proto_ptr,
+                                                                             size_t response_proto_len,
+                                                                             const uint8_t *secret_key_material_ptr,
+                                                                             size_t secret_key_material_len,
+                                                                             const uint8_t *parameter_range_ptr,
+                                                                             size_t parameter_range_len);
 
 /**
  * Builds a plaintext `PrePairRequestMessage` envelope. Used by the scanner
@@ -1874,7 +1972,7 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  * parameters. Scalar configuration is bundled into a single JSON
  * buffer; `communication_info` travels either in that JSON or as a
  * separate proto-encoded `CommunicationInfo` buffer; the 6 store/transport callback structs
- * are still passed as individual pointers, since purego marshals
+ * and the optional communication-info validator are still passed as individual pointers, since purego marshals
  * pointer-sized arguments natively.
  *
  * `config_json` is a JSON object holding `secret_id` plus the canonical
@@ -1990,10 +2088,14 @@ struct ProcessPrePairResponseMessageResult process_pre_pair_response_message(con
  *   bytes.
  * - `communication_info_ptr` must be valid for reads of
  *   `communication_info_len` bytes when the length is non-zero.
- * - Each of the 6 callback pointers is null, or valid for reads of its
- *   pointee struct and outliving the returned handle. A null one is
- *   refused with `DEREC_CODE_INVALID_INPUT`, naming the missing store or
- *   transport.
+ * - Each of the 6 store and transport callback pointers is null, or valid
+ *   for reads of its pointee struct and outliving the returned handle. A
+ *   null one is refused with `DEREC_CODE_INVALID_INPUT`, naming the missing
+ *   store or transport.
+ * - `communication_info_validator_cb` is null for no validator, or valid
+ *   for reads of its pointee struct, whose `user_data` outlives the
+ *   returned handle; see
+ *   [`derec_protocol_set_communication_info_validator`](config::derec_protocol_set_communication_info_validator).
  * - The caller must invoke [`derec_protocol_free`] exactly once to
  *   release the returned handle.
  */
@@ -2006,7 +2108,8 @@ struct DeRecProtocolNewResult derec_protocol_new(const uint8_t *config_json_ptr,
                                                  const struct ShareStoreCallbacks *share_store_cb,
                                                  const struct UserSecretStoreCallbacks *user_secret_store_cb,
                                                  const struct StateStoreCallbacks *state_store_cb,
-                                                 const struct TransportCallbacks *transport_cb);
+                                                 const struct TransportCallbacks *transport_cb,
+                                                 const struct CommunicationInfoValidatorCallbacks *communication_info_validator_cb);
 
 /**
  * Release a handle previously returned by [`derec_protocol_new`].
@@ -2049,6 +2152,26 @@ void derec_protocol_free(struct DeRecProtocolHandle *handle);
 struct DeRecError derec_protocol_set_communication_info(struct DeRecProtocolHandle *handle,
                                                         const uint8_t *info_json_ptr,
                                                         size_t info_json_len);
+
+/**
+ * Install, replace or, with a null `callbacks`, remove the check on the
+ * communication info every peer sends. See
+ * [`CommunicationInfoValidatorCallbacks`] for the JSON it is given and
+ * answers, and
+ * [`derec_library::protocol::DeRecCommunicationInfoValidator`] for when it is
+ * called and what its answer does.
+ *
+ * # Safety
+ *
+ * `handle` must be a valid pointer returned by
+ * [`super::derec_protocol_new`]. `callbacks` is null, or valid for reads of
+ * a [`CommunicationInfoValidatorCallbacks`]; it is copied, and its
+ * `user_data` must stay valid until the validator is replaced, removed or
+ * the handle freed. Concurrent calls on the same handle from different
+ * threads are safe: the handle's internal mutex serializes them.
+ */
+struct DeRecError derec_protocol_set_communication_info_validator(struct DeRecProtocolHandle *handle,
+                                                                  const struct CommunicationInfoValidatorCallbacks *callbacks);
 
 /**
  * Replace every endpoint this node advertises, in preference order.

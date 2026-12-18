@@ -106,6 +106,14 @@ static void nonStringArgumentsAreRefused() {
 static void nonBooleanArgumentsAreRefused() {
   expectArgumentError(
       "host.produce_pair_response_message(1, null, null, null, null, 1)");
+  expectArgumentError(
+      "host.produce_pair_response_message_legacy(1, null, null, null, null, 1)");
+}
+
+static void legacyPairResponseTwinsAreBound() {
+  expectArgumentError("host.produce_pair_response_message_legacy(1, null, null, null, null)");
+  expectArgumentError("host.process_pair_response_message_legacy(null, null, null)");
+  expectArgumentError("host.process_pair_response_message_legacy('x', null, null, null)");
 }
 
 int main() {
@@ -120,5 +128,6 @@ int main() {
                       typedArraysAndArrayBuffersAreAccepted);
   derec::testing::run("nonStringArgumentsAreRefused", nonStringArgumentsAreRefused);
   derec::testing::run("nonBooleanArgumentsAreRefused", nonBooleanArgumentsAreRefused);
+  derec::testing::run("legacyPairResponseTwinsAreBound", legacyPairResponseTwinsAreBound);
   return derec::testing::summary();
 }

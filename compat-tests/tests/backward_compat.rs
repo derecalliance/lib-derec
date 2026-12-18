@@ -227,8 +227,12 @@ macro_rules! builder_exchanges {
 }
 
 /// Every pairing leg. `$a` creates the contact and answers; `$b` scans it.
+/// `$a` creates the contact and answers through `$produce`; `$b` scans it and
+/// finishes through `$process`. A release before 1.0 combines the pairing
+/// secrets by XOR only, so this build's side of a pairing with it uses the
+/// legacy functions.
 macro_rules! pairing_exchanges {
-    ($a:ident, $ap:ident, $b:ident, $bp:ident) => {{
+    ($a:ident, $ap:ident, $produce:ident, $b:ident, $bp:ident, $process:ident) => {{
         let a_channel = $a::types::ChannelId(CHANNEL);
         let a_endpoint = vec![$ap::TransportProtocol {
             uri: "https://a.example/derec".to_owned(),
@@ -268,7 +272,8 @@ macro_rules! pairing_exchanges {
         )
         .expect("pair request opens")
         .request;
-        let response = $a::primitives::pairing::response::produce(
+        #[allow(deprecated)]
+        let response = $a::primitives::pairing::response::$produce(
             a_channel,
             &received,
             &a_secret,
@@ -283,7 +288,8 @@ macro_rules! pairing_exchanges {
         )
         .expect("pair response opens")
         .response;
-        let paired = $b::primitives::pairing::response::process(
+        #[allow(deprecated)]
+        let paired = $b::primitives::pairing::response::$process(
             &request.initiator_contact_message,
             &answered,
             &request.secret_key,
@@ -487,12 +493,26 @@ macro_rules! compat_with {
 
             #[test]
             fn a_device_on_the_release_pairs_with_a_contact_from_here() {
-                pairing_exchanges!(current, current_proto, old, old_proto);
+                pairing_exchanges!(
+                    current,
+                    current_proto,
+                    produce_legacy,
+                    old,
+                    old_proto,
+                    process
+                );
             }
 
             #[test]
             fn a_device_here_pairs_with_a_contact_from_the_release() {
-                pairing_exchanges!(old, old_proto, current, current_proto);
+                pairing_exchanges!(
+                    old,
+                    old_proto,
+                    produce,
+                    current,
+                    current_proto,
+                    process_legacy
+                );
             }
 
             /// A request from the release reaches the protocol while the

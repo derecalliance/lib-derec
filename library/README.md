@@ -451,6 +451,7 @@ Optional setters have defaults:
 | `with_timeouts(timeouts)` | see [Timeouts](#timeouts) | Every waiting period in one call; unspecified fields keep their default. `inbound_message` 300s is the staleness/replay window, `sharing_round` and `unpair_ack` 60s are liveness budgets, `pairing` 30s is how old a contact or pairing request may be (see [Pairing lifetime](#pairing-lifetime)), `expired_channels` `Enabled { 300 }` sweeps channels awaiting fingerprint confirmation. |
 | `with_unsafe_connection(bool)` | `false` | Accept plaintext `http://` and `grpc://` endpoints. **Development only.** Loopback is accepted for your own endpoint regardless; see [Transport endpoints and plaintext](#transport-endpoints-and-plaintext). |
 | `with_communication_info(map)` | empty | Key-value identity metadata embedded in pairing messages. |
+| `with_communication_info_validator(v)` | unset | The application's check on the communication info every peer sends: keep it, trim it, or refuse the peer. Also settable at run time with `set_communication_info_validator`. See [Checking a peer's communication info](#checking-a-peers-communication-info). |
 | `with_replica_id(id)` | unset | This device's replica identity. Required for any replica-mode pairing; application-assigned and rejected if `0`. |
 | `with_auto_accept(policy)` | every flow off | Per-flow opt-in to auto-accepting inbound requests instead of surfacing `ActionRequired`. Read the per-flow caveats before enabling — several are state-changing. |
 | `with_parameter_range(range)` | unset | Advertised protocol parameter bounds, checked for overlap at pairing time. A helper also enforces its own `minShareSize`/`maxShareSize` on every inbound share (see [Helper-side admission control](#helper-side-admission-control)). |
@@ -616,8 +617,9 @@ before any target-level events are emitted.
   still an error from `process`. See
   [Which versions to verify](#which-versions-to-verify).
 - `SecretsDiscovered { channel_id, secrets }`
-- `RecoveryShareReceived { channel_id, shares_received }` — a helper's
-  share was collected. A recovery reconstructs nothing until every helper it
+- `RecoveryShareReceived { channel_id, shares_received, share_size }` — a
+  helper's share was collected; `share_size` is its size in bytes (see
+  [Shares grow, and recovery sets no size limit](#shares-grow-and-recovery-sets-no-size-limit)). A recovery reconstructs nothing until every helper it
   asked has answered, or `timeouts.get_share_response_secs` has passed since
   the requests went out (each silent helper is then reported as
   `RecoverSecretFailed { …, reason: RecoverFailureReason::TimedOut }`). It
@@ -653,8 +655,7 @@ before any target-level events are emitted.
 - `RecoveryShareCorrupted { channel_id, version, reason }` — a helper
   answered with a share that cannot be part of the secret. `reason` is a
   `CorruptionReason`: `Malformed` (no decodable share for the requested
-  secret and version, or a share bigger than this device's own configured
-  `max_share_size`, rejected before it is even parsed) or `InvalidProof`
+  secret and version) or `InvalidProof`
   (the share fails its own Merkle proof, e.g. a tampered value), both
   reported as the share arrives; or `Forged` (its group reconstructs under
   one key, but not to a secret, or a single share reconstructs alone —
@@ -1799,6 +1800,7 @@ treated as the newer version.
 
 | Behaviour | Toward a peer below 1.0 |
 |---|---|
+| Pairing handshake key | The ML-KEM and ECDH shared secrets are combined by XOR, the only combiner such a peer knows, instead of the ciphertext-binding hash; see [The pairing handshake combiner](#the-pairing-handshake-combiner). |
 | Key rotation | No channel such a device holds advances; see [Key rotation](#key-rotation). A replica below 1.0 is refused at pairing (`INCOMPATIBLE_KEY_ROTATION`, `16`) once any channel key has moved past epoch 0, judged when its request arrives and again when it is accepted. |
 | Linked unpair | Refused locally with `Error::UnsupportedByPeer { feature: "linked_unpair", .. }` (code `19`); nothing is sent. |
 | Unpair `channelId` | `0` from an older peer means the channel the message arrived on. |
@@ -2030,6 +2032,69 @@ so implementations need no internal synchronization:
 Each trait's rustdoc states its contract, idempotency expectations, and the
 security classification of the data it holds (`DeRecSecretStore` content is
 keychain-grade; the others need durable storage only).
+
+One more trait is optional:
+[`DeRecCommunicationInfoValidator`](https://docs.rs/derec-library/latest/derec_library/protocol/trait.DeRecCommunicationInfoValidator.html);
+see [Checking a peer's communication info](#checking-a-peers-communication-info).
+
+### Checking a peer's communication info
+
+A peer's `communication_info` is free-form, and the protocol sets no limit on
+how many entries it holds or how long they are. An owner stores each helper's
+entries and puts them in the vault that every share carries, so one helper's
+entries make every helper's share larger. A validator is how an application
+holds peers to its own rules: which keys it keeps, and how long they may be.
+
+```rust,ignore
+use derec_library::protocol::{
+    CommunicationInfoFuture, CommunicationInfoRejected, DeRecCommunicationInfoValidator,
+    ReceivedCommunicationInfo,
+};
+
+struct NameOnly;
+
+impl DeRecCommunicationInfoValidator for NameOnly {
+    fn validate(&self, received: ReceivedCommunicationInfo) -> CommunicationInfoFuture<'_> {
+        let verdict = match received.entries.get("name") {
+            Some(name) if name.len() > 64 => Err(CommunicationInfoRejected::new("name is too long")),
+            name => Ok(name.map(|n| [("name".to_owned(), n.clone())].into()).unwrap_or_default()),
+        };
+        Box::pin(std::future::ready(verdict))
+    }
+}
+
+let protocol = DeRecProtocolBuilder::new(secret_id)
+    // ...stores, transport, endpoints...
+    .with_communication_info_validator(NameOnly)
+    .build()?;
+```
+
+- **When it is called.** Whenever a peer's communication info arrives, before
+  it is stored or offered to the application: a `PairRequest` for a contact
+  this device created (on arrival and again on accept), a `PairResponse` to a
+  contact it scanned, and an `UpdateChannelInfo` that carries communication
+  info (on arrival and again on accept). `received` says which
+  (`origin`), on which channel, and the role the peer pairs as.
+- **What it is given.** The peer's free-form entries. The reserved `derec.*`
+  entries are the library's and are not included; a reserved key in the
+  answer is dropped.
+- **Keeping entries.** What `validate` returns is what the application is
+  shown (`Action::Pairing`'s `peer_communication_info`,
+  `PendingAction::updated_communication_info`) and what is stored.
+- **Refusing the peer.** An `Err` is answered with status `REJECTED` and the
+  reason as memo, whatever `auto_respond_on_failure` says: the validator is
+  already the application's decision. The reason reaches the peer, so say
+  what it can change. A refused `PairRequest` is reported as `PairingRefused`;
+  a refused `PairResponse` fails `process` with
+  `Error::CommunicationInfoRejected` and asks the peer to drop its side; a
+  refused update is reported as an answered `RequestFailed` and leaves the
+  stored record as it was. All three carry the error code
+  `communication_info_rejected` (25) and the channel.
+- **Without one,** every peer's entries are stored as received.
+
+What is already stored is not judged again when a validator is set. The
+owner can still trim a helper's entries when it restores: see
+[Shares grow, and recovery sets no size limit](#shares-grow-and-recovery-sets-no-size-limit).
 
 ### Share store: `secret_id` is the partition, not `Share::secret_id`
 
@@ -2575,6 +2640,14 @@ record to that value and route all future traffic on it. Because the new id
 travels encrypted, a passive observer who only saw the pre-rekey traffic
 cannot link the long-running channel back to its pairing-time id.
 
+`response::produce` and `response::process` combine the ML-KEM and ECDH
+shared secrets with the ciphertext-binding hash every 1.0 device uses. A
+peer before 1.0 combines them by XOR only: pair with it through the
+deprecated `response::produce_legacy` and `response::process_legacy`, which
+take the same arguments. Both sides must use the same combiner; a pairing
+that mixes them fails the requester's channel-id check with
+`PairingError::ProtocolViolation`. The protocol layer chooses on its own.
+
 #### `InlineKeys` flow
 
 ```rust,ignore
@@ -2874,12 +2947,12 @@ every paired helper for its share and `process` tries to reconstruct as each
 one arrives. A corrupted share is reported per helper and set aside rather
 than allowed to block the recovery:
 
-- On arrival, each share is checked on its own: if a `max_share_size` is
-  configured and the share exceeds it, it is set aside as `Malformed` before
-  being parsed at all; otherwise it must decode, belong to the requested
-  secret and version, and pass its Merkle proof. A share that fails is
-  reported as `RecoveryShareCorrupted` (`Malformed` / `InvalidProof`) and
-  never collected.
+- On arrival, each share is checked on its own: it must decode, belong to
+  the requested secret and version, and pass its Merkle proof. Its size is
+  never a reason to set it aside; it is reported as `share_size` on
+  `RecoveryShareReceived`. A share that fails is reported as
+  `RecoveryShareCorrupted` (`Malformed` / `InvalidProof`) and never
+  collected.
 - Nothing is reconstructed until every helper asked has answered, or
   `get_share_response_secs` has passed. Shares that are each valid can still
   disagree, carrying different commitment roots or ciphertexts. They are
@@ -3138,6 +3211,43 @@ An honest device never reaches `u32::MAX`: at one publish a second it would
 take over a century. A device that does reach it needs a new vault, under a
 new `secret_id`.
 
+### The pairing handshake combiner
+
+Pairing yields two shared secrets: `k1` from ML-KEM-1024 and `k2` from ECDH
+on secp256k1. Between two devices at 1.0 or later the handshake key is NIST
+SP 800-227's `KeyCombineCCAH`:
+
+```text
+SHA3-256( k1 || k2 || mlkemCiphertext || requesterEciesPublicKey
+       || creatorMlkemEncapsulationKey || creatorEciesPublicKey
+       || "DeRec-pair-v1/ML-KEM-1024/secp256k1" )
+```
+
+It binds the shared secrets to the ciphertexts that produced them, so the
+key stays IND-CCA secure while either component is. Each side reads the
+other's `derec.protocol_version` from the encrypted pairing messages before
+it derives the key, and a peer below 1.0 is paired with the earlier
+combiner, `k1 XOR k2`, which depends on the shared secrets alone.
+
+XOR does not preserve IND-CCA security. An attack on it needs an oracle that
+reveals the key of a pairing whose ciphertexts the attacker partly chose,
+and DeRec offers none: every contact's keys are fresh and used for one
+pairing, a channel key only encrypts traffic and is never revealed, and the
+pairing messages are encrypted to their recipient, so replacing one means
+pairing with the attacker's own keys, which fingerprint confirmation
+catches. The ciphertext-binding combiner removes the reliance on those
+properties.
+
+Channels keep the key they were paired with; nothing is re-derived after an
+upgrade. A scanner that stored its pairing material before this release
+holds no copy of the request it sent and finishes that pairing by XOR, so a
+pairing it started before upgrading fails against a 1.0 contact creator;
+pair again.
+
+**Recommendation:** once every peer is at 1.0 or later, raise the floor
+with `with_min_protocol_version` to `1.0`. Peers below it are then refused,
+and no pairing uses XOR.
+
 ### `NoKeys` is for controlled settings
 
 A `NoKeys` contact commits to nothing, and its `PrePair` leg, which delivers
@@ -3259,6 +3369,47 @@ after a contact change the owner's application has to accept. Keep
 `AutoAcceptPolicy::update_channel_info` off, and treat a helper that keeps
 changing its contact details as suspect.
 
+### A peer's communication info goes into every share
+
+The vault every share carries holds each helper's `communication_info`, as
+the helper sent it. Nothing in the protocol bounds its size, so a single
+helper can make every helper's share as large as it likes: with a 100 kB
+"name", every share is over 100 kB. A helper that bounds what it stores
+(`max_share_size`) then refuses the owner's shares with
+`SIZE_LIMIT_EXCEEDED`, and the owner sees it at sharing time.
+
+The library does not choose a limit, since what a reasonable contact detail
+is depends on the application. An owner's application should set a
+[validator](#checking-a-peers-communication-info) that keeps only the keys it
+uses and bounds their length, and keep
+`AutoAcceptPolicy::update_channel_info` off so a change of contact details
+is seen before it is stored.
+
+### Shares grow, and recovery sets no size limit
+
+A share carries the whole encrypted vault, so its size follows the owner's
+secrets and every helper's communication info, and grows with them. The
+owner's own `parameter_range.max_share_size` is what the device stores for
+others as a helper; it is not a limit on the owner's shares, at sharing or at
+recovery:
+
+- **At sharing,** nothing compares a share with the owner's own limit. A
+  secret is expected to grow.
+- **At recovery,** a share is never set aside for its size. A limit chosen on
+  the recovering device cannot know the size the secret was shared at, and
+  would turn every honest helper's answer into a failure at the one moment
+  the owner needs it.
+
+Instead, each collected share's size is reported as `share_size` on
+`RecoveryShareReceived`, and the recovered `Secret` carries every helper's
+`communication_info`. The flow is discovery, then recovery, then restore, and
+the owner decides at the last step: when a share is larger than the
+application expects, it shows the size and which helper's details account
+for it, and asks the owner to confirm before calling `restore`. The
+application may also edit a helper's `communication_info` in the recovered
+`Secret` before passing it to `restore`, for example to drop an oversized
+entry with the owner's consent; `restore` stores what it is given.
+
 ### Decoding a recovered vault has no memory limit
 
 In recovery the vault is decrypted from shares that nothing authenticates,
@@ -3270,9 +3421,12 @@ value claims, and gzip lets a payload claim up to about 1030 times its own
 size. The library sets no limit. When memory runs out, a native process is
 killed by the operating system or aborts, with no error and no event; under
 WebAssembly the call fails with a trap, after which the instance must not be
-used. To bound it, configure `parameter_range.max_share_size`: a recovery
-share larger than that is refused before anything is decoded, so a vault can
-claim at most about 1030 times that size.
+used. To bound it, cap the size of the messages your transport accepts, as
+`process` already requires: a share arrives in one message, so a vault can
+claim at most about 1030 times that cap. A recovering owner's shares grow
+with its secrets and with every helper's communication info, so choose the
+cap with that in mind, and let the owner raise it when a recovery needs
+more.
 
 ### The `derec.*` namespace in `CommunicationInfo` is library-owned
 

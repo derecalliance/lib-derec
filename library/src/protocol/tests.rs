@@ -1001,6 +1001,7 @@ impl LocalFixture {
             parameter_range: self.parameter_range.as_ref(),
             key_rotation: KeyRotation::Off,
             min_protocol_version: MIN_SUPPORTED,
+            communication_info_validator: None,
         }
     }
 }

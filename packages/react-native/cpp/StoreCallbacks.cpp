@@ -35,6 +35,8 @@ static_assert(sizeof(StateStoreCallbacks) == 8 * sizeof(void*),
               "StateStoreCallbacks layout changed; update the bindings");
 static_assert(sizeof(TransportCallbacks) == 2 * sizeof(void*),
               "TransportCallbacks layout changed; update the bindings");
+static_assert(sizeof(CommunicationInfoValidatorCallbacks) == 3 * sizeof(void*),
+              "CommunicationInfoValidatorCallbacks layout changed; update the bindings");
 
 /// Write `bytes` into a store callback's out-parameters. Returns `false`
 /// only when the allocation itself failed; a genuinely empty `bytes` still
@@ -1475,6 +1477,56 @@ extern "C" int32_t transportSend(void* userData, const uint8_t* endpointsPtr, si
   return result.code;
 }
 
+/// The verdict `CommunicationInfoValidator.validate` returned, as the UTF-8
+/// JSON the library parses: `JSON.stringify` of the value, unchanged. Which
+/// shapes are a verdict is the library's decision; a value `JSON.stringify`
+/// cannot encode (e.g. `undefined`) is a failure, which refuses the peer.
+CallResult toVerdictResult(jsi::Runtime& rt, const jsi::Value& value) {
+  jsi::Object json = rt.global().getPropertyAsObject(rt, "JSON");
+  jsi::Value text = json.getPropertyAsFunction(rt, "stringify").call(rt, value);
+  if (!text.isString()) {
+    return CallResult{kBackendFailure, {}};
+  }
+  std::string utf8 = text.asString(rt).utf8(rt);
+  return CallResult{0, std::vector<uint8_t>(utf8.begin(), utf8.end())};
+}
+
+/// `CommunicationInfoValidator.validate(received) -> verdict | Promise<verdict>`
+///
+/// `received` is the library's JSON object, parsed and handed over as is;
+/// the verdict goes back as `JSON.stringify` of what `validate` returned or
+/// resolved to. A throw, a rejection or an unencodable value is a non-zero
+/// return, which the library treats as a refusal of the peer.
+extern "C" int32_t communicationInfoValidatorValidate(void* userData, const uint8_t* receivedPtr,
+                                                      size_t receivedLen, uint8_t** outPtr,
+                                                      size_t* outLen) {
+  auto* self = static_cast<CommunicationInfoValidatorBinding*>(userData);
+  // Kept alive past this call so the lambda handed to `callSync` — which the
+  // JavaScript CallInvoker's queue may still be holding after this object's
+  // owner has released its own reference — has somewhere safe to run.
+  auto keepAlive = self->shared_from_this();
+  std::vector<uint8_t> received(receivedPtr, receivedPtr + receivedLen);
+  CallResult result =
+      keepAlive->stores().bridge().callSync([keepAlive, received](std::function<void(CallResult)> settle) {
+        jsi::Runtime& rt = keepAlive->stores().runtime();
+        auto validator = keepAlive->validator();
+        auto method = validator->getPropertyAsFunction(rt, "validate");
+        jsi::Value receivedJs = jsonParseUtf8(rt, received.data(), received.size());
+        jsi::Value verdict = method.callWithThis(rt, *validator, receivedJs);
+        keepAlive->stores().settleFromPromise(rt, std::move(verdict), std::move(settle),
+                                              toVerdictResult);
+      });
+  if (result.code == 0) {
+    if (!writeOut(result.bytes, outPtr, outLen)) {
+      return kBackendFailure;
+    }
+  } else {
+    *outPtr = nullptr;
+    *outLen = 0;
+  }
+  return result.code;
+}
+
 /// Throws a `jsi::JSError` naming `name` if `fn` is null. Guards against a
 /// callback struct silently shipping with an unset member — e.g. a future
 /// field added to `derec_ffi.h` that this file forgot to wire up.
@@ -1691,6 +1743,32 @@ std::shared_ptr<StoreBindings> StoreBindings::create(jsi::Runtime& rt, jsi::Obje
   requireField(rt, bindings->transportCallbacks_.send, "TransportCallbacks.send");
 
   return bindings;
+}
+
+CommunicationInfoValidatorBinding::CommunicationInfoValidatorBinding(
+    std::shared_ptr<StoreBindings> stores, std::shared_ptr<jsi::Object> validator)
+    : stores_(std::move(stores)), validator_(std::move(validator)) {}
+
+std::shared_ptr<CommunicationInfoValidatorBinding> CommunicationInfoValidatorBinding::create(
+    jsi::Runtime& rt, const jsi::Value& validator, std::shared_ptr<StoreBindings> stores) {
+  if (validator.isUndefined() || validator.isNull()) {
+    return nullptr;
+  }
+  if (!validator.isObject()) {
+    throwArgumentError(rt, "CommunicationInfoValidator is not an object");
+  }
+  std::shared_ptr<CommunicationInfoValidatorBinding> binding(new CommunicationInfoValidatorBinding(
+      std::move(stores), std::make_shared<jsi::Object>(validator.asObject(rt))));
+  binding->callbacks_ = CommunicationInfoValidatorCallbacks{
+      binding.get(),                       // user_data
+      communicationInfoValidatorValidate,  // validate
+      storeFreeBuffer,                     // free_buffer
+  };
+  requireField(rt, binding->callbacks_.user_data, "CommunicationInfoValidatorCallbacks.user_data");
+  requireField(rt, binding->callbacks_.validate, "CommunicationInfoValidatorCallbacks.validate");
+  requireField(rt, binding->callbacks_.free_buffer,
+               "CommunicationInfoValidatorCallbacks.free_buffer");
+  return binding;
 }
 
 }  // namespace derec

@@ -371,6 +371,7 @@
     },
     {
       "channel_id": "1039",
+      "share_size": 4096,
       "shares_received": 2,
       "type": "RecoveryShareReceived"
     },

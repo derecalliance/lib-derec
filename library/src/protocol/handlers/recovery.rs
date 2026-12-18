@@ -68,14 +68,16 @@ use std::collections::{HashMap, HashSet};
 /// An OK response is checked on its own before it is collected (see
 /// [`inspect`]); one that fails surfaces as
 /// [`DeRecEvent::RecoveryShareCorrupted`] and, like a refusal, is not
-/// collected. Before that check ever parses the share, its committed
-/// bytes are measured against this device's own configured
-/// `parameter_range.max_share_size` (`0` or no range means unbounded); an
-/// oversized response is set aside the same way, without being decoded —
-/// the owner holds no proofs to validate against here, so size is the only
-/// admission check available, mirroring the helper-side check in
-/// `handlers::sharing::on_request`. The collected set holds one share per
-/// channel.
+/// collected. The collected set holds one share per channel.
+///
+/// No size limit applies: this device's `parameter_range.max_share_size` is
+/// what it stores for others, not a bound on its own shares. A share carries
+/// the whole encrypted secret, which grows with the owner's secrets and with
+/// every helper's communication info, so a limit chosen now cannot know the
+/// size the secret was shared at, and could leave it unrecoverable. Each
+/// collected share's size is reported on
+/// [`DeRecEvent::RecoveryShareReceived`], for the application to show before
+/// the owner restores.
 ///
 /// What VSS reconstructs is the *outer* protect-side wrapping: a
 /// `DeRecSecret` envelope whose `secret_data` holds the gzip-compressed JSON
@@ -477,7 +479,7 @@ async fn on_response<S: StoreSet>(
     };
 
     pending.remove(&channel_id);
-    let event = judge_response(local, channel_id, response, &mut shares);
+    let event = judge_response(channel_id, response, &mut shares);
 
     let mut events = vec![event];
     if pending.is_empty() {
@@ -513,7 +515,6 @@ async fn on_response<S: StoreSet>(
 /// A refusal or a corrupted share is not collected. A Helper that answers
 /// again replaces its earlier share.
 fn judge_response(
-    local: &Local<'_>,
     channel_id: ChannelId,
     response: &GetShareResponseMessage,
     shares: &mut Vec<CollectedShare>,
@@ -540,18 +541,9 @@ fn judge_response(
         };
     }
 
-    let oversized = local.parameter_range.is_some_and(|range| {
-        range.max_share_size != 0
-            && response.committed_de_rec_share.len() as i64 > range.max_share_size
-    });
-
-    let fault = if oversized {
-        Some(CorruptionReason::Malformed)
-    } else {
-        inspect(response.secret_id, response.version, response)
-            .err()
-            .map(ShareFault::reason)
-    };
+    let fault = inspect(response.secret_id, response.version, response)
+        .err()
+        .map(ShareFault::reason);
 
     if let Some(reason) = fault {
         #[cfg(feature = "logging")]
@@ -587,6 +579,7 @@ fn judge_response(
     DeRecEvent::RecoveryShareReceived {
         channel_id,
         shares_received: shares.len(),
+        share_size: response.committed_de_rec_share.len(),
     }
 }
 
@@ -2089,11 +2082,11 @@ mod recovery_ids_tests {
             });
         }
 
-        /// A share bigger than this device's own `max_share_size` is set
-        /// aside before it is even parsed, exactly like an undecodable
-        /// share. The threshold is still met from the shares that fit.
+        /// This device's own `max_share_size` is what it stores for others:
+        /// a larger share is still collected, its size reported, and the
+        /// secret recovered from it.
         #[test]
-        fn recovery_sets_aside_a_share_above_max_share_size() {
+        fn recovery_collects_a_share_above_this_devices_max_share_size() {
             run_async(async {
                 let good = helper_responses(TARGET, VERSION, &[11, 12, 13], 2, &secret_payload());
                 let max = good[0]
@@ -2110,29 +2103,23 @@ mod recovery_ids_tests {
                 )
                 .await;
                 let oversized = padded(&good[2], 256);
+                let oversized_len = oversized.committed_de_rec_share.len();
+                assert!(oversized_len as i64 > max);
 
                 let first = deliver(&mut rig, &lf, 13, &oversized).await;
-                assert_eq!(
-                    corrupted(&first),
-                    vec![(ChannelId(13), CorruptionReason::Malformed)]
-                );
-                assert!(
-                    collected(&rig).await.is_empty(),
-                    "an oversized share must not enter the collected set"
-                );
-
-                let second = deliver(&mut rig, &lf, 11, &good[0]).await;
                 assert!(
                     matches!(
-                        second.as_slice(),
+                        first.as_slice(),
                         [DeRecEvent::RecoveryShareReceived {
                             shares_received: 1,
+                            share_size,
                             ..
-                        }]
+                        }] if *share_size == oversized_len
                     ),
-                    "got {second:?}"
+                    "got {first:?}"
                 );
 
+                deliver(&mut rig, &lf, 11, &good[0]).await;
                 let third = deliver(&mut rig, &lf, 12, &good[1]).await;
                 assert!(corrupted(&third).is_empty(), "got {third:?}");
                 assert!(recovered(&third), "got {third:?}");

@@ -99,6 +99,22 @@ type processPrePairResponseMessageResult struct {
 	FingerprintCommitment DeRecBuffer
 }
 
+// producePairResponseFunc is the signature shared by
+// produce_pair_response_message and its legacy twin.
+type producePairResponseFunc func(channelID uint64,
+	requestProto *byte, requestProtoLen uintptr,
+	secretKeyMaterial *byte, secretKeyMaterialLen uintptr,
+	communicationInfo *byte, communicationInfoLen uintptr,
+	parameterRange *byte, parameterRangeLen uintptr,
+	unsafeConnection uint32) producePairResponseMessageResult
+
+// processPairResponseFunc is the signature shared by
+// process_pair_response_message and its legacy twin.
+type processPairResponseFunc func(contactMessage *byte, contactMessageLen uintptr,
+	responseProto *byte, responseProtoLen uintptr,
+	secretKeyMaterial *byte, secretKeyMaterialLen uintptr,
+	parameterRange *byte, parameterRangeLen uintptr) processPairResponseMessageResult
+
 var (
 	createContactOnce sync.Once
 	createContactFn   func(channelID uint64, contactMode int32,
@@ -124,22 +140,20 @@ var (
 		parameterRange *byte, parameterRangeLen uintptr) extractPairRequestResult
 
 	producePairResponseOnce sync.Once
-	producePairResponseFn   func(channelID uint64,
-		requestProto *byte, requestProtoLen uintptr,
-		secretKeyMaterial *byte, secretKeyMaterialLen uintptr,
-		communicationInfo *byte, communicationInfoLen uintptr,
-		parameterRange *byte, parameterRangeLen uintptr,
-		unsafeConnection uint32) producePairResponseMessageResult
+	producePairResponseFn   producePairResponseFunc
+
+	producePairResponseLegacyOnce sync.Once
+	producePairResponseLegacyFn   producePairResponseFunc
 
 	extractPairRespOnce sync.Once
 	extractPairRespFn   func(response *byte, responseLen uintptr,
 		secretKeyMaterial *byte, secretKeyMaterialLen uintptr) extractPairResponseResult
 
 	processPairRespOnce sync.Once
-	processPairRespFn   func(contactMessage *byte, contactMessageLen uintptr,
-		responseProto *byte, responseProtoLen uintptr,
-		secretKeyMaterial *byte, secretKeyMaterialLen uintptr,
-		parameterRange *byte, parameterRangeLen uintptr) processPairResponseMessageResult
+	processPairRespFn   processPairResponseFunc
+
+	processPairRespLegacyOnce sync.Once
+	processPairRespLegacyFn   processPairResponseFunc
 
 	producePrePairRequestOnce sync.Once
 	producePrePairRequestFn   func(transportProtocol *byte, transportProtocolLen uintptr,
@@ -277,6 +291,10 @@ func ExtractPairRequest(request, secretKeyMaterial, parameterRange []byte) (uint
 // responder commits to. communicationInfo and parameterRange are optional
 // serialized proto bytes (nil for none).
 //
+// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+// the ciphertexts; answer a requester that speaks a protocol version before
+// 1.0 with ProducePairResponseLegacy.
+//
 // The returned endpoints are every endpoint the requester advertised, in its
 // own order, filtered to those the library will record. unsafeConnection
 // accepts plaintext peer endpoints (http://, grpc://) and is development-only.
@@ -284,7 +302,28 @@ func ProducePairResponse(channelID uint64, requestProto, secretKeyMaterial, comm
 	producePairResponseOnce.Do(func() {
 		purego.RegisterFunc(&producePairResponseFn, symbol("produce_pair_response_message"))
 	})
-	res := producePairResponseFn(channelID,
+	return producePairResponseWith(producePairResponseFn,
+		channelID, requestProto, secretKeyMaterial, communicationInfo, parameterRange, unsafeConnection)
+}
+
+// ProducePairResponseLegacy is ProducePairResponse for a requester that
+// speaks a protocol version before 1.0: the handshake key is the ML-KEM
+// shared secret XOR the ECDH shared secret, the only combiner those versions
+// know.
+//
+// Deprecated: Pairs with peers before protocol version 1.0 through the XOR
+// combiner, which does not bind the ciphertexts; removed once those versions
+// are no longer supported. Use ProducePairResponse.
+func ProducePairResponseLegacy(channelID uint64, requestProto, secretKeyMaterial, communicationInfo, parameterRange []byte, unsafeConnection bool) ([]byte, []Endpoint, []byte, uint64, error) {
+	producePairResponseLegacyOnce.Do(func() {
+		purego.RegisterFunc(&producePairResponseLegacyFn, symbol("produce_pair_response_message_legacy"))
+	})
+	return producePairResponseWith(producePairResponseLegacyFn,
+		channelID, requestProto, secretKeyMaterial, communicationInfo, parameterRange, unsafeConnection)
+}
+
+func producePairResponseWith(fn producePairResponseFunc, channelID uint64, requestProto, secretKeyMaterial, communicationInfo, parameterRange []byte, unsafeConnection bool) ([]byte, []Endpoint, []byte, uint64, error) {
+	res := fn(channelID,
 		bytePtr(requestProto), uintptr(len(requestProto)),
 		bytePtr(secretKeyMaterial), uintptr(len(secretKeyMaterial)),
 		bytePtr(communicationInfo), uintptr(len(communicationInfo)),
@@ -329,11 +368,34 @@ func ExtractPairResponse(response, secretKeyMaterial []byte) (uint64, []byte, er
 // parameterRange is the optional serialized ParameterRange this side accepts
 // (nil for none); a response whose range does not overlap it is refused
 // before any key is derived.
+//
+// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+// the ciphertexts; finish a pairing with a contact creator that speaks a
+// protocol version before 1.0 with ProcessPairResponseLegacy.
 func ProcessPairResponse(contactMessage, responseProto, secretKeyMaterial, parameterRange []byte) ([]byte, uint64, error) {
 	processPairRespOnce.Do(func() {
 		purego.RegisterFunc(&processPairRespFn, symbol("process_pair_response_message"))
 	})
-	res := processPairRespFn(bytePtr(contactMessage), uintptr(len(contactMessage)),
+	return processPairResponseWith(processPairRespFn, contactMessage, responseProto, secretKeyMaterial, parameterRange)
+}
+
+// ProcessPairResponseLegacy is ProcessPairResponse for a contact creator
+// that speaks a protocol version before 1.0: the handshake key is the
+// ML-KEM shared secret XOR the ECDH shared secret, the only combiner those
+// versions know.
+//
+// Deprecated: Pairs with peers before protocol version 1.0 through the XOR
+// combiner, which does not bind the ciphertexts; removed once those versions
+// are no longer supported. Use ProcessPairResponse.
+func ProcessPairResponseLegacy(contactMessage, responseProto, secretKeyMaterial, parameterRange []byte) ([]byte, uint64, error) {
+	processPairRespLegacyOnce.Do(func() {
+		purego.RegisterFunc(&processPairRespLegacyFn, symbol("process_pair_response_message_legacy"))
+	})
+	return processPairResponseWith(processPairRespLegacyFn, contactMessage, responseProto, secretKeyMaterial, parameterRange)
+}
+
+func processPairResponseWith(fn processPairResponseFunc, contactMessage, responseProto, secretKeyMaterial, parameterRange []byte) ([]byte, uint64, error) {
+	res := fn(bytePtr(contactMessage), uintptr(len(contactMessage)),
 		bytePtr(responseProto), uintptr(len(responseProto)),
 		bytePtr(secretKeyMaterial), uintptr(len(secretKeyMaterial)),
 		bytePtr(parameterRange), uintptr(len(parameterRange)))

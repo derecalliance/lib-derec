@@ -813,19 +813,25 @@ jsi::Value extractPairRequest(jsi::Runtime& rt,
 /// `TransportProtocol` messages — every endpoint the requester advertised,
 /// in its own order, filtered to those the library will record. It crosses
 /// this seam framed; the TypeScript layer decodes it.
-jsi::Value producePairResponseMessage(jsi::Runtime& rt,
-                                      const jsi::Value&,
-                                      const jsi::Value* args,
-                                      size_t count) {
-  requireArgs(rt, "produce_pair_response_message", count, 6);
+///
+/// The handshake key binds the ML-KEM and ECDH ciphertexts; a requester that
+/// speaks a protocol version before 1.0 needs
+/// `produce_pair_response_message_legacy`.
+jsi::Value producePairResponseWith(
+    jsi::Runtime& rt,
+    const char* name,
+    decltype(&produce_pair_response_message) produce,
+    const jsi::Value* args,
+    size_t count) {
+  requireArgs(rt, name, count, 6);
   uint64_t channelId = asU64(rt, args[0]);
   ByteView requestProto = asBytes(rt, args[1]);
   ByteView secretKeyMaterial = asBytes(rt, args[2]);
   ByteView communicationInfo = asBytes(rt, args[3]);
   ByteView parameterRange = asBytes(rt, args[4]);
   uint32_t unsafeConnection =
-      asBoolArg(rt, "produce_pair_response_message", "unsafe_connection", args[5]) ? 1u : 0u;
-  ProducePairResponseMessageResult result = produce_pair_response_message(
+      asBoolArg(rt, name, "unsafe_connection", args[5]) ? 1u : 0u;
+  ProducePairResponseMessageResult result = produce(
       channelId, requestProto.ptr, requestProto.len, secretKeyMaterial.ptr,
       secretKeyMaterial.len, communicationInfo.ptr, communicationInfo.len,
       parameterRange.ptr, parameterRange.len, unsafeConnection);
@@ -846,6 +852,27 @@ jsi::Value producePairResponseMessage(jsi::Runtime& rt,
   payload.setProperty(rt, "channel_id",
                       jsi::Value(rt, jsi::BigInt::fromUint64(rt, result.channel_id)));
   return jsi::Value(rt, payload);
+}
+
+jsi::Value producePairResponseMessage(jsi::Runtime& rt,
+                                      const jsi::Value&,
+                                      const jsi::Value* args,
+                                      size_t count) {
+  return producePairResponseWith(rt, "produce_pair_response_message",
+                                 produce_pair_response_message, args, count);
+}
+
+/// `produce_pair_response_message_legacy`: the same arguments and result as
+/// `produce_pair_response_message`, for a requester that speaks a protocol
+/// version before 1.0. The handshake key is the ML-KEM shared secret XOR the
+/// ECDH shared secret, which does not bind the ciphertexts.
+jsi::Value producePairResponseMessageLegacy(jsi::Runtime& rt,
+                                            const jsi::Value&,
+                                            const jsi::Value* args,
+                                            size_t count) {
+  return producePairResponseWith(rt, "produce_pair_response_message_legacy",
+                                 produce_pair_response_message_legacy, args,
+                                 count);
 }
 
 /// `extract_pair_response(response: ArrayBuffer, secretKeyMaterial:
@@ -874,16 +901,22 @@ jsi::Value extractPairResponse(jsi::Runtime& rt,
 /// `process_pair_response_message(contactMessage: ArrayBuffer, responseProto:
 ///   ArrayBuffer, secretKeyMaterial: ArrayBuffer, parameterRange:
 ///   ArrayBuffer|null) -> { shared_key, channel_id }`
-jsi::Value processPairResponseMessage(jsi::Runtime& rt,
-                                      const jsi::Value&,
-                                      const jsi::Value* args,
-                                      size_t count) {
-  requireArgs(rt, "process_pair_response_message", count, 4);
+///
+/// The handshake key binds the ML-KEM and ECDH ciphertexts; finishing a
+/// pairing with a contact creator that speaks a protocol version before 1.0
+/// needs `process_pair_response_message_legacy`.
+jsi::Value processPairResponseWith(
+    jsi::Runtime& rt,
+    const char* name,
+    decltype(&process_pair_response_message) process,
+    const jsi::Value* args,
+    size_t count) {
+  requireArgs(rt, name, count, 4);
   ByteView contactMessage = asBytes(rt, args[0]);
   ByteView responseProto = asBytes(rt, args[1]);
   ByteView secretKeyMaterial = asBytes(rt, args[2]);
   ByteView parameterRange = asBytes(rt, args[3]);
-  ProcessPairResponseMessageResult result = process_pair_response_message(
+  ProcessPairResponseMessageResult result = process(
       contactMessage.ptr, contactMessage.len, responseProto.ptr,
       responseProto.len, secretKeyMaterial.ptr, secretKeyMaterial.len,
       parameterRange.ptr, parameterRange.len);
@@ -897,6 +930,27 @@ jsi::Value processPairResponseMessage(jsi::Runtime& rt,
   payload.setProperty(rt, "channel_id",
                       jsi::Value(rt, jsi::BigInt::fromUint64(rt, result.channel_id)));
   return jsi::Value(rt, payload);
+}
+
+jsi::Value processPairResponseMessage(jsi::Runtime& rt,
+                                      const jsi::Value&,
+                                      const jsi::Value* args,
+                                      size_t count) {
+  return processPairResponseWith(rt, "process_pair_response_message",
+                                 process_pair_response_message, args, count);
+}
+
+/// `process_pair_response_message_legacy`: the same arguments and result as
+/// `process_pair_response_message`, for a contact creator that speaks a
+/// protocol version before 1.0. The handshake key is the ML-KEM shared secret
+/// XOR the ECDH shared secret, which does not bind the ciphertexts.
+jsi::Value processPairResponseMessageLegacy(jsi::Runtime& rt,
+                                            const jsi::Value&,
+                                            const jsi::Value* args,
+                                            size_t count) {
+  return processPairResponseWith(rt, "process_pair_response_message_legacy",
+                                 process_pair_response_message_legacy, args,
+                                 count);
 }
 
 /// `produce_pre_pair_request_message(transportProtocols: ArrayBuffer,
@@ -1644,9 +1698,13 @@ void installPrimitives(jsi::Runtime& rt, jsi::Object& host) {
   bind(rt, host, "encode_message_json", 2, encodeMessageJson);
   bind(rt, host, "produce_pair_request_message", 5, producePairRequestMessage);
   bind(rt, host, "extract_pair_request", 3, extractPairRequest);
-  bind(rt, host, "produce_pair_response_message", 7, producePairResponseMessage);
+  bind(rt, host, "produce_pair_response_message", 6, producePairResponseMessage);
   bind(rt, host, "extract_pair_response", 2, extractPairResponse);
+  bind(rt, host, "produce_pair_response_message_legacy", 6,
+       producePairResponseMessageLegacy);
   bind(rt, host, "process_pair_response_message", 4, processPairResponseMessage);
+  bind(rt, host, "process_pair_response_message_legacy", 4,
+       processPairResponseMessageLegacy);
   bind(rt, host, "produce_pre_pair_request_message", 2,
        producePrePairRequestMessage);
   bind(rt, host, "extract_pre_pair_request", 1, extractPrePairRequest);

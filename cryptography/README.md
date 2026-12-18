@@ -92,16 +92,39 @@ let plaintext = envelope::decrypt(&ciphertext, &receiver_sk).unwrap();
 
 ## Pairing Channel Key
 
-`pairing` derives the 32-byte channel key in two steps. The handshake key is
-the ML-KEM shared secret XOR the ECDH shared secret. The channel key hashes it
-together with a random fingerprint nonce the initiator drew in
-`contact_message`:
+`pairing` derives the 32-byte channel key in two steps. The handshake key
+combines the ML-KEM shared secret `k1` and the ECDH shared secret `k2`. The
+channel key hashes it together with a random fingerprint nonce the initiator
+drew in `contact_message`:
 
 ```text
 commitment  = SHA-256("DeRec fingerprint commitment v1"
                       || mlkem_encapsulation_key || ecies_public_key || nonce)
 channel_key = SHA-256("DeRec channel key v1" || handshake_key || nonce)
 ```
+
+`finish_pairing_initiator` and `finish_pairing_responder` derive the handshake
+key with NIST SP 800-227's `KeyCombineCCAH`, which keeps it IND-CCA secure
+while either component is:
+
+```text
+handshake_key = SHA3-256( k1 || k2 || mlkem_ciphertext || responder_ecies_public_key
+                       || initiator_mlkem_encapsulation_key || initiator_ecies_public_key
+                       || "DeRec-pair-v1/ML-KEM-1024/secp256k1" )
+```
+
+Every input has a fixed size and is checked (`DerecPairingError::InvalidSize`
+otherwise). The responder hashes the ciphertext and public key it sent, which
+`ResponderSecretKeyMaterial::sent_request` keeps.
+
+Peers before protocol version 1.0 use `k1 XOR k2`. The deprecated
+`finish_pairing_initiator_legacy` and `finish_pairing_responder_legacy` pair
+with them; the responder one takes `LegacyResponderSecretKeyMaterial`, built
+from current material with `From`, or read from responder material an earlier
+release stored, which deserializes as `PairingSecretKeyMaterial::LegacyResponder`.
+Both parties must use the same pair of functions, or they derive different
+keys; choosing is the caller's. The legacy items are removed once versions
+below 1.0 are no longer supported.
 
 The responder picks every random input of the handshake key after it has seen
 the initiator's public keys. The initiator therefore publishes the commitment

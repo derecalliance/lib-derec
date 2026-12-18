@@ -8,6 +8,7 @@ import { FlowKind } from './types';
 import type {
   AutoAcceptPolicy,
   ChannelStore,
+  CommunicationInfoValidator,
   ContactMessage,
   ContactMode,
   DeRecEvent,
@@ -396,6 +397,16 @@ export class DeRecProtocolBuilder {
   }
 
   /**
+   * Install a {@link CommunicationInfoValidator}, called on every peer's
+   * communication info before it is stored or offered to the application.
+   * Optional: without one, every peer's entries are stored as received.
+   */
+  withCommunicationInfoValidator(validator: CommunicationInfoValidator): this {
+    this.stores.communicationInfoValidator = validator;
+    return this;
+  }
+
+  /**
    * Set every transport endpoint this application serves, in preference
    * order. Written to the config's `own_transports` array — see
    * `ProtocolConfig` in `interop/src/ffi/protocol/handle/mod.rs`.
@@ -755,6 +766,21 @@ export class DeRecProtocol {
   setOwnTransports(transports: Endpoint[]): Promise<void> {
     const wire = transports.map(({ uri, protocol }) => ({ uri, protocol }));
     return this.host.setOwnTransports(jsonToBytes(wire)) as Promise<void>;
+  }
+
+  /**
+   * Installs, replaces or, with `null`/`undefined`, removes the
+   * {@link CommunicationInfoValidator} — the runtime counterpart to
+   * `withCommunicationInfoValidator`. Applies to communication info that
+   * arrives from then on.
+   *
+   * Queued onto the serial worker for the same reason as
+   * {@link setCommunicationInfo}.
+   */
+  setCommunicationInfoValidator(
+    validator: CommunicationInfoValidator | null | undefined,
+  ): Promise<void> {
+    return this.host.setCommunicationInfoValidator(validator ?? null) as Promise<void>;
   }
 
   /**

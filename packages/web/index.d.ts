@@ -530,6 +530,72 @@ export interface Transport {
   ): Promise<void>;
 }
 
+/** Which message carried a peer's communication info. */
+export type CommunicationInfoOrigin =
+  | "pair_request"
+  | "pair_response"
+  | "update_channel_info";
+
+/** A peer's communication info, as handed to a {@link CommunicationInfoValidator}. */
+export interface ReceivedCommunicationInfo {
+  /** The decimal id of the channel it arrived on: the pairing channel for
+   *  `"pair_request"` and `"pair_response"`, the paired channel for
+   *  `"update_channel_info"`. */
+  channel_id: string;
+  /** The role the peer pairs or is paired as. */
+  peer_kind: SenderKind;
+  /** Which message carried it. */
+  origin: CommunicationInfoOrigin;
+  /** The peer's free-form entries. The reserved `derec.*` entries are not
+   *  included: the library reads and stores those itself. */
+  entries: Record<string, string>;
+}
+
+/**
+ * A validator's answer: `{ entries }` keeps those entries, `{ rejected }`
+ * refuses the peer with that reason. Exactly one of the two; any other
+ * shape refuses the peer.
+ */
+export type CommunicationInfoVerdict =
+  | { entries: Record<string, string>; rejected?: never }
+  | { rejected: string; entries?: never };
+
+/**
+ * Checks, and may trim, the communication info a peer sends.
+ *
+ * A peer's communication info is free-form: the protocol sets no limit on
+ * how many entries it holds or how long they are, and what it holds is the
+ * peer's word. An owner stores each helper's entries and puts them in every
+ * share it sends, so a helper can make every share as large as its entries.
+ * A validator is how an application holds them to its own rules.
+ *
+ * It is optional. Without one, every peer's entries are stored as received.
+ * Install it with `DeRecProtocolBuilder.withCommunicationInfoValidator` or
+ * `DeRecProtocol.setCommunicationInfoValidator`.
+ *
+ * It is called whenever a peer's communication info arrives, before it is
+ * stored or offered to the application: a `PairRequest` for a contact this
+ * device created (on arrival and again when the pairing is accepted), a
+ * `PairResponse` to a contact this device scanned, and an
+ * `UpdateChannelInfo` that carries communication info (on arrival and again
+ * when it is accepted). The call on accept is what the stored record
+ * follows, so a validator should give the same answer for the same input.
+ */
+export interface CommunicationInfoValidator {
+  /**
+   * Returns, or resolves to, the entries to keep (those received, fewer, or
+   * shortened ones; a reserved `derec.*` key in them is dropped), or a
+   * refusal. A refused peer is answered with status `REJECTED` and the
+   * reason as memo, whatever `auto_respond_on_failure` says; the reason
+   * should say what the peer can change and nothing it should not learn.
+   * A throw, a rejected promise or an answer of any other shape refuses the
+   * peer too.
+   */
+  validate(
+    received: ReceivedCommunicationInfo,
+  ): CommunicationInfoVerdict | Promise<CommunicationInfoVerdict>;
+}
+
 /**
  * The DeRec protocol version this build speaks — the `protocolVersionMajor` /
  * `protocolVersionMinor` it writes into every envelope it produces. Not the
@@ -1132,8 +1198,11 @@ export type DeRecEvent =
    *  out (each silent helper is then reported as `RecoverSecretFailed` with
    *  reason `"TimedOut"`). The recovery then decides exactly once:
    *  `SecretRecovered`, `RecoveryDisputed`, `RecoveryConflict` or
-   *  `RecoveryIncomplete`. */
-  | { type: "RecoveryShareReceived"; channel_id: string; shares_received: number }
+   *  `RecoveryIncomplete`. `share_size` is the size of the share in bytes.
+   *  Recovery sets no limit on it: show it, with the helpers' communication
+   *  info from the recovered secret, and let the owner decide before
+   *  `restore`. */
+  | { type: "RecoveryShareReceived"; channel_id: string; shares_received: number; share_size: number }
   /** A helper refused a recovery share request: its response carried a
    *  non-OK `status` (e.g. `UNKNOWN_SHARE_VERSION`) instead of a share. The
    *  refusal is not collected and does not count towards `shares_received`,
@@ -1929,6 +1998,14 @@ export declare class DeRecProtocolBuilder {
   withStores(stores: StoresInit): DeRecProtocolBuilder;
   withTransport(transport: Transport): DeRecProtocolBuilder;
   /**
+   * Check, and trim, the communication info every peer sends; see
+   * {@link CommunicationInfoValidator}. Optional: without one, every peer's
+   * entries are stored as received.
+   */
+  withCommunicationInfoValidator(
+    validator: CommunicationInfoValidator,
+  ): DeRecProtocolBuilder;
+  /**
    * Set every transport endpoint this application serves, in preference
    * order. `protocol` is `"https"` or `"grpc"` (case-insensitive) per
    * entry.
@@ -2229,6 +2306,15 @@ export declare class DeRecProtocol {
    * <c>start(FlowKind.UpdateChannelInfo, ...)</c> to propagate.
    */
   setCommunicationInfo(info: Record<string, string>): Promise<void>;
+
+  /**
+   * Install, replace or, with `null`, remove the check on the communication
+   * info every peer sends; see {@link CommunicationInfoValidator} and
+   * `DeRecProtocolBuilder.withCommunicationInfoValidator`.
+   */
+  setCommunicationInfoValidator(
+    validator: CommunicationInfoValidator | null,
+  ): Promise<void>;
 
   /**
    * Replace every endpoint this node advertises, in preference order —
@@ -2955,6 +3041,7 @@ export type DeRecErrorCode =
   | "finish_pairing_initiator"
   | "finish_pairing_responder"
   | "contact_in_use"
+  | "communication_info_rejected"
   | "empty_transport_uri"
   | "invalid_contact_message"
   | "invalid_pair_request_message"
@@ -3033,7 +3120,8 @@ export interface DeRecError {
   got?: number;
   /**
    * The channel the error is about: the one named by
-   * `"channel_already_paired"`, `"contact_in_use"`, `"fingerprint_mismatch"`,
+   * `"channel_already_paired"`, `"contact_in_use"`,
+   * `"communication_info_rejected"`, `"fingerprint_mismatch"`,
    * `"role_mismatch"` and `"unsupported_by_peer"`, or, on a failed
    * `process()`, the channel the failing inbound message arrived on.
    */
@@ -3164,6 +3252,10 @@ export declare const primitives: {
     };
     response: {
       /**
+       * The handshake key combines the ML-KEM and ECDH shared secrets by
+       * binding the ciphertexts. A requester that speaks a protocol version
+       * before 1.0 needs `produce_legacy`.
+       *
        * @param parameter_range    The range this side accepts and advertises,
        *                           or `null` for none. A request advertising a
        *                           range that does not overlap it is refused
@@ -3180,8 +3272,32 @@ export declare const primitives: {
         unsafe_connection?: boolean,
       ): PairingResponseProduceResult;
 
+      /**
+       * `produce` for a requester that speaks a protocol version before 1.0:
+       * the handshake key is the ML-KEM shared secret XOR the ECDH shared
+       * secret, the only combiner those versions know. Same arguments and
+       * result as `produce`.
+       *
+       * @deprecated Pairs with peers before protocol version 1.0 through the
+       * XOR combiner, which does not bind the ciphertexts; removed once those
+       * versions are no longer supported. Use `produce`.
+       */
+      produce_legacy(
+        channel_id: bigint,
+        request: PairRequestMessage,
+        secret_key: Uint8Array,
+        communication_info: CommunicationInfo | null,
+        parameter_range: ParameterRange | null,
+        unsafe_connection?: boolean,
+      ): PairingResponseProduceResult;
+
       extract(envelope_bytes: Uint8Array, secret_key: Uint8Array): { response: PairResponseMessage };
       /**
+       * The handshake key combines the ML-KEM and ECDH shared secrets by
+       * binding the ciphertexts. A contact creator that speaks a protocol
+       * version before 1.0 needs `process_legacy`; mixing the two combiners
+       * fails with `protocol_violation`.
+       *
        * @param parameter_range  The range this side accepts, or `null` for
        *                         none. A response advertising a range that
        *                         does not overlap it is refused with
@@ -3189,6 +3305,23 @@ export declare const primitives: {
        *                         is derived.
        */
       process(
+        contact_message: ContactMessage,
+        response: PairResponseMessage,
+        secret_key: Uint8Array,
+        parameter_range: ParameterRange | null,
+      ): PairingProcessResult;
+
+      /**
+       * `process` for a contact creator that speaks a protocol version before
+       * 1.0: the handshake key is the ML-KEM shared secret XOR the ECDH shared
+       * secret, the only combiner those versions know. Same arguments and
+       * result as `process`.
+       *
+       * @deprecated Pairs with peers before protocol version 1.0 through the
+       * XOR combiner, which does not bind the ciphertexts; removed once those
+       * versions are no longer supported. Use `process`.
+       */
+      process_legacy(
         contact_message: ContactMessage,
         response: PairResponseMessage,
         secret_key: Uint8Array,

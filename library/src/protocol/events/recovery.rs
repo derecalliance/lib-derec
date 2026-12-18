@@ -74,12 +74,9 @@ pub enum NotRestoredReason {
 pub enum CorruptionReason {
     /// The response carries no decodable share for the requested secret and
     /// version: the share bytes are missing or undecodable, or the share is
-    /// bound to another secret or version. Judged on arrival.
-    ///
-    /// Also covers a share whose committed bytes exceed this device's own
-    /// configured `parameter_range.max_share_size` (`0` or no range means
-    /// unbounded): it is set aside on size alone, before being parsed, since
-    /// the owner holds no proofs to validate it against during recovery.
+    /// bound to another secret or version. Judged on arrival. A share's
+    /// size is never a reason: see
+    /// [`DeRecEvent::RecoveryShareReceived`](crate::protocol::DeRecEvent::RecoveryShareReceived).
     Malformed,
     /// The share decodes but its Merkle proof does not open to its own
     /// commitment root — for example a share whose value was altered after it

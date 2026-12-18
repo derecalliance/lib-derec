@@ -66,7 +66,7 @@ const DECLARED: EventFieldTable = {
   ShareVerifyInvalid: { channel_id: R, version: R },
   ShareVerifyRejected: { channel_id: R, version: R, status: R, memo: R },
   SecretsDiscovered: { channel_id: R, secrets: R },
-  RecoveryShareReceived: { channel_id: R, shares_received: R },
+  RecoveryShareReceived: { channel_id: R, shares_received: R, share_size: R },
   RecoveryShareRefused: { channel_id: R, version: R, status: R, memo: R },
   RecoveryShareCorrupted: { channel_id: R, version: R, reason: R },
   SecretRecovered: { secret: R },

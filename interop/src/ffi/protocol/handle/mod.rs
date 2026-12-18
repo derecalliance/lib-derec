@@ -23,9 +23,10 @@ use crate::ffi::error::{
     ffi_error, from_lib_error, success,
 };
 use crate::ffi::protocol::stores::{
-    ChannelStoreCallbacks, DotnetChannelStore, DotnetSecretStore, DotnetShareStore,
-    DotnetStateStore, DotnetTransport, DotnetUserSecretStore, SecretStoreCallbacks,
-    ShareStoreCallbacks, StateStoreCallbacks, TransportCallbacks, UserSecretStoreCallbacks,
+    ChannelStoreCallbacks, CommunicationInfoValidatorCallbacks, DotnetChannelStore,
+    DotnetCommunicationInfoValidator, DotnetSecretStore, DotnetShareStore, DotnetStateStore,
+    DotnetTransport, DotnetUserSecretStore, SecretStoreCallbacks, ShareStoreCallbacks,
+    StateStoreCallbacks, TransportCallbacks, UserSecretStoreCallbacks,
 };
 use derec_library::Error;
 use derec_library::interop_support::CommunicationInfoExt as _;
@@ -205,7 +206,7 @@ fn unpair_ack_out_of_range(value: Option<&Value>) -> Option<DeRecError> {
 /// parameters. Scalar configuration is bundled into a single JSON
 /// buffer; `communication_info` travels either in that JSON or as a
 /// separate proto-encoded `CommunicationInfo` buffer; the 6 store/transport callback structs
-/// are still passed as individual pointers, since purego marshals
+/// and the optional communication-info validator are still passed as individual pointers, since purego marshals
 /// pointer-sized arguments natively.
 ///
 /// `config_json` is a JSON object holding `secret_id` plus the canonical
@@ -321,10 +322,14 @@ fn unpair_ack_out_of_range(value: Option<&Value>) -> Option<DeRecError> {
 ///   bytes.
 /// - `communication_info_ptr` must be valid for reads of
 ///   `communication_info_len` bytes when the length is non-zero.
-/// - Each of the 6 callback pointers is null, or valid for reads of its
-///   pointee struct and outliving the returned handle. A null one is
-///   refused with `DEREC_CODE_INVALID_INPUT`, naming the missing store or
-///   transport.
+/// - Each of the 6 store and transport callback pointers is null, or valid
+///   for reads of its pointee struct and outliving the returned handle. A
+///   null one is refused with `DEREC_CODE_INVALID_INPUT`, naming the missing
+///   store or transport.
+/// - `communication_info_validator_cb` is null for no validator, or valid
+///   for reads of its pointee struct, whose `user_data` outlives the
+///   returned handle; see
+///   [`derec_protocol_set_communication_info_validator`](config::derec_protocol_set_communication_info_validator).
 /// - The caller must invoke [`derec_protocol_free`] exactly once to
 ///   release the returned handle.
 #[unsafe(no_mangle)]
@@ -339,6 +344,7 @@ pub unsafe extern "C" fn derec_protocol_new(
     user_secret_store_cb: *const UserSecretStoreCallbacks,
     state_store_cb: *const StateStoreCallbacks,
     transport_cb: *const TransportCallbacks,
+    communication_info_validator_cb: *const CommunicationInfoValidatorCallbacks,
 ) -> DeRecProtocolNewResult {
     if config_json_ptr.is_null() {
         return ffi_error(DEREC_CODE_FFI_NULL_PTR, "config_json_ptr is null").into();
@@ -371,6 +377,7 @@ pub unsafe extern "C" fn derec_protocol_new(
             user_secret_store_cb,
             state_store_cb,
             transport_cb,
+            communication_info_validator_cb,
         )
     }
 }
@@ -466,8 +473,10 @@ unsafe fn decode_communication_info(
 ///
 /// # Safety
 ///
-/// - Each of the 6 callback pointers is null or valid for reads of its
-///   pointee struct; a null one is refused as a missing dependency.
+/// - Each of the 6 store and transport callback pointers is null or valid
+///   for reads of its pointee struct; a null one is refused as a missing
+///   dependency. `communication_info_validator_cb` is null for no
+///   validator.
 /// - `channel_store_cb`/`secret_store_cb`/`share_store_cb`/`user_secret_store_cb`/
 ///   `state_store_cb`/`transport_cb` must outlive the returned handle.
 #[allow(clippy::too_many_arguments)]
@@ -480,6 +489,7 @@ unsafe fn construct_protocol(
     user_secret_store_cb: *const UserSecretStoreCallbacks,
     state_store_cb: *const StateStoreCallbacks,
     transport_cb: *const TransportCallbacks,
+    communication_info_validator_cb: *const CommunicationInfoValidatorCallbacks,
 ) -> DeRecProtocolNewResult {
     for (missing, dependency) in [
         (channel_store_cb.is_null(), BuilderDependency::ChannelStore),
@@ -524,6 +534,13 @@ unsafe fn construct_protocol(
         .with_state_store(state_store)
         .with_transport(transport)
         .with_config(config);
+    let builder = if communication_info_validator_cb.is_null() {
+        builder
+    } else {
+        builder.with_communication_info_validator(DotnetCommunicationInfoValidator {
+            cb: unsafe { ptr::read(communication_info_validator_cb) },
+        })
+    };
 
     let inner = match builder.build() {
         Ok(p) => p,
@@ -877,6 +894,7 @@ mod tests {
                 ptr::null(),
                 0,
                 channel,
+                ptr::null(),
                 ptr::null(),
                 ptr::null(),
                 ptr::null(),

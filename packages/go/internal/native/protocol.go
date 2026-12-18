@@ -94,6 +94,7 @@ var (
 		userSecretCB *UserSecretStoreCallbacks,
 		stateCB *StateStoreCallbacks,
 		transportCB *TransportCallbacks,
+		communicationInfoValidatorCB *CommunicationInfoValidatorCallbacks,
 	) DeRecProtocolNewResult
 
 	protocolFreeOnce sync.Once
@@ -116,6 +117,12 @@ var (
 	protocolSetOwnTransportsFn   func(
 		handle uintptr,
 		jsonPtr *byte, jsonLen uintptr,
+	) DeRecError
+
+	protocolSetCommunicationInfoValidatorOnce sync.Once
+	protocolSetCommunicationInfoValidatorFn   func(
+		handle uintptr,
+		callbacks *CommunicationInfoValidatorCallbacks,
 	) DeRecError
 
 	protocolSetCommunicationInfoOnce sync.Once
@@ -195,7 +202,8 @@ func marshalProtocolConfig(secretID uint64, configJSON []byte) ([]byte, error) {
 // still passed as individual pointers into cb, which must outlive the
 // returned handle — see builtCallbacks' doc comment. A store or transport
 // missing from s crosses as a null table, which the library refuses with
-// its own error.
+// its own error. The communication-info validator table always crosses as
+// null here: Go installs a validator on the live handle instead.
 func protocolNew(secretID uint64, configJSON []byte, s *storeSet, cb *builtCallbacks) (uintptr, error) {
 	protocolNewOnce.Do(func() {
 		purego.RegisterFunc(&protocolNewFn, symbol("derec_protocol_new"))
@@ -216,6 +224,9 @@ func protocolNew(secretID uint64, configJSON []byte, s *storeSet, cb *builtCallb
 		tableOrNil(s.userSecret != nil, &cb.UserSecret),
 		tableOrNil(s.state != nil, &cb.State),
 		tableOrNil(s.transport != nil, &cb.Transport),
+		// A validator is installed afterwards, through
+		// SetCommunicationInfoValidator.
+		nil,
 	)
 	if err := errorFrom(res.Error); err != nil {
 		return 0, err
@@ -407,6 +418,32 @@ func (p *ProtocolInstance) SetCommunicationInfo(info map[string]string) error {
 // The events are returned on failure too: they are what the call produced
 // before failing. channelID is the channel the failing message came from,
 // nil on success and when the bytes were not a decodable envelope.
+// SetCommunicationInfoValidator wraps
+// derec_protocol_set_communication_info_validator: installs v as the check
+// on the communication info every peer sends, replacing any earlier one, or
+// removes it when v is nil.
+func (p *ProtocolInstance) SetCommunicationInfoValidator(v communicationInfoJudge) error {
+	protocolSetCommunicationInfoValidatorOnce.Do(func() {
+		purego.RegisterFunc(&protocolSetCommunicationInfoValidatorFn, symbol("derec_protocol_set_communication_info_validator"))
+	})
+	s, ok := lookupStores(p.callbacks.handle)
+	if !ok {
+		return fmt.Errorf("native: SetCommunicationInfoValidator: store registration released")
+	}
+	previous := s.communicationInfoValidator
+	var table *CommunicationInfoValidatorCallbacks
+	if v != nil {
+		s.communicationInfoValidator = v
+		table = &p.callbacks.CommunicationInfoValidator
+	}
+	if err := errorFrom(protocolSetCommunicationInfoValidatorFn(p.handle, table)); err != nil {
+		s.communicationInfoValidator = previous
+		return err
+	}
+	s.communicationInfoValidator = v
+	return nil
+}
+
 func (p *ProtocolInstance) Process(message []byte) (events []byte, channelID *uint64, err error) {
 	protocolProcessOnce.Do(func() {
 		purego.RegisterFunc(&protocolProcessFn, symbol("derec_protocol_process"))

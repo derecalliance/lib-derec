@@ -196,7 +196,7 @@ DeRecProtocolEventsResult startDiscovery(Harness& h) {
       R"({"secret_id":"1","own_transports":[{"uri":"https://owner.example.com","protocol":0}]})";
   DeRecProtocolNewResult created = derec_protocol_new(
       reinterpret_cast<const uint8_t*>(config.data()), config.size(), nullptr, 0, &channelStore,
-      h.bindings->secret(), &shareStore, &userSecretStore, &stateStore, &transport);
+      h.bindings->secret(), &shareStore, &userSecretStore, &stateStore, &transport, nullptr);
   expect(created.error.code == DEREC_CODE_OK, "derec_protocol_new succeeds");
   std::string params = R"({"target":["11","22"]})";
   DeRecProtocolEventsResult result =

@@ -176,6 +176,39 @@ fn restore_writes_each_roster_weight_into_the_helper_channel() {
     });
 }
 
+/// The recovered secret is the application's to hand back: a helper's
+/// communication info edited before `restore`, such as an oversized entry
+/// trimmed with the owner's consent, is what the helper channel stores.
+#[test]
+fn restore_stores_the_communication_info_the_application_passes() {
+    run_async(async {
+        let secret_id: u64 = 0xDE_2EE;
+        let mut rig = build_rig(secret_id);
+        let mut secret = fixture_secret();
+        assert_ne!(
+            secret.helpers[0]
+                .communication_info
+                .get("name")
+                .map(String::as_str),
+            Some("Mallory")
+        );
+        let edited = HashMap::from([("name".to_owned(), "Mallory".to_owned())]);
+        secret.helpers[0].communication_info = edited.clone();
+        rig.protocol
+            .restore(&secret, 7, 7, &[])
+            .await
+            .expect("restore succeeds");
+
+        let stored = helper_at(&rig, secret_id, 11).expect("helper channel persisted");
+        let free_form: HashMap<_, _> = stored
+            .communication_info
+            .into_iter()
+            .filter(|(k, _)| !k.starts_with("derec."))
+            .collect();
+        assert_eq!(free_form, edited);
+    });
+}
+
 /// A helper refuses a version older than the newest it stores, so the
 /// snapshot of an older recovered version is committed at the newest
 /// version the helpers reported: the next publish numbers above it.

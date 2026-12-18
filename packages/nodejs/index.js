@@ -54,8 +54,10 @@ const primitives = {
     },
     response: {
       produce: wasm.pairing_response_produce,
+      produce_legacy: wasm.pairing_response_produce_legacy,
       extract: wasm.pairing_response_extract,
       process: wasm.pairing_response_process,
+      process_legacy: wasm.pairing_response_process_legacy,
       produce_pre_pair: wasm.pairing_response_produce_pre_pair,
       extract_pre_pair: wasm.pairing_response_extract_pre_pair,
       process_pre_pair: wasm.pairing_response_process_pre_pair,

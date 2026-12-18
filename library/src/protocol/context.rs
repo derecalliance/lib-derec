@@ -13,13 +13,18 @@
 use crate::protocol::KeyRotation;
 use crate::protocol::obligation::Obligation;
 use crate::protocol::types::Transports;
+use crate::protocol::utils::reserved_keys::{is_reserved_key, strip_reserved};
 use crate::protocol_version::ProtocolVersion;
 use crate::transport::TransportPolicy;
 use crate::types::ChannelId;
 use crate::types::ReplicaId;
 use crate::{Error, Result};
 use derec_proto::ParameterRange;
+use derec_proto::SenderKind;
 use derec_proto::TransportProtocol;
+use derec_types::traits::{
+    CommunicationInfoOrigin, DeRecCommunicationInfoValidator, ReceivedCommunicationInfo,
+};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -68,6 +73,9 @@ pub(crate) struct Local<'a> {
     /// The lowest protocol version this device advertises: the higher of the
     /// supported floor and the application's own floor.
     pub(crate) min_protocol_version: ProtocolVersion,
+    /// The application's check on the communication info a peer sends, or
+    /// `None` to store every peer's entries as received.
+    pub(crate) communication_info_validator: Option<&'a dyn DeRecCommunicationInfoValidator>,
 }
 
 impl Local<'_> {
@@ -91,6 +99,43 @@ impl Local<'_> {
     /// since a device with no group identity holds no row to leave out.
     pub(crate) fn exclude_self(&self) -> Vec<ReplicaId> {
         self.replica_id.into_iter().collect()
+    }
+
+    /// Hold a peer's communication info to the application's
+    /// [`DeRecCommunicationInfoValidator`], when one is set.
+    ///
+    /// `info` is what is about to be stored for the peer. Its free-form
+    /// entries are what the validator judges, and its answer replaces them;
+    /// the reserved `derec.*` entries are kept as they are, and any reserved
+    /// key in the answer is dropped. A refusal is
+    /// [`Error::CommunicationInfoRejected`].
+    pub(crate) async fn judge_peer_info(
+        &self,
+        channel_id: ChannelId,
+        peer_kind: SenderKind,
+        origin: CommunicationInfoOrigin,
+        info: HashMap<String, String>,
+    ) -> Result<HashMap<String, String>> {
+        let Some(validator) = self.communication_info_validator else {
+            return Ok(info);
+        };
+        let (reserved, entries): (HashMap<_, _>, HashMap<_, _>) =
+            info.into_iter().partition(|(k, _)| is_reserved_key(k));
+        let received = ReceivedCommunicationInfo {
+            channel_id,
+            peer_kind,
+            origin,
+            entries,
+        };
+        let kept = validator.validate(received).await.map_err(|rejected| {
+            Error::CommunicationInfoRejected {
+                channel_id,
+                reason: rejected.reason,
+            }
+        })?;
+        let mut judged = strip_reserved(&kept);
+        judged.extend(reserved);
+        Ok(judged)
     }
 }
 
@@ -173,6 +218,7 @@ macro_rules! local {
             min_protocol_version: $crate::protocol_version::at_least_min_supported(
                 $protocol.min_protocol_version,
             ),
+            communication_info_validator: $protocol.communication_info_validator.as_deref(),
         }
     };
 }

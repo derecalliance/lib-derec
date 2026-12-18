@@ -115,7 +115,7 @@ DeRecProtocolHandle* newProtocol() {
       R"({"secret_id":"1","own_transports":[{"uri":"https://owner.example.com","protocol":0}]})";
   DeRecProtocolNewResult created = derec_protocol_new(
       reinterpret_cast<const uint8_t*>(config.data()), config.size(), nullptr, 0,
-      &channelStore, &secretStore, &shareStore, &userSecretStore, &stateStore, &transport);
+      &channelStore, &secretStore, &shareStore, &userSecretStore, &stateStore, &transport, nullptr);
   if (created.error.code != 0) {
     std::fprintf(stderr, "  derec_protocol_new: %s\n",
                  created.error.message == nullptr ? "" : created.error.message);

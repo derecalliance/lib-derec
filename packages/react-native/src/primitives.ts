@@ -246,6 +246,56 @@ function decodeTransportList(framed: Uint8Array | ArrayBuffer): TransportProtoco
   return out;
 }
 
+/** Marshals `produce_pair_response_message` or its legacy twin. */
+function producePairResponse(
+  fn: 'produce_pair_response_message' | 'produce_pair_response_message_legacy',
+  channel_id: bigint,
+  request: PairRequestMessage,
+  secret_key: Uint8Array,
+  communication_info: CommunicationInfo | null,
+  parameter_range: ParameterRange | null,
+  unsafe_connection: boolean,
+): PairingResponseProduceResult {
+  const result = call(
+    fn,
+    channel_id,
+    encodeMessage(MessageKind.PairRequest, request),
+    secret_key,
+    encodeOptionalMessage(MessageKind.CommunicationInfo, communication_info),
+    encodeOptionalMessage(MessageKind.ParameterRange, parameter_range),
+    unsafe_connection,
+  ) as {
+    response_wire_bytes: ArrayBuffer;
+    peer_transports: ArrayBuffer;
+    shared_key: ArrayBuffer;
+    channel_id: bigint;
+  };
+  return {
+    envelope: bytes(result.response_wire_bytes),
+    peer_transports: decodeTransportList(result.peer_transports),
+    shared_key: bytes(result.shared_key),
+    channel_id: result.channel_id,
+  };
+}
+
+/** Marshals `process_pair_response_message` or its legacy twin. */
+function processPairResponse(
+  fn: 'process_pair_response_message' | 'process_pair_response_message_legacy',
+  contact_message: ContactMessage,
+  response: PairResponseMessage,
+  secret_key: Uint8Array,
+  parameter_range: ParameterRange | null,
+): PairingProcessResult {
+  const result = call(
+    fn,
+    encodeContact(contact_message),
+    encodeMessage(MessageKind.PairResponse, response),
+    secret_key,
+    encodeOptionalMessage(MessageKind.ParameterRange, parameter_range),
+  ) as { shared_key: ArrayBuffer; channel_id: bigint };
+  return { shared_key: bytes(result.shared_key), channel_id: result.channel_id };
+}
+
 const pairing = {
   request: {
     /** Creates an out-of-band `ContactMessage`. `nonce` omitted or `null`
@@ -365,6 +415,9 @@ const pairing = {
   },
 
   response: {
+    /** The handshake key binds the ML-KEM and ECDH ciphertexts; answer a
+     * requester that speaks a protocol version before 1.0 with
+     * `produce_legacy`. */
     produce(
       channel_id: bigint,
       request: PairRequestMessage,
@@ -373,26 +426,41 @@ const pairing = {
       parameter_range: ParameterRange | null,
       unsafe_connection = false,
     ): PairingResponseProduceResult {
-      const result = call(
+      return producePairResponse(
         'produce_pair_response_message',
         channel_id,
-        encodeMessage(MessageKind.PairRequest, request),
+        request,
         secret_key,
-        encodeOptionalMessage(MessageKind.CommunicationInfo, communication_info),
-        encodeOptionalMessage(MessageKind.ParameterRange, parameter_range),
+        communication_info,
+        parameter_range,
         unsafe_connection,
-      ) as {
-        response_wire_bytes: ArrayBuffer;
-        peer_transports: ArrayBuffer;
-        shared_key: ArrayBuffer;
-        channel_id: bigint;
-      };
-      return {
-        envelope: bytes(result.response_wire_bytes),
-        peer_transports: decodeTransportList(result.peer_transports),
-        shared_key: bytes(result.shared_key),
-        channel_id: result.channel_id,
-      };
+      );
+    },
+
+    /** `produce` for a requester that speaks a protocol version before 1.0:
+     * the handshake key is the ML-KEM shared secret XOR the ECDH shared
+     * secret.
+     *
+     * @deprecated Pairs with peers before protocol version 1.0 through the
+     * XOR combiner, which does not bind the ciphertexts; removed once those
+     * versions are no longer supported. Use `produce`. */
+    produce_legacy(
+      channel_id: bigint,
+      request: PairRequestMessage,
+      secret_key: Uint8Array,
+      communication_info: CommunicationInfo | null,
+      parameter_range: ParameterRange | null,
+      unsafe_connection = false,
+    ): PairingResponseProduceResult {
+      return producePairResponse(
+        'produce_pair_response_message_legacy',
+        channel_id,
+        request,
+        secret_key,
+        communication_info,
+        parameter_range,
+        unsafe_connection,
+      );
     },
 
     extract(
@@ -410,20 +478,44 @@ const pairing = {
       };
     },
 
+    /** The handshake key binds the ML-KEM and ECDH ciphertexts; finish a
+     * pairing with a contact creator that speaks a protocol version before
+     * 1.0 with `process_legacy`. */
     process(
       contact_message: ContactMessage,
       response: PairResponseMessage,
       secret_key: Uint8Array,
       parameter_range: ParameterRange | null,
     ): PairingProcessResult {
-      const result = call(
+      return processPairResponse(
         'process_pair_response_message',
-        encodeContact(contact_message),
-        encodeMessage(MessageKind.PairResponse, response),
+        contact_message,
+        response,
         secret_key,
-        encodeOptionalMessage(MessageKind.ParameterRange, parameter_range),
-      ) as { shared_key: ArrayBuffer; channel_id: bigint };
-      return { shared_key: bytes(result.shared_key), channel_id: result.channel_id };
+        parameter_range,
+      );
+    },
+
+    /** `process` for a contact creator that speaks a protocol version before
+     * 1.0: the handshake key is the ML-KEM shared secret XOR the ECDH shared
+     * secret.
+     *
+     * @deprecated Pairs with peers before protocol version 1.0 through the
+     * XOR combiner, which does not bind the ciphertexts; removed once those
+     * versions are no longer supported. Use `process`. */
+    process_legacy(
+      contact_message: ContactMessage,
+      response: PairResponseMessage,
+      secret_key: Uint8Array,
+      parameter_range: ParameterRange | null,
+    ): PairingProcessResult {
+      return processPairResponse(
+        'process_pair_response_message_legacy',
+        contact_message,
+        response,
+        secret_key,
+        parameter_range,
+      );
     },
 
     produce_pre_pair(

@@ -5,7 +5,7 @@
 //! `DeRecProtocol::set_*` methods.
 
 use std::collections::HashMap;
-use std::slice;
+use std::{ptr, slice};
 
 use super::DeRecProtocolHandle;
 use crate::ffi::common::{DeRecBuffer, empty_buffer, vec_into_buffer};
@@ -13,7 +13,11 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error,
     success,
 };
+use crate::ffi::protocol::stores::{
+    CommunicationInfoValidatorCallbacks, DotnetCommunicationInfoValidator,
+};
 use crate::ffi::protocol_version::DeRecProtocolVersionResult;
+use derec_library::protocol::DeRecCommunicationInfoValidator;
 
 /// Replace this node's local `communication_info` map. Does not contact
 /// peers — follow up with `start(FlowKind::UpdateChannelInfo)` to
@@ -55,6 +59,41 @@ pub unsafe extern "C" fn derec_protocol_set_communication_info(
     let h = unsafe { &*handle };
     let mut inner = h.lock_inner();
     inner.set_communication_info(info);
+    success()
+}
+
+/// Install, replace or, with a null `callbacks`, remove the check on the
+/// communication info every peer sends. See
+/// [`CommunicationInfoValidatorCallbacks`] for the JSON it is given and
+/// answers, and
+/// [`derec_library::protocol::DeRecCommunicationInfoValidator`] for when it is
+/// called and what its answer does.
+///
+/// # Safety
+///
+/// `handle` must be a valid pointer returned by
+/// [`super::derec_protocol_new`]. `callbacks` is null, or valid for reads of
+/// a [`CommunicationInfoValidatorCallbacks`]; it is copied, and its
+/// `user_data` must stay valid until the validator is replaced, removed or
+/// the handle freed. Concurrent calls on the same handle from different
+/// threads are safe: the handle's internal mutex serializes them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn derec_protocol_set_communication_info_validator(
+    handle: *mut DeRecProtocolHandle,
+    callbacks: *const CommunicationInfoValidatorCallbacks,
+) -> DeRecError {
+    if handle.is_null() {
+        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
+    }
+    let validator: Option<Box<dyn DeRecCommunicationInfoValidator>> = if callbacks.is_null() {
+        None
+    } else {
+        Some(Box::new(DotnetCommunicationInfoValidator {
+            cb: unsafe { ptr::read(callbacks) },
+        }))
+    };
+    let h = unsafe { &*handle };
+    h.lock_inner().set_communication_info_validator(validator);
     success()
 }
 

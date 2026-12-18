@@ -9,6 +9,7 @@
 //! shared backends.
 
 mod channel_store;
+mod communication_info_validator;
 mod secret_store;
 mod share_store;
 mod state_store;
@@ -20,6 +21,10 @@ mod user_secret_store;
 mod test_support;
 
 pub use channel_store::{ChannelStoreFuture, DeRecChannelStore};
+pub use communication_info_validator::{
+    CommunicationInfoFuture, CommunicationInfoOrigin, CommunicationInfoRejected,
+    DeRecCommunicationInfoValidator, ReceivedCommunicationInfo,
+};
 pub use secret_store::{DeRecSecretStore, SecretStoreFuture};
 pub use share_store::{DeRecShareStore, ShareStoreFuture};
 pub use state_store::{DeRecStateStore, StateStoreFuture};

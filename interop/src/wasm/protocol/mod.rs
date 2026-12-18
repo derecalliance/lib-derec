@@ -64,6 +64,7 @@ use crate::wasm::primitives::pairing::ContactMessage as PairingContactMessage;
 use crate::wasm::protocol_version::version_to_js;
 use crate::wasm::ts_bindings_utils::{js_error, js_error_from_lib, u32_arg};
 use derec_library::interop_support::unpair_ack_from_name;
+use derec_library::protocol::DeRecCommunicationInfoValidator;
 use derec_library::protocol_version::ProtocolVersion;
 use derec_library::{
     protocol::{
@@ -81,7 +82,8 @@ use js_sys::{Array, BigInt, Map, Reflect};
 use serde::de::DeserializeOwned;
 use serde_wasm_bindgen::Serializer;
 use stores::{
-    JsChannelStore, JsSecretStore, JsShareStore, JsStateStore, JsTransport, JsUserSecretStore,
+    JsChannelStore, JsCommunicationInfoValidator, JsSecretStore, JsShareStore, JsStateStore,
+    JsTransport, JsUserSecretStore,
 };
 use tokio::sync::Mutex;
 use wasm_bindgen::prelude::*;
@@ -177,6 +179,7 @@ pub struct DeRecProtocolBuilderWasm {
     user_secret_store: Option<JsValue>,
     state_store: Option<JsValue>,
     transport: Option<JsValue>,
+    communication_info_validator: Option<JsValue>,
     /// Every data setting made so far, by the per-option setters and by
     /// `withConfig`, applied with [`DeRecProtocolBuilder::with_config`] at
     /// `build()`.
@@ -200,8 +203,22 @@ impl DeRecProtocolBuilderWasm {
             user_secret_store: None,
             state_store: None,
             transport: None,
+            communication_info_validator: None,
             config: DeRecProtocolConfig::default(),
         })
+    }
+
+    /// Check, and trim, the communication info every peer sends. `validator`
+    /// is an object whose `validate(received)` returns, or resolves to,
+    /// `{ entries }` or `{ rejected }`; see
+    /// [`derec_library::protocol::DeRecCommunicationInfoValidator`]. Optional.
+    #[wasm_bindgen(js_name = withCommunicationInfoValidator)]
+    pub fn with_communication_info_validator(
+        mut self,
+        validator: JsValue,
+    ) -> DeRecProtocolBuilderWasm {
+        self.communication_info_validator = Some(validator);
+        self
     }
 
     #[wasm_bindgen(js_name = withChannelStore)]
@@ -625,6 +642,12 @@ impl DeRecProtocolBuilderWasm {
             .with_state_store(JsStateStore(state_store))
             .with_transport(JsTransport(transport))
             .with_config(self.config);
+        let builder = match self.communication_info_validator {
+            Some(validator) => {
+                builder.with_communication_info_validator(JsCommunicationInfoValidator(validator))
+            }
+            None => builder,
+        };
         let inner = builder.build().map_err(js_error_from_lib)?;
         Ok(DeRecProtocolWasm {
             secret_id: inner.secret_id(),
@@ -703,6 +726,23 @@ impl DeRecProtocolWasm {
 
     /// Replace this node's local communication info. Does not contact peers —
     /// follow up with a `start(UpdateChannelInfo, ...)` to propagate.
+    /// Install, replace or, with `null`/`undefined`, remove the check on the
+    /// communication info every peer sends; see
+    /// `DeRecProtocolBuilder.withCommunicationInfoValidator`.
+    #[wasm_bindgen(js_name = "setCommunicationInfoValidator")]
+    pub async fn set_communication_info_validator(&self, validator: JsValue) {
+        let validator: Option<Box<dyn DeRecCommunicationInfoValidator>> =
+            if validator.is_null() || validator.is_undefined() {
+                None
+            } else {
+                Some(Box::new(JsCommunicationInfoValidator(validator)))
+            };
+        self.inner
+            .lock()
+            .await
+            .set_communication_info_validator(validator);
+    }
+
     #[wasm_bindgen(js_name = "setCommunicationInfo")]
     pub async fn set_communication_info(&self, info: JsValue) -> Result<(), JsValue> {
         let map: HashMap<String, String> = if info.is_null() || info.is_undefined() {

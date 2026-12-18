@@ -162,6 +162,16 @@ public static class DeRecCode
     /// </summary>
     public const int ContactInUse = 24;
 
+    /// <summary>
+    /// The application's <c>ICommunicationInfoValidator</c> refused a peer's
+    /// communication info, or could not judge it. The peer was answered with
+    /// status <c>REJECTED</c> and the validator's reason as memo; nothing of
+    /// it was stored. <see cref="DeRecException.ChannelId"/> names the
+    /// channel. <see cref="DeRecException.Category"/> is
+    /// <see cref="DeRecCategory.InvalidInput"/>.
+    /// </summary>
+    public const int CommunicationInfoRejected = 25;
+
     public const int EmptyTransportUri = 40;
     public const int InvalidContactMessage = 41;
     public const int InvalidPairRequestMessage = 42;

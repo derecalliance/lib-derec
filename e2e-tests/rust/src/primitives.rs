@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
+use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_library::derec_message::{apply_trace_id, encrypted_payload, read_trace_id};
 use derec_library::primitives::Error;
 use derec_library::primitives::discovery::{
@@ -23,8 +24,9 @@ use derec_library::protocol_version;
 use derec_library::transport::TransportPolicy;
 use derec_library::types::{ChannelId, ChannelKey, SharedKey};
 use derec_proto::{
-    ContactMessage, ContactMode, DeRecMessage, PairResponseMessage, PrePairRequestMessage,
-    PrePairResponseMessage, Protocol, SenderKind, TransportProtocol,
+    CommunicationInfo, ContactMessage, ContactMode, DeRecMessage, PairRequestMessage,
+    PairResponseMessage, ParameterRange, PrePairRequestMessage, PrePairResponseMessage, Protocol,
+    SenderKind, TransportProtocol,
 };
 use prost::Message;
 use std::collections::HashMap;
@@ -36,6 +38,7 @@ pub fn run_all() {
     run_pairing_flow_hashed_keys_test();
     run_fingerprint_nonce_opens_the_commitment_test();
     run_tampered_fingerprint_nonce_test();
+    run_legacy_pairing_test();
     run_pre_pair_response_without_commitment_test();
     run_relay_reusing_creator_commitment_test();
     run_sharing_flow_test();
@@ -358,6 +361,29 @@ fn inline_keys_handshake() -> (
     pair_request::ProduceResult,
     SharedKey,
 ) {
+    inline_keys_handshake_with(pair_response::produce)
+}
+
+/// The creator's side of a pairing: `pair_response::produce` or its legacy
+/// twin.
+type ProducePairResponse = fn(
+    ChannelId,
+    &PairRequestMessage,
+    &PairingSecretKeyMaterial,
+    Option<CommunicationInfo>,
+    Option<ParameterRange>,
+    TransportPolicy,
+) -> Result<pair_response::ProduceResult, Error>;
+
+/// [`inline_keys_handshake`] with the creator answering through `produce`.
+fn inline_keys_handshake_with(
+    produce: ProducePairResponse,
+) -> (
+    ContactMessage,
+    PairResponseMessage,
+    pair_request::ProduceResult,
+    SharedKey,
+) {
     let channel_id = ChannelId(31);
     let contact = pair_request::create_contact(
         channel_id,
@@ -382,7 +408,7 @@ fn inline_keys_handshake() -> (
         pair_request::extract(&pair_req.envelope, creator_secret.ecies_secret_key(), None)
             .expect("pair_request::extract failed")
             .request;
-    let pair_resp = pair_response::produce(
+    let pair_resp = produce(
         channel_id,
         &request,
         &creator_secret,
@@ -429,6 +455,33 @@ fn run_fingerprint_nonce_opens_the_commitment_test() {
     );
 
     println!("Fingerprint nonce opens the creator's commitment passed.");
+}
+
+/// A peer before protocol 1.0 combines the pairing secrets by XOR only: both
+/// sides of a pairing with it use the legacy functions, and a pairing that
+/// mixes the two combiners is refused.
+#[allow(deprecated)]
+fn run_legacy_pairing_test() {
+    println!("=== Legacy pairing test ===");
+
+    let (contact, response, pair_req, creator_key) =
+        inline_keys_handshake_with(pair_response::produce_legacy);
+    let processed = pair_response::process_legacy(&contact, &response, &pair_req.secret_key, None)
+        .expect("a legacy pairing completes between legacy sides");
+    assert_eq!(processed.shared_key, creator_key);
+    assert_eq!(processed.channel_id, ChannelId::from(response.channel_id));
+
+    let mixed = pair_response::process(&contact, &response, &pair_req.secret_key, None);
+    assert!(
+        matches!(
+            mixed,
+            Err(Error::Pairing(PairingError::ProtocolViolation(_)))
+        ),
+        "a legacy response finished with the ciphertext-binding combiner is refused: {:?}",
+        mixed.err()
+    );
+
+    println!("Legacy pairing test passed.");
 }
 
 fn run_tampered_fingerprint_nonce_test() {

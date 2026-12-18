@@ -35,6 +35,7 @@ func runPrimitives() {
 	runNoKeysPairingFlow()
 	runFingerprintCommitmentHandshake()
 	runFingerprintNonceTampered()
+	runLegacyPairing()
 	runPrePairWithoutCommitment()
 	runPrePairKeysSplitAtAnotherPoint()
 	runNoKeysRelayCopiesCommitment()
@@ -648,9 +649,20 @@ type inlineKeysHandshakeResult struct {
 	responseProto    []byte
 	scannerSecret    []byte
 	creatorKey       []byte
+	creatorChannelID uint64
 }
 
+// producePairResponse is the creator's side of a pairing:
+// pairing.Response.Produce or its legacy twin.
+type producePairResponse func(channelID uint64, requestProto, secretKeyMaterial, communicationInfo, parameterRange []byte, unsafeConnection bool) (pairing.ProducedResponse, error)
+
 func inlineKeysHandshake() inlineKeysHandshakeResult {
+	return inlineKeysHandshakeWith(pairing.Response.Produce)
+}
+
+// inlineKeysHandshakeWith is inlineKeysHandshake with the creator answering
+// through produce.
+func inlineKeysHandshakeWith(produce producePairResponse) inlineKeysHandshakeResult {
 	const channelID = uint64(42)
 	created, err := pairing.Request.CreateContact(channelID, pairing.ContactModeInlineKeys, transportListBytes("https://relay.example/alice"), nil)
 	must(err, "pairing.Request.CreateContact")
@@ -662,7 +674,7 @@ func inlineKeysHandshake() inlineKeysHandshakeResult {
 	must(err, "pairing.Request.Produce")
 	extractedReq, err := pairing.Request.Extract(req.Envelope, created.SecretKeyMaterial, nil)
 	must(err, "pairing.Request.Extract")
-	produced, err := pairing.Response.Produce(channelID, extractedReq.RequestProto, created.SecretKeyMaterial, nil, nil, false)
+	produced, err := produce(channelID, extractedReq.RequestProto, created.SecretKeyMaterial, nil, nil, false)
 	must(err, "pairing.Response.Produce")
 	extractedResp, err := pairing.Response.Extract(produced.Envelope, req.SecretKeyMaterial)
 	must(err, "pairing.Response.Extract")
@@ -671,7 +683,26 @@ func inlineKeysHandshake() inlineKeysHandshakeResult {
 		responseProto:    extractedResp.ResponseProto,
 		scannerSecret:    req.SecretKeyMaterial,
 		creatorKey:       produced.SharedKey,
+		creatorChannelID: produced.ChannelID,
 	}
+}
+
+// runLegacyPairing: a peer before protocol 1.0 combines the pairing secrets
+// by XOR only. Both sides of a pairing with it use the legacy functions, and
+// a pairing that mixes the two combiners is refused.
+func runLegacyPairing() {
+	fmt.Println("=== Legacy pairing test ===")
+	h := inlineKeysHandshakeWith(pairing.Response.ProduceLegacy)
+
+	processed, err := pairing.Response.ProcessLegacy(h.initiatorContact, h.responseProto, h.scannerSecret, nil)
+	must(err, "pairing.Response.ProcessLegacy")
+	assertTrue(bytes.Equal(processed.SharedKey, h.creatorKey), "both sides of a legacy pairing must derive the same shared key")
+	assertTrue(processed.ChannelID == h.creatorChannelID, "both sides of a legacy pairing must derive the same rekeyed channel id")
+
+	_, err = pairing.Response.Process(h.initiatorContact, h.responseProto, h.scannerSecret, nil)
+	assertPairingCode(err, derec.CodeProtocolViolation, "pairing.Response.Process (legacy response)")
+
+	fmt.Println("Legacy pairing test passed.")
 }
 
 // runFingerprintCommitmentHandshake: an honest INLINE_KEYS handshake reveals

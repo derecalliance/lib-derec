@@ -21,6 +21,7 @@ internal static class Primitives
     {
         RunProtocolVersionTest();
         RunPairingFlowTest();
+        RunLegacyPairingTest();
         RunPairingRefusesIncompatibleParameterRangeTest();
         RunContactOfferListRoundTripTest();
         RunPairingFlowHashedKeysTest();
@@ -171,6 +172,56 @@ internal static class Primitives
         Console.WriteLine($"  channel id rekeyed: {channelId} → {produced.ChannelId}");
 
         Console.WriteLine("Pairing flow test (INLINE_KEYS) passed.");
+    }
+
+    /// <summary>
+    /// The legacy twins pair with a peer before protocol version 1.0 through
+    /// the XOR combiner. Both sides must use the same combiner: a response
+    /// produced with the legacy twin does not process with the current one.
+    /// </summary>
+    private static void RunLegacyPairingTest()
+    {
+        Console.WriteLine("=== Legacy pairing (XOR combiner) ===");
+
+        const ulong channelId = 21;
+        var transports = new[] { new TransportProtocol("https://example.com/creator") };
+        var scannerTransports = new[] { new TransportProtocol("https://example.com/scanner") };
+
+#pragma warning disable CS0618
+        var contact = Pairing.Request.CreateContact(channelId, ContactMode.InlineKeys, transports);
+        var request = Pairing.Request.Produce(Pairing.SenderKind.Helper, scannerTransports, contact.ContactMessage);
+        var extracted = Pairing.Request.Extract(request.Envelope, contact.SecretKeyMaterial);
+        var produced = Pairing.Response.ProduceLegacy(
+            channelId, extracted.RequestProtoBytes, contact.SecretKeyMaterial);
+        var response = Pairing.Response.Extract(produced.Envelope, request.SecretKeyMaterial);
+        var processed = Pairing.Response.ProcessLegacy(
+            request.InitiatorContactMessage, response.ResponseProtoBytes, request.SecretKeyMaterial);
+
+        if (!produced.SharedKey.SequenceEqual(processed.SharedKey))
+            throw new InvalidOperationException("Legacy pairing failed: shared keys do not match.");
+        if (produced.ChannelId != processed.ChannelId)
+            throw new InvalidOperationException($"Legacy pairing failed: rekeyed channel id mismatch (produce={produced.ChannelId} process={processed.ChannelId}).");
+        Console.WriteLine("  legacy produce + legacy process agree  ✓");
+
+        var mixedContact = Pairing.Request.CreateContact(channelId, ContactMode.InlineKeys, transports);
+        var mixedRequest = Pairing.Request.Produce(Pairing.SenderKind.Helper, scannerTransports, mixedContact.ContactMessage);
+        var mixedExtracted = Pairing.Request.Extract(mixedRequest.Envelope, mixedContact.SecretKeyMaterial);
+        var mixedProduced = Pairing.Response.ProduceLegacy(
+            channelId, mixedExtracted.RequestProtoBytes, mixedContact.SecretKeyMaterial);
+#pragma warning restore CS0618
+        var mixedResponse = Pairing.Response.Extract(mixedProduced.Envelope, mixedRequest.SecretKeyMaterial);
+        try
+        {
+            Pairing.Response.Process(
+                mixedRequest.InitiatorContactMessage, mixedResponse.ResponseProtoBytes, mixedRequest.SecretKeyMaterial);
+        }
+        catch (DeRecException e) when (e.Code == DeRecCode.ProtocolViolation)
+        {
+            Console.WriteLine($"  legacy produce + current process refused ({e.CategoryName}/{e.CodeName})  ✓");
+            Console.WriteLine("Legacy pairing test passed.");
+            return;
+        }
+        throw new InvalidOperationException("Legacy pairing failed: mixing combiners must fail with protocol_violation.");
     }
 
     private static byte[] ShareSizeRange(long min, long max) =>

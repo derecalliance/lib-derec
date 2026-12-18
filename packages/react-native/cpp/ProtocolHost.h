@@ -40,7 +40,8 @@ class ProtocolHost : public facebook::jsi::HostObject {
                uint64_t secretId,
                std::shared_ptr<Invoker> invoker,
                std::shared_ptr<InstanceState> state,
-               std::shared_ptr<StoreBindings> stores);
+               std::shared_ptr<StoreBindings> stores,
+               std::shared_ptr<CommunicationInfoValidatorBinding> validator);
 
   ~ProtocolHost() override;
 
@@ -82,6 +83,10 @@ class ProtocolHost : public facebook::jsi::HostObject {
   // lets that queued task keep `StoreBindings` (and the JS store objects it
   // retains) alive until it actually runs.
   std::shared_ptr<StoreBindings> stores_;
+  /// Every validator installed on the handle, the current one last. The
+  /// library calls through a binding's `user_data` until it is replaced, so
+  /// each is released only with the handle.
+  std::vector<std::shared_ptr<CommunicationInfoValidatorBinding>> validators_;
   WorkerThread worker_;
 };
 

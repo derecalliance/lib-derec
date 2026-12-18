@@ -28,6 +28,7 @@ use crate::ffi::error::{
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_library::Error;
 use derec_library::extensions::transport_protocol::TransportProtocolExt as _;
+use derec_library::primitives::Error as PrimitivesError;
 use derec_library::primitives::pairing::{self, request, response};
 use derec_library::transport::TransportPolicy;
 use derec_library::types::ChannelId;
@@ -523,12 +524,106 @@ pub extern "C" fn extract_pair_request(
 /// parameter range; otherwise it must be serialized
 /// [`derec_proto::ParameterRange`] proto bytes.
 ///
+/// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+/// the ciphertexts; answer a requester that speaks a protocol version before
+/// 1.0 with [`produce_pair_response_message_legacy`]. See
+/// [`derec_library::primitives::pairing::response::produce`].
+///
 /// # Safety
 ///
 /// Non-null input pointers must point to the corresponding readable byte ranges.
 #[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
 pub extern "C" fn produce_pair_response_message(
+    channel_id: u64,
+    request_proto_ptr: *const u8,
+    request_proto_len: usize,
+    secret_key_material_ptr: *const u8,
+    secret_key_material_len: usize,
+    communication_info_ptr: *const u8,
+    communication_info_len: usize,
+    parameter_range_ptr: *const u8,
+    parameter_range_len: usize,
+    unsafe_connection: u32,
+) -> ProducePairResponseMessageResult {
+    produce_pair_response_with(
+        response::produce,
+        channel_id,
+        request_proto_ptr,
+        request_proto_len,
+        secret_key_material_ptr,
+        secret_key_material_len,
+        communication_info_ptr,
+        communication_info_len,
+        parameter_range_ptr,
+        parameter_range_len,
+        unsafe_connection,
+    )
+}
+
+/// [`produce_pair_response_message`] for a requester that speaks a protocol
+/// version before 1.0: the handshake key is the ML-KEM shared secret XOR the
+/// ECDH shared secret, the only combiner those versions know.
+///
+/// Deprecated: removed once protocol versions before 1.0 are no longer
+/// supported. See
+/// [`derec_library::primitives::pairing::response::produce_legacy`].
+///
+/// # Safety
+///
+/// Non-null input pointers must point to the corresponding readable byte ranges.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub extern "C" fn produce_pair_response_message_legacy(
+    channel_id: u64,
+    request_proto_ptr: *const u8,
+    request_proto_len: usize,
+    secret_key_material_ptr: *const u8,
+    secret_key_material_len: usize,
+    communication_info_ptr: *const u8,
+    communication_info_len: usize,
+    parameter_range_ptr: *const u8,
+    parameter_range_len: usize,
+    unsafe_connection: u32,
+) -> ProducePairResponseMessageResult {
+    #[allow(deprecated)]
+    let produce: ProduceResponse = response::produce_legacy;
+    produce_pair_response_with(
+        produce,
+        channel_id,
+        request_proto_ptr,
+        request_proto_len,
+        secret_key_material_ptr,
+        secret_key_material_len,
+        communication_info_ptr,
+        communication_info_len,
+        parameter_range_ptr,
+        parameter_range_len,
+        unsafe_connection,
+    )
+}
+
+/// [`response::produce`] or its legacy twin.
+type ProduceResponse = fn(
+    ChannelId,
+    &PairRequestMessage,
+    &PairingSecretKeyMaterial,
+    Option<CommunicationInfo>,
+    Option<ParameterRange>,
+    TransportPolicy,
+) -> Result<response::ProduceResult, PrimitivesError>;
+
+/// [`response::process`] or its legacy twin.
+type ProcessResponse = fn(
+    &ContactMessage,
+    &PairResponseMessage,
+    &PairingSecretKeyMaterial,
+    Option<&ParameterRange>,
+) -> Result<response::ProcessResult, PrimitivesError>;
+
+#[allow(clippy::too_many_arguments)]
+fn produce_pair_response_with(
+    produce: ProduceResponse,
     channel_id: u64,
     request_proto_ptr: *const u8,
     request_proto_len: usize,
@@ -578,7 +673,7 @@ pub extern "C" fn produce_pair_response_message(
             Err(e) => return with_err(e),
         };
 
-    match response::produce(
+    match produce(
         ChannelId(channel_id),
         &request,
         &pairing_secret_key_material,
@@ -653,12 +748,79 @@ pub extern "C" fn extract_pair_response(
 /// range; otherwise it must be serialized [`derec_proto::ParameterRange`]
 /// proto bytes. See [`derec_library::primitives::pairing::response::process`].
 ///
+/// The handshake key combines the ML-KEM and ECDH shared secrets by binding
+/// the ciphertexts; finish a pairing with a contact creator that speaks a
+/// protocol version before 1.0 with [`process_pair_response_message_legacy`].
+///
 /// # Safety
 ///
 /// Non-null input pointers must point to the corresponding readable byte ranges.
 #[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
 pub extern "C" fn process_pair_response_message(
+    contact_message_ptr: *const u8,
+    contact_message_len: usize,
+    response_proto_ptr: *const u8,
+    response_proto_len: usize,
+    secret_key_material_ptr: *const u8,
+    secret_key_material_len: usize,
+    parameter_range_ptr: *const u8,
+    parameter_range_len: usize,
+) -> ProcessPairResponseMessageResult {
+    process_pair_response_with(
+        response::process,
+        contact_message_ptr,
+        contact_message_len,
+        response_proto_ptr,
+        response_proto_len,
+        secret_key_material_ptr,
+        secret_key_material_len,
+        parameter_range_ptr,
+        parameter_range_len,
+    )
+}
+
+/// [`process_pair_response_message`] for a contact creator that speaks a
+/// protocol version before 1.0: the handshake key is the ML-KEM shared secret
+/// XOR the ECDH shared secret, the only combiner those versions know.
+///
+/// Deprecated: removed once protocol versions before 1.0 are no longer
+/// supported. See
+/// [`derec_library::primitives::pairing::response::process_legacy`].
+///
+/// # Safety
+///
+/// Non-null input pointers must point to the corresponding readable byte ranges.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub extern "C" fn process_pair_response_message_legacy(
+    contact_message_ptr: *const u8,
+    contact_message_len: usize,
+    response_proto_ptr: *const u8,
+    response_proto_len: usize,
+    secret_key_material_ptr: *const u8,
+    secret_key_material_len: usize,
+    parameter_range_ptr: *const u8,
+    parameter_range_len: usize,
+) -> ProcessPairResponseMessageResult {
+    #[allow(deprecated)]
+    let process: ProcessResponse = response::process_legacy;
+    process_pair_response_with(
+        process,
+        contact_message_ptr,
+        contact_message_len,
+        response_proto_ptr,
+        response_proto_len,
+        secret_key_material_ptr,
+        secret_key_material_len,
+        parameter_range_ptr,
+        parameter_range_len,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_pair_response_with(
+    process: ProcessResponse,
     contact_message_ptr: *const u8,
     contact_message_len: usize,
     response_proto_ptr: *const u8,
@@ -717,7 +879,7 @@ pub extern "C" fn process_pair_response_message(
             Err(e) => return with_err(e),
         };
 
-    match response::process(
+    match process(
         &contact_message,
         &response,
         &pairing_secret_key_material,

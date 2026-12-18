@@ -117,7 +117,10 @@ pub struct ProcessPrePairResult {
 ///
 /// 1. Validates the provided [`derec_proto::PairRequestMessage`] contents
 /// 2. Finalizes the initiator-side pairing computation using its previously stored
-///    [`derec_cryptography::pairing::PairingSecretKeyMaterial`]
+///    [`derec_cryptography::pairing::PairingSecretKeyMaterial`], combining the ML-KEM and
+///    ECDH shared secrets by a hash that binds the request and its own keys.
+///    A requester that speaks a protocol version before 1.0 combines them by XOR; answer it
+///    with [`produce_legacy`] instead.
 /// 3. Derives the 256-bit channel key ([`derec_cryptography::pairing::PairingSharedKey`])
 ///    from the handshake key and its own fingerprint nonce
 /// 4. Constructs a [`derec_proto::PairResponseMessage`] with an `Ok` status, revealing
@@ -266,6 +269,75 @@ pub fn produce(
     parameter_range: Option<ParameterRange>,
     policy: TransportPolicy,
 ) -> Result<ProduceResult, Error> {
+    produce_with(
+        channel_id,
+        request,
+        pairing_secret_key_material,
+        communication_info,
+        parameter_range,
+        policy,
+        Handshake::Current,
+    )
+}
+
+/// [`produce`] for a requester that speaks a protocol version before 1.0.
+///
+/// Identical to [`produce`] except that the handshake key is the ML-KEM
+/// shared secret XOR the ECDH shared secret, the only combiner those
+/// versions know. Both sides of a pairing must use the same combiner, so a pairing
+/// between a requester that called [`process_legacy`] and a creator that
+/// called [`produce`], or the reverse, fails
+/// [`PairingError::ProtocolViolation`] on the requester's channel id check.
+///
+/// # Errors
+///
+/// As [`produce`].
+#[deprecated(
+    since = "1.0.0-alpha.6",
+    note = "pairs with peers before protocol version 1.0 through the XOR combiner, which does \
+            not bind the ciphertexts; removed once those versions are no longer supported; \
+            use `produce`"
+)]
+pub fn produce_legacy(
+    channel_id: ChannelId,
+    request: &PairRequestMessage,
+    pairing_secret_key_material: &PairingSecretKeyMaterial,
+    communication_info: Option<CommunicationInfo>,
+    parameter_range: Option<ParameterRange>,
+    policy: TransportPolicy,
+) -> Result<ProduceResult, Error> {
+    produce_with(
+        channel_id,
+        request,
+        pairing_secret_key_material,
+        communication_info,
+        parameter_range,
+        policy,
+        Handshake::Legacy,
+    )
+}
+
+/// Which handshake key a pairing derives.
+#[derive(Clone, Copy)]
+enum Handshake {
+    /// Binds the ciphertexts, as every device at protocol 1.0 or later does.
+    Current,
+    /// The ML-KEM shared secret XOR the ECDH shared secret, the only
+    /// combiner of peers before protocol 1.0.
+    Legacy,
+}
+
+/// [`produce`] and [`produce_legacy`], with the handshake key that tells
+/// them apart.
+fn produce_with(
+    channel_id: ChannelId,
+    request: &PairRequestMessage,
+    pairing_secret_key_material: &PairingSecretKeyMaterial,
+    communication_info: Option<CommunicationInfo>,
+    parameter_range: Option<ParameterRange>,
+    policy: TransportPolicy,
+    handshake: Handshake,
+) -> Result<ProduceResult, Error> {
     request.validate()?;
 
     check_parameter_range(request, parameter_range.as_ref())?;
@@ -287,10 +359,18 @@ pub fn produce(
         }
     };
 
-    let shared_key = SharedKey::from(
-        cryptography_pairing::finish_pairing_initiator(initiator_material, &pairing_request)
-            .map_err(|e| PairingError::FinishPairingInitiator { source: e })?,
-    );
+    let derived = match handshake {
+        Handshake::Current => {
+            cryptography_pairing::finish_pairing_initiator(initiator_material, &pairing_request)
+        }
+        #[allow(deprecated)]
+        Handshake::Legacy => cryptography_pairing::finish_pairing_initiator_legacy(
+            initiator_material,
+            &pairing_request,
+        ),
+    };
+    let shared_key =
+        SharedKey::from(derived.map_err(|e| PairingError::FinishPairingInitiator { source: e })?);
 
     let rekeyed_channel_id = derive_rekeyed_channel_id(channel_id, &shared_key);
 
@@ -764,6 +844,16 @@ pub fn extract_pre_pair(envelope_bytes: &[u8]) -> Result<PrePairExtractResult, E
 ///
 /// - `shared_key`: the responder-side derived pairing shared key
 ///
+/// # Handshake key
+///
+/// The ML-KEM and ECDH shared secrets are combined by a hash that binds the pairing request
+/// this side sent and the contact creator's keys; see
+/// [`finish_pairing_responder`](derec_cryptography::pairing::finish_pairing_responder).
+/// A contact creator that speaks a protocol version before 1.0 combines them by XOR; finish
+/// a pairing with it with [`process_legacy`] instead. So must responder material stored by a
+/// release before 1.0, which reads as the deprecated `LegacyResponder` variant: `process`
+/// refuses it with [`PairingError::Invariant`].
+///
 /// # Parameter-range compatibility
 ///
 /// The range the contact creator advertised is checked against `parameter_range` before
@@ -784,6 +874,8 @@ pub fn extract_pre_pair(envelope_bytes: &[u8]) -> Result<PrePairExtractResult, E
 /// - [`PairingError::ProtocolViolation`] if the response does not match the pairing session
 ///   (for example, nonce mismatch)
 /// - [`PairingError::Invariant`] if `pairing_secret_key_material` is not the `Responder` variant
+/// - [`PairingError::Invariant`] if `pairing_secret_key_material` is the `LegacyResponder`
+///   variant; finish that pairing with [`process_legacy`]
 /// - [`PairingError::FinishPairingResponder`] if final pairing derivation fails
 ///
 /// # Security Notes
@@ -868,29 +960,110 @@ pub fn process(
     pairing_secret_key_material: &PairingSecretKeyMaterial,
     parameter_range: Option<&ParameterRange>,
 ) -> Result<ProcessResult, Error> {
+    process_with(
+        contact_message,
+        response,
+        pairing_secret_key_material,
+        parameter_range,
+        Handshake::Current,
+    )
+}
+
+/// [`process`] for a contact creator that speaks a protocol version before
+/// 1.0.
+///
+/// Identical to [`process`] except that the handshake key is the ML-KEM
+/// shared secret XOR the ECDH shared secret, the only combiner those
+/// versions know. Both sides of a pairing must use the same combiner; see
+/// [`produce_legacy`]. It accepts responder material of either form,
+/// including the `LegacyResponder` material a release before 1.0 stored.
+///
+/// # Errors
+///
+/// As [`process`].
+#[deprecated(
+    since = "1.0.0-alpha.6",
+    note = "pairs with peers before protocol version 1.0 through the XOR combiner, which does \
+            not bind the ciphertexts; removed once those versions are no longer supported; \
+            use `process`"
+)]
+pub fn process_legacy(
+    contact_message: &ContactMessage,
+    response: &PairResponseMessage,
+    pairing_secret_key_material: &PairingSecretKeyMaterial,
+    parameter_range: Option<&ParameterRange>,
+) -> Result<ProcessResult, Error> {
+    process_with(
+        contact_message,
+        response,
+        pairing_secret_key_material,
+        parameter_range,
+        Handshake::Legacy,
+    )
+}
+
+/// [`process`] and [`process_legacy`], with the handshake key that tells
+/// them apart.
+fn process_with(
+    contact_message: &ContactMessage,
+    response: &PairResponseMessage,
+    pairing_secret_key_material: &PairingSecretKeyMaterial,
+    parameter_range: Option<&ParameterRange>,
+    handshake: Handshake,
+) -> Result<ProcessResult, Error> {
     check_compatibility(parameter_range, response.parameter_range.as_ref())?;
 
-    let responder_material =
-        validate_process_inputs(contact_message, response, pairing_secret_key_material)?;
+    validate_process_inputs(contact_message, response)?;
 
     let pairing_contact_key_material = build_pairing_contact_material(contact_message);
     let (fingerprint_commitment, fingerprint_nonce) =
         fingerprint_opening(contact_message, response)?;
 
-    let shared_key = SharedKey::from(
-        cryptography_pairing::finish_pairing_responder(
-            responder_material,
-            &pairing_contact_key_material,
-            &fingerprint_commitment,
-            &fingerprint_nonce,
-        )
-        .map_err(|e| match e {
-            DerecPairingError::FingerprintCommitmentMismatch => {
-                PairingError::FingerprintCommitmentMismatch
-            }
-            source => PairingError::FinishPairingResponder { source },
-        })?,
-    );
+    #[allow(deprecated)]
+    let derived = match (handshake, pairing_secret_key_material) {
+        (Handshake::Current, PairingSecretKeyMaterial::Responder(material)) => {
+            cryptography_pairing::finish_pairing_responder(
+                material,
+                &pairing_contact_key_material,
+                &fingerprint_commitment,
+                &fingerprint_nonce,
+            )
+        }
+        (Handshake::Legacy, PairingSecretKeyMaterial::Responder(material)) => {
+            cryptography_pairing::finish_pairing_responder_legacy(
+                &cryptography_pairing::LegacyResponderSecretKeyMaterial::from(material),
+                &pairing_contact_key_material,
+                &fingerprint_commitment,
+                &fingerprint_nonce,
+            )
+        }
+        (Handshake::Legacy, PairingSecretKeyMaterial::LegacyResponder(material)) => {
+            cryptography_pairing::finish_pairing_responder_legacy(
+                material,
+                &pairing_contact_key_material,
+                &fingerprint_commitment,
+                &fingerprint_nonce,
+            )
+        }
+        (Handshake::Current, PairingSecretKeyMaterial::LegacyResponder(_)) => {
+            return Err(PairingError::Invariant(
+                "responder material stored before 1.0 finishes only a legacy pairing",
+            )
+            .into());
+        }
+        _ => {
+            return Err(PairingError::Invariant(
+                "expected Responder key material for pairing process",
+            )
+            .into());
+        }
+    };
+    let shared_key = SharedKey::from(derived.map_err(|e| match e {
+        DerecPairingError::FingerprintCommitmentMismatch => {
+            PairingError::FingerprintCommitmentMismatch
+        }
+        source => PairingError::FinishPairingResponder { source },
+    })?);
 
     let expected_channel_id =
         validate_rekeyed_channel_id(response, ChannelId(contact_message.channel_id), &shared_key)?;
@@ -1045,11 +1218,10 @@ pub fn process_pre_pair_no_keys(
     })
 }
 
-fn validate_process_inputs<'a>(
+fn validate_process_inputs(
     contact_message: &ContactMessage,
     response: &PairResponseMessage,
-    pairing_secret_key_material: &'a PairingSecretKeyMaterial,
-) -> Result<&'a cryptography_pairing::ResponderSecretKeyMaterial, Error> {
+) -> Result<(), Error> {
     let res = response
         .result
         .as_ref()
@@ -1092,13 +1264,7 @@ fn validate_process_inputs<'a>(
         return Err(PairingError::ProtocolViolation("nonce mismatch").into());
     }
 
-    match pairing_secret_key_material {
-        PairingSecretKeyMaterial::Responder(m) => Ok(m),
-        PairingSecretKeyMaterial::Initiator(_) => Err(PairingError::Invariant(
-            "expected Responder key material for pairing process",
-        )
-        .into()),
-    }
+    Ok(())
 }
 
 /// The creator's commitment, carried in the contact, and the nonce the

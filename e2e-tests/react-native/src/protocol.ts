@@ -22,6 +22,7 @@ import { utf8Decode, utf8Encode } from "./utf8";
 import type {
   ChannelStatusName,
   ChannelStore,
+  CommunicationInfoValidator,
   ContactMessage,
   DeRecError,
   DeRecEvent,
@@ -575,6 +576,7 @@ function makeNode(
     discoveryAfterPairing?: boolean;
     timeouts?: import("@derec-alliance/react-native").Timeouts;
     minProtocolVersion?: { major: number; minor: number };
+    communicationInfoValidator?: CommunicationInfoValidator;
   } = {},
 ): Node {
   const channelStore = options.channelStore ?? new InMemoryChannelStore();
@@ -630,6 +632,9 @@ function makeNode(
       options.minProtocolVersion.major,
       options.minProtocolVersion.minor,
     );
+  }
+  if (options.communicationInfoValidator !== undefined) {
+    builder = builder.withCommunicationInfoValidator(options.communicationInfoValidator);
   }
   const protocol = builder.build();
   return { protocol, transport, channelStore, shareStore, secretStore, userSecretStore, stateStore };
@@ -2744,6 +2749,9 @@ async function runSilentHelperRecoveryFlow(): Promise<void> {
   const received = recoveryEvents.filter((e) => e.type === "RecoveryShareReceived").length;
   if (received !== 2) {
     throw new Error(`HelperA and HelperB answer: expected 2 RecoveryShareReceived, got ${received}`);
+  }
+  if (!recoveryEvents.every((e) => e.type !== "RecoveryShareReceived" || e.share_size > 0)) {
+    throw new Error(`every collected share must report its size: ${JSON.stringify(recoveryEvents)}`);
   }
   if (recoveryEvents.some((e) => e.type === "SecretRecovered")) {
     throw new Error(
@@ -6954,6 +6962,96 @@ async function runScanOverOwnContactIsRefusedFlow(): Promise<void> {
   console.log("\n✓ start(Pairing) refuses a contact on the own contact's channel flow passed.\n");
 }
 
+/** Keeps a peer's `name` entry alone, and refuses a name longer than
+ *  {@link MAX_NAME} characters. */
+const MAX_NAME = 64;
+const nameOnly: CommunicationInfoValidator = {
+  validate(received) {
+    const name = received.entries.name;
+    if (name !== undefined && name.length > MAX_NAME) {
+      return { rejected: "name is too long" };
+    }
+    const entries: Record<string, string> = name === undefined ? {} : { name };
+    return { entries };
+  },
+};
+
+/** The free-form entries `node` stores for the helper on `channelId`. */
+async function storedFreeForm(node: Node, channelId: string): Promise<Record<string, string>> {
+  const info = await storedPeerInfo(node, channelId);
+  return Object.fromEntries(Object.entries(info).filter(([k]) => !k.startsWith("derec.")));
+}
+
+/**
+ * An application's communication-info validator trims what a peer sends
+ * before it is stored, and refuses an update it does not accept, leaving the
+ * stored record as it was. Mirrors `run_communication_info_validator` in
+ * `e2e-tests/rust/src/protocol.rs`. The owner installs the validator with the
+ * builder and installs it again with `setCommunicationInfoValidator` before
+ * the update, so both paths carry it.
+ */
+async function runCommunicationInfoValidatorFlow(): Promise<void> {
+  console.log("=== [Protocol] communication-info validator trims and refuses a peer's entries ===\n");
+
+  const ownerUri = "https://validator-owner.example.com";
+  const helperUri = "https://validator-helper.example.com";
+  const owner = makeNode("Owner", ownerUri, { communicationInfoValidator: nameOnly });
+  const helper = makeNode("Helper", helperUri);
+  await helper.protocol.setCommunicationInfo({ name: "Bob", bio: "x".repeat(4096) });
+
+  const channelId = await pairHelper(
+    { node: owner, uri: ownerUri },
+    { node: helper, uri: helperUri },
+    1110n,
+  );
+  const paired = await storedFreeForm(owner, channelId);
+  if (JSON.stringify(paired) !== JSON.stringify({ name: "Bob" })) {
+    throw new Error(`the owner must store the helper's entries as its validator left them, got ${JSON.stringify(paired)}`);
+  }
+  console.log("  helper pairs with a 4 kB bio → owner stores its name alone  ✓");
+
+  await owner.protocol.setCommunicationInfoValidator(nameOnly);
+  await helper.protocol.start(FlowKind.UpdateChannelInfo, {
+    target: BigInt(channelId),
+    communication_info: { name: "x".repeat(100 * 1024) },
+  });
+  const ownerEvents: DeRecEvent[] = [];
+  for (const m of helper.transport.drain()) {
+    ownerEvents.push(...(await processAll(owner, m.message)));
+  }
+  const refused = ownerEvents.find(
+    (e) =>
+      e.type === "RequestFailed" &&
+      e.action_kind === "UpdateChannelInfo" &&
+      e.responded &&
+      e.status === StatusEnum.Rejected &&
+      e.error_code === "communication_info_rejected",
+  );
+  if (!refused) {
+    throw new Error(`the owner must refuse the update and answer it, got ${JSON.stringify(ownerEvents)}`);
+  }
+  const answers: DeRecEvent[] = [];
+  for (const m of owner.transport.drain()) {
+    answers.push(...(await processAll(helper, m.message)));
+  }
+  const rejected = answers.find(
+    (e) =>
+      e.type === "ChannelInfoUpdateRejected" &&
+      e.status === StatusEnum.Rejected &&
+      e.memo === "name is too long",
+  );
+  if (!rejected) {
+    throw new Error(`the helper must learn the update was rejected, and why, got ${JSON.stringify(answers)}`);
+  }
+  const after = await storedFreeForm(owner, channelId);
+  if (JSON.stringify(after) !== JSON.stringify({ name: "Bob" })) {
+    throw new Error(`a refused update must leave the stored record as it was, got ${JSON.stringify(after)}`);
+  }
+  console.log("  helper updates to a 100 kB name → owner refuses (REJECTED, reason sent), record unchanged  ✓");
+
+  console.log("\n✓ communication-info validator flow passed.\n");
+}
+
 export async function runProtocolSmoke(): Promise<void> {
   console.log("━━━ [Protocol] Starting ━━━\n");
 
@@ -7023,6 +7121,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runAutoAcceptFlow();
   await runStartPairingRejectsAlreadyPairedChannelFlow();
   await runScanOverOwnContactIsRefusedFlow();
+  await runCommunicationInfoValidatorFlow();
   await runExpiredChannelCleanupFlow();
 
   console.log("━━━ [Protocol] All passed. ━━━\n");

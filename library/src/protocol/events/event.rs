@@ -618,9 +618,19 @@ pub enum DeRecEvent {
     /// - `shares_received` is the number of Helpers whose shares are collected
     ///   so far for this `(secret_id, version)` recovery context: one per
     ///   channel, not counting refused or corrupted shares.
+    /// - `share_size` is the size in bytes of the share this Helper sent.
+    ///
+    /// No size limit applies to a recovery: a share carries the whole
+    /// encrypted secret, which grows with the owner's secrets and with every
+    /// Helper's communication info. `share_size` is what the application
+    /// shows the owner when a share is larger than it expects — for example
+    /// before asking the owner to confirm the recovered secret and
+    /// [`restore`](crate::protocol::DeRecProtocol::restore) it — together with
+    /// the Helpers' communication info the recovered secret carries.
     RecoveryShareReceived {
         channel_id: ChannelId,
         shares_received: usize,
+        share_size: usize,
     },
 
     /// A Helper refused a recovery share request (Owner side): its
@@ -659,11 +669,6 @@ pub enum DeRecEvent {
     /// disagrees with the others is never reported here; see
     /// [`Self::RecoveryDisputed`] and [`Self::RecoveryConflict`]. It also answers
     /// the [`Self::RecoverSecretStarted`] issued for `channel_id`.
-    ///
-    /// A share bigger than this device's own configured `max_share_size` is
-    /// also reported here, as [`CorruptionReason::Malformed`] — the owner
-    /// has no proof to check an unsolicited share against during recovery,
-    /// so a byte limit is the only bound it can enforce before parsing.
     RecoveryShareCorrupted {
         channel_id: ChannelId,
         version: u32,
