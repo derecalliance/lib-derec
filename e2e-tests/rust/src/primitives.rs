@@ -39,6 +39,7 @@ pub fn run_all() {
     run_fingerprint_nonce_opens_the_commitment_test();
     run_tampered_fingerprint_nonce_test();
     run_legacy_pairing_test();
+    run_altered_pairing_envelope_test();
     run_pre_pair_response_without_commitment_test();
     run_relay_reusing_creator_commitment_test();
     run_sharing_flow_test();
@@ -482,6 +483,75 @@ fn run_legacy_pairing_test() {
     );
 
     println!("Legacy pairing test passed.");
+}
+
+/// `envelope` with its `message` field (number 6) replaced by `message`: a
+/// field repeated later in the bytes overrides the earlier one.
+fn with_message(envelope: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut out = envelope.to_vec();
+    out.push(6 << 3 | 2);
+    let mut len = message.len();
+    while len >= 0x80 {
+        out.push((len as u8 & 0x7F) | 0x80);
+        len >>= 7;
+    }
+    out.push(len as u8);
+    out.extend_from_slice(message);
+    out
+}
+
+fn run_altered_pairing_envelope_test() {
+    println!("=== Altered pairing envelope is refused ===");
+
+    let contact = pair_request::create_contact(
+        ChannelId(33),
+        ContactMode::InlineKeys,
+        endpoint("https://example.com/alice"),
+        None,
+    )
+    .expect("pair_request::create_contact failed");
+    let creator_secret = contact
+        .secret_key
+        .expect("InlineKeys contact has key material");
+    let pair_req = pair_request::produce(
+        SenderKind::Helper,
+        endpoint("https://example.com/helper"),
+        &contact.contact_message,
+        None,
+        None,
+    )
+    .expect("pair_request::produce failed");
+    let key = creator_secret.ecies_secret_key();
+
+    let rebuilt = with_message(
+        &pair_req.envelope,
+        &encrypted_payload(&pair_req.envelope).expect("encrypted_payload failed"),
+    );
+    pair_request::extract(&rebuilt, key, None).expect("an unaltered copy still decrypts");
+
+    // A length prefix of u32::MAX alone: on a 32-bit build the offset once wrapped.
+    let bare_prefix = with_message(&pair_req.envelope, &[0xFF; 4]);
+    assert!(
+        matches!(
+            pair_request::extract(&bare_prefix, key, None),
+            Err(Error::Pairing(PairingError::PairingEncryption(_)))
+        ),
+        "a bare length prefix must be refused"
+    );
+
+    // One unused flag bit of the ephemeral key flipped: the same point,
+    // another encoding.
+    let mut payload = encrypted_payload(&pair_req.envelope).expect("encrypted_payload failed");
+    payload[4 + 64] ^= 0x02;
+    assert!(
+        matches!(
+            pair_request::extract(&with_message(&pair_req.envelope, &payload), key, None),
+            Err(Error::Pairing(PairingError::PairingEncryption(_)))
+        ),
+        "an ephemeral key in another encoding must be refused"
+    );
+
+    println!("Altered pairing envelope is refused passed.");
 }
 
 fn run_tampered_fingerprint_nonce_test() {

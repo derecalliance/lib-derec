@@ -36,9 +36,15 @@
 //! [u32 epk_len][epk_bytes][ciphertext]
 //! ```
 //!
+//! `epk_len` is little-endian and always 65: `epk_bytes` is the uncompressed
+//! secp256k1 point [`ecies::generate_key`] writes.
+//!
 //! ## Decryption
 //!
-//! 1. Extract `epk`
+//! 1. Extract `epk`, refusing any `epk_len` but 65 and any `epk` that is not
+//!    the one encoding of its point. The ciphertext does not authenticate
+//!    them, so this is what leaves a sealed message a single encoding: no
+//!    altered copy of it decrypts.
 //! 2. Derive shared key:
 //!    ```text
 //!    shared_key = ECDH(receiver_secret_key, epk)
@@ -156,12 +162,11 @@ pub fn encrypt(bytes: &[u8], public_key: &[u8]) -> Result<Vec<u8>, DerecEncrypti
         DerecEncryptionError::EncryptionFailed
     })?;
 
-    let mut out = Vec::with_capacity(4 + epk.len() + ciphertext.len());
-
-    let epk_len = epk.len() as u32;
-    out.extend_from_slice(&epk_len.to_le_bytes());
-    out.extend_from_slice(&epk);
-    out.extend_from_slice(&ciphertext);
+    let out = Sealed {
+        epk: &epk,
+        encrypted: &ciphertext,
+    }
+    .to_bytes();
 
     #[cfg(feature = "logging")]
     tracing::info!(output_len = out.len(), "payload encrypted");
@@ -190,8 +195,10 @@ pub fn encrypt(bytes: &[u8], public_key: &[u8]) -> Result<Vec<u8>, DerecEncrypti
 ///
 /// Returns [`DerecEncryptionError`] if:
 ///
-/// - format is invalid
-/// - key is invalid
+/// - format is invalid ([`DerecEncryptionError::InvalidFormat`]), including an
+///   `epk_len` other than 65
+/// - key is invalid, including an `epk` that is not the one encoding of its
+///   point ([`DerecEncryptionError::DecryptionFailed`])
 /// - authentication fails
 ///
 /// # Example
@@ -212,33 +219,7 @@ pub fn encrypt(bytes: &[u8], public_key: &[u8]) -> Result<Vec<u8>, DerecEncrypti
     tracing::instrument(skip_all, fields(ciphertext_len = ciphertext.len()))
 )]
 pub fn decrypt(ciphertext: &[u8], secret_key: &[u8]) -> Result<Vec<u8>, DerecEncryptionError> {
-    if ciphertext.len() < 4 {
-        #[cfg(feature = "logging")]
-        tracing::warn!(
-            got = ciphertext.len(),
-            "ciphertext too short to contain epk length prefix"
-        );
-        return Err(DerecEncryptionError::InvalidFormat);
-    }
-
-    let epk_len = u32::from_le_bytes(
-        ciphertext[0..4]
-            .try_into()
-            .map_err(|_| DerecEncryptionError::InvalidFormat)?,
-    ) as usize;
-
-    if ciphertext.len() < 4 + epk_len {
-        #[cfg(feature = "logging")]
-        tracing::warn!(
-            epk_len = epk_len,
-            ciphertext_len = ciphertext.len(),
-            "ciphertext truncated; epk section incomplete"
-        );
-        return Err(DerecEncryptionError::InvalidFormat);
-    }
-
-    let epk = &ciphertext[4..4 + epk_len];
-    let encrypted = &ciphertext[4 + epk_len..];
+    let Sealed { epk, encrypted } = Sealed::try_from(ciphertext)?;
 
     let shared = ecies::derive_shared_key(secret_key, epk).map_err(|_e| {
         #[cfg(feature = "logging")]
@@ -256,6 +237,66 @@ pub fn decrypt(ciphertext: &[u8], secret_key: &[u8]) -> Result<Vec<u8>, DerecEnc
     tracing::info!(plaintext_len = plaintext.len(), "payload decrypted");
 
     Ok(plaintext)
+}
+
+/// The layout [`encrypt`] writes and [`decrypt`] reads:
+///
+/// ```text
+/// [u32 epk_len, little-endian][epk][AES-GCM ciphertext]
+/// ```
+///
+/// AES-GCM does not authenticate `epk_len` or `epk`, so reading accepts
+/// only the length [`ecies::generate_key`] writes; [`ecies::derive_shared_key`]
+/// then accepts `epk` only in the one encoding of its point.
+struct Sealed<'a> {
+    epk: &'a [u8],
+    encrypted: &'a [u8],
+}
+
+impl Sealed<'_> {
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + self.epk.len() + self.encrypted.len());
+        out.extend_from_slice(&(self.epk.len() as u32).to_le_bytes());
+        out.extend_from_slice(self.epk);
+        out.extend_from_slice(self.encrypted);
+        out
+    }
+}
+
+impl<'a> TryFrom<&'a [u8]> for Sealed<'a> {
+    type Error = DerecEncryptionError;
+
+    fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
+        let Some((epk_len, rest)) = bytes.split_first_chunk::<4>() else {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                got = bytes.len(),
+                "ciphertext too short to contain epk length prefix"
+            );
+            return Err(DerecEncryptionError::InvalidFormat);
+        };
+
+        let epk_len = u32::from_le_bytes(*epk_len);
+        if usize::try_from(epk_len).ok() != Some(ecies::PUBLIC_KEY_SIZE_IN_BYTES) {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                epk_len = epk_len,
+                "ephemeral public key length is not the protocol's fixed size"
+            );
+            return Err(DerecEncryptionError::InvalidFormat);
+        }
+
+        let Some((epk, encrypted)) = rest.split_at_checked(ecies::PUBLIC_KEY_SIZE_IN_BYTES) else {
+            #[cfg(feature = "logging")]
+            tracing::warn!(
+                ciphertext_len = bytes.len(),
+                "ciphertext truncated; epk section incomplete"
+            );
+            return Err(DerecEncryptionError::InvalidFormat);
+        };
+
+        Ok(Self { epk, encrypted })
+    }
 }
 
 #[cfg(test)]
@@ -316,6 +357,76 @@ mod tests {
         let err = decrypt(&ciphertext, &[7; 32]).expect_err("truncated epk section should fail");
 
         assert!(matches!(err, DerecEncryptionError::InvalidFormat));
+    }
+
+    /// A length prefix of `u32::MAX` would wrap `4 + epk_len` on a 32-bit
+    /// target; it is refused for not being the fixed size.
+    #[test]
+    fn a_maximal_length_prefix_alone_is_refused() {
+        let err = decrypt(&[0xFF; 4], &[7; 32]).expect_err("bare prefix should fail");
+
+        assert!(matches!(err, DerecEncryptionError::InvalidFormat));
+    }
+
+    /// Splices `epk` and `epk_len` into a sealed message in place of its own.
+    fn with_epk(ciphertext: &[u8], epk: &[u8]) -> Vec<u8> {
+        let sealed = &ciphertext[4 + ecies::PUBLIC_KEY_SIZE_IN_BYTES..];
+        let mut out = (epk.len() as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(epk);
+        out.extend_from_slice(sealed);
+        out
+    }
+
+    fn epk_of(ciphertext: &[u8]) -> Vec<u8> {
+        ciphertext[4..4 + ecies::PUBLIC_KEY_SIZE_IN_BYTES].to_vec()
+    }
+
+    #[test]
+    fn an_ephemeral_key_with_trailing_bytes_is_refused() {
+        let (secret_key, public_key) = generate_recipient_keypair();
+        let ciphertext = encrypt(b"hello", &public_key).unwrap();
+        let mut epk = epk_of(&ciphertext);
+        epk.push(0);
+
+        let err = decrypt(&with_epk(&ciphertext, &epk), &secret_key)
+            .expect_err("a longer epk should fail");
+        assert!(matches!(err, DerecEncryptionError::InvalidFormat));
+    }
+
+    #[test]
+    fn an_ephemeral_key_with_altered_flag_bits_is_refused() {
+        let (secret_key, public_key) = generate_recipient_keypair();
+        let ciphertext = encrypt(b"hello", &public_key).unwrap();
+        assert_eq!(
+            decrypt(&with_epk(&ciphertext, &epk_of(&ciphertext)), &secret_key).unwrap(),
+            b"hello"
+        );
+
+        for bit in 0..8 {
+            let mut epk = epk_of(&ciphertext);
+            epk[ecies::PUBLIC_KEY_SIZE_IN_BYTES - 1] ^= 1 << bit;
+            assert!(
+                decrypt(&with_epk(&ciphertext, &epk), &secret_key).is_err(),
+                "flag bit {bit} altered still decrypts"
+            );
+        }
+    }
+
+    #[test]
+    fn the_point_at_infinity_as_ephemeral_key_is_refused() {
+        use ark_serialize::CanonicalSerialize;
+
+        let (secret_key, public_key) = generate_recipient_keypair();
+        let ciphertext = encrypt(b"hello", &public_key).unwrap();
+        let mut infinity = Vec::new();
+        ark_secp256k1::Affine::identity()
+            .serialize_uncompressed(&mut infinity)
+            .unwrap();
+        assert_eq!(infinity.len(), ecies::PUBLIC_KEY_SIZE_IN_BYTES);
+
+        let err = decrypt(&with_epk(&ciphertext, &infinity), &secret_key)
+            .expect_err("the point at infinity should fail");
+        assert!(matches!(err, DerecEncryptionError::DecryptionFailed));
     }
 
     #[test]

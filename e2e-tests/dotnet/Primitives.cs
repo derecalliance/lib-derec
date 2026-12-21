@@ -22,6 +22,7 @@ internal static class Primitives
         RunProtocolVersionTest();
         RunPairingFlowTest();
         RunLegacyPairingTest();
+        RunAlteredPairingEnvelopeTest();
         RunPairingRefusesIncompatibleParameterRangeTest();
         RunContactOfferListRoundTripTest();
         RunPairingFlowHashedKeysTest();
@@ -222,6 +223,76 @@ internal static class Primitives
             return;
         }
         throw new InvalidOperationException("Legacy pairing failed: mixing combiners must fail with protocol_violation.");
+    }
+
+    /// <summary>
+    /// <paramref name="envelope"/> with its <c>message</c> field (number 6)
+    /// replaced by <paramref name="message"/>: a field repeated later in the
+    /// bytes overrides the earlier one.
+    /// </summary>
+    private static DeRecMessage WithMessage(DeRecMessage envelope, byte[] message)
+    {
+        var output = new List<byte>(envelope.ToProtoBytes()) { 6 << 3 | 2 };
+        var length = message.Length;
+        while (length >= 0x80)
+        {
+            output.Add((byte)((length & 0x7F) | 0x80));
+            length >>= 7;
+        }
+        output.Add((byte)length);
+        output.AddRange(message);
+        return DeRecMessage.FromProtoBytes(output.ToArray());
+    }
+
+    /// <summary>
+    /// A pair request whose encrypted payload was altered in transit is
+    /// refused with an encryption error.
+    /// </summary>
+    private static void RunAlteredPairingEnvelopeTest()
+    {
+        Console.WriteLine("=== Altered pairing envelope is refused ===");
+
+        var contact = Pairing.Request.CreateContact(
+            33, ContactMode.InlineKeys, new[] { new TransportProtocol("https://example.com/alice") });
+        var request = Pairing.Request.Produce(
+            Pairing.SenderKind.Helper,
+            new[] { new TransportProtocol("https://example.com/helper") },
+            contact.ContactMessage);
+
+        var rebuilt = WithMessage(request.Envelope, Envelope.EncryptedPayload(request.Envelope));
+        Pairing.Request.Extract(rebuilt, contact.SecretKeyMaterial);
+        Console.WriteLine("  an unaltered copy still decrypts  ✓");
+
+        // A length prefix of u32::MAX with nothing after it.
+        ExpectEncryptionError(
+            WithMessage(request.Envelope, new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }),
+            contact.SecretKeyMaterial,
+            "a bare length prefix");
+
+        // One unused flag bit of the ephemeral key flipped: the same point,
+        // another encoding.
+        var payload = Envelope.EncryptedPayload(request.Envelope);
+        payload[4 + 64] ^= 0x02;
+        ExpectEncryptionError(
+            WithMessage(request.Envelope, payload),
+            contact.SecretKeyMaterial,
+            "an ephemeral key in another encoding");
+
+        Console.WriteLine("Altered pairing envelope is refused passed.");
+    }
+
+    private static void ExpectEncryptionError(DeRecMessage envelope, byte[] secretKeyMaterial, string what)
+    {
+        try
+        {
+            Pairing.Request.Extract(envelope, secretKeyMaterial);
+        }
+        catch (DeRecException e) when (e.Code == DeRecCode.Encryption)
+        {
+            Console.WriteLine($"  {what} is refused ({e.CategoryName}/{e.CodeName})  ✓");
+            return;
+        }
+        throw new InvalidOperationException($"Altered pairing envelope failed: {what} must fail with encryption.");
     }
 
     private static byte[] ShareSizeRange(long min, long max) =>

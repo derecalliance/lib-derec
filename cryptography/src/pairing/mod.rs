@@ -946,6 +946,21 @@ mod tests {
         }
     }
 
+    /// The handshake's ECDH keys, like the envelope's ephemeral key, are
+    /// accepted only in the one encoding of their point.
+    #[test]
+    fn a_public_key_with_altered_flag_bits_is_refused() {
+        let (_, initiator, request, _) = handshake();
+        for bit in 0..8 {
+            let mut altered = request.clone();
+            altered.ecies_public_key[ecies::PUBLIC_KEY_SIZE_IN_BYTES - 1] ^= 1 << bit;
+            assert!(
+                finish_pairing_initiator(&initiator, &altered).is_err(),
+                "flag bit {bit} altered still pairs"
+            );
+        }
+    }
+
     #[test]
     #[allow(deprecated)]
     fn pairing_secret_material_round_trips_under_its_tag() {

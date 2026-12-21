@@ -36,6 +36,7 @@ func runPrimitives() {
 	runFingerprintCommitmentHandshake()
 	runFingerprintNonceTampered()
 	runLegacyPairing()
+	runAlteredPairingEnvelope()
 	runPrePairWithoutCommitment()
 	runPrePairKeysSplitAtAnotherPoint()
 	runNoKeysRelayCopiesCommitment()
@@ -703,6 +704,49 @@ func runLegacyPairing() {
 	assertPairingCode(err, derec.CodeProtocolViolation, "pairing.Response.Process (legacy response)")
 
 	fmt.Println("Legacy pairing test passed.")
+}
+
+// withMessage is envelope with its `message` field (number 6) replaced by
+// message: a field repeated later in the bytes overrides the earlier one.
+func withMessage(env, message []byte) []byte {
+	out := append([]byte{}, env...)
+	out = append(out, 6<<3|2)
+	n := len(message)
+	for n >= 0x80 {
+		out = append(out, byte(n&0x7F)|0x80)
+		n >>= 7
+	}
+	out = append(out, byte(n))
+	return append(out, message...)
+}
+
+// runAlteredPairingEnvelope: a pair request whose encrypted payload was
+// altered in transit is refused with an encryption error.
+func runAlteredPairingEnvelope() {
+	fmt.Println("=== Altered pairing envelope is refused ===")
+	created, err := pairing.Request.CreateContact(33, pairing.ContactModeInlineKeys, transportListBytes("https://example.com/alice"), nil)
+	must(err, "pairing.Request.CreateContact")
+	req, err := pairing.Request.Produce(pairing.SenderKindHelper, transportListBytes("https://example.com/helper"), created.ContactWireBytes, nil, nil)
+	must(err, "pairing.Request.Produce")
+
+	payload, err := envelope.EncryptedPayload(req.Envelope)
+	must(err, "envelope.EncryptedPayload")
+	_, err = pairing.Request.Extract(withMessage(req.Envelope, payload), created.SecretKeyMaterial, nil)
+	must(err, "pairing.Request.Extract (unaltered copy)")
+
+	// A length prefix of u32::MAX with nothing after it.
+	_, err = pairing.Request.Extract(withMessage(req.Envelope, []byte{0xFF, 0xFF, 0xFF, 0xFF}), created.SecretKeyMaterial, nil)
+	assertPairingCode(err, derec.CodeEncryption, "pairing.Request.Extract (bare length prefix)")
+
+	// One unused flag bit of the ephemeral key flipped: the same point,
+	// another encoding.
+	reencoded, err := envelope.EncryptedPayload(req.Envelope)
+	must(err, "envelope.EncryptedPayload")
+	reencoded[4+64] ^= 0x02
+	_, err = pairing.Request.Extract(withMessage(req.Envelope, reencoded), created.SecretKeyMaterial, nil)
+	assertPairingCode(err, derec.CodeEncryption, "pairing.Request.Extract (ephemeral key in another encoding)")
+
+	fmt.Println("Altered pairing envelope is refused passed.")
 }
 
 // runFingerprintCommitmentHandshake: an honest INLINE_KEYS handshake reveals

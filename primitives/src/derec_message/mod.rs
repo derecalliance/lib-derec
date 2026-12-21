@@ -205,6 +205,11 @@ pub fn read_sequence(envelope_bytes: &[u8]) -> Result<u32, Error> {
 /// are, or hashed) and for how long is the application's choice; see the
 /// security note on `DeRecProtocol::process`.
 ///
+/// A pairing envelope's `message` holds the sender's ephemeral public key
+/// outside the AES-GCM ciphertext; decryption accepts it only at its fixed
+/// length and in the one encoding of its point, so that part cannot be
+/// changed either.
+///
 /// The plaintext `PrePair` leg of `HashedKeys` pairing is the exception: its
 /// `message` field is not encrypted, so a copy re-encoded inside it reads
 /// differently. That leg is not authenticated at all; the contact's nonce is

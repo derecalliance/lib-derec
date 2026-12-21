@@ -11,6 +11,18 @@ them unless it names a specific binding.
 
 ### Unreleased
 
+- **Fixed: a pairing envelope accepts its ephemeral key only at its fixed
+  size and in its one encoding.** `envelope::decrypt` refuses an `epk_len`
+  other than 65 with `InvalidFormat` instead of adding it to the offset. On
+  32-bit builds (wasm32, 32-bit Android) a four-byte `FF FF FF FF` payload
+  made that addition wrap and panicked the receiver of an open contact.
+  `ecies::derive_shared_key` refuses a public key that is not 65 bytes
+  (`InvalidSize`), the point at infinity, or any encoding other than the
+  one `generate_key` writes, such as altered unused flag bits
+  (`SerializationError`). An altered copy of a pairing message therefore no
+  longer decrypts, so `encrypted_payload` identifies pairing messages as
+  well as channel messages for duplicate detection. Every release writes
+  exactly this encoding, so honest peers of every version are unaffected.
 - **Changed: two devices at 1.0 or later bind the pairing ciphertexts into
   the channel key.** The pairing handshake key was the ML-KEM shared secret
   XOR the ECDH shared secret, which depends on the shared secrets alone and

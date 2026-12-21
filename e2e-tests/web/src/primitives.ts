@@ -649,6 +649,79 @@ export function runPrimitivesSmoke(): void {
   }
   console.log("✓ Pairing flow (legacy XOR combiner) passed.\n");
 
+  // The envelope's `message` field (number 6) is rewritten by appending a
+  // second copy: protobuf lets a field repeated later in the bytes override
+  // the earlier one.
+
+  console.log("=== [Primitives] Altered pairing envelope is refused ===");
+  {
+    const withMessage = (env: Uint8Array, message: Uint8Array): Uint8Array => {
+      const out: number[] = Array.from(env);
+      out.push((6 << 3) | 2);
+      let len = message.length;
+      while (len >= 0x80) {
+        out.push((len & 0x7f) | 0x80);
+        len >>>= 7;
+      }
+      out.push(len);
+      out.push(...message);
+      return Uint8Array.from(out);
+    };
+
+    const alteredContact = primitives.pairing.request.create_contact(
+      33n,
+      ContactMode.InlineKeys,
+      [{ protocol: 0, uri: "https://example.com/alice" }],
+    );
+    const alteredRequest = primitives.pairing.request.produce(
+      SenderKind.Helper,
+      [{ protocol: 0, uri: "https://example.com/helper" }],
+      alteredContact.contact_message,
+      null,
+      null,
+    );
+    const extractCode = (bytes: Uint8Array): string | undefined => {
+      try {
+        primitives.pairing.request.extract(bytes, alteredContact.secret_key, null);
+      } catch (e) {
+        return String((e as { code: unknown }).code);
+      }
+      return undefined;
+    };
+
+    const rebuilt = withMessage(
+      alteredRequest.envelope,
+      envelope.encrypted_payload(alteredRequest.envelope),
+    );
+    primitives.pairing.request.extract(rebuilt, alteredContact.secret_key, null);
+    console.log("  an unaltered copy still decrypts  ✓");
+
+    // A length prefix of u32::MAX with nothing after it.
+    const barePrefixCode = extractCode(
+      withMessage(alteredRequest.envelope, new Uint8Array([0xff, 0xff, 0xff, 0xff])),
+    );
+    if (barePrefixCode !== "encryption") {
+      throw new Error(
+        `bare length prefix: expected encryption, got ${barePrefixCode ?? "no error"}`,
+      );
+    }
+    console.log("  a bare length prefix is refused (encryption)  ✓");
+
+    // One unused flag bit of the ephemeral key flipped: the same point,
+    // another encoding.
+    const payload = envelope.encrypted_payload(alteredRequest.envelope);
+    const flagByte = 4 + 64;
+    payload[flagByte] = payload[flagByte]! ^ 0x02;
+    const reencodedCode = extractCode(withMessage(alteredRequest.envelope, payload));
+    if (reencodedCode !== "encryption") {
+      throw new Error(
+        `re-encoded ephemeral key: expected encryption, got ${reencodedCode ?? "no error"}`,
+      );
+    }
+    console.log("  an ephemeral key in another encoding is refused (encryption)  ✓");
+  }
+  console.log("✓ Altered pairing envelope is refused passed.\n");
+
   // HASHED_KEYS contacts carry only a SHA-384 commitment to the initiator's
   // public keys (small enough for QR), so before pairing can proceed the
   // scanner must fetch the actual keys over the wire via the plaintext
