@@ -2810,6 +2810,49 @@ func runAbandonedReplicaPairing() {
 	fmt.Println("Protocol abandoned replica pairing test passed.")
 }
 
+// runReplicaPairingWithTheSameID: two devices configured with the same
+// replica id, neither yet in a group, must not pair: neither would ever send
+// a copy to a member carrying its own id. The creator refuses before anything
+// is stored, and the scanner is told — mirroring
+// `run_replica_pairing_with_the_same_id_flow` in e2e-tests/rust/src/protocol.rs.
+func runReplicaPairingWithTheSameID() {
+	fmt.Println("=== Protocol replica pairing with the same id test ===")
+
+	sharedID := uint64(0xD1D1)
+	creator := newPeerWithReplicaID("replica-a", "https://replica-a-same-id.example.com", 2, &sharedID)
+	scanner := newPeerWithReplicaID("replica-b", "https://replica-b-same-id.example.com", 2, &sharedID)
+	defer creator.proto.Close()
+	defer scanner.proto.Close()
+
+	startReplicaScan(scanner, creator, 310, protocol.SenderKindReplicaSource)
+	request := scanner.drain()
+	assertTrue(len(request) == 1, "the scanner sends one pair request, got %d", len(request))
+	events := deliver(creator, request[0].message)
+	assertTrue(len(events) == 1 && events[0].Type == protocol.EventTypePairingRefused &&
+		events[0].Status == derecpb.StatusEnum_REPLICA_ID_CONFLICT &&
+		events[0].ErrorCode == "replica_id_conflict",
+		"the creator refuses with REPLICA_ID_CONFLICT, got %+v", events)
+	fmt.Println("  [replica-a] process(PairRequest) → PairingRefused(REPLICA_ID_CONFLICT)  ✓")
+
+	response := creator.drain()
+	assertTrue(len(response) == 1, "the creator sends one refusing PairResponse, got %d", len(response))
+	_, err := scanner.proto.Process(response[0].message)
+	var de *derec.Error
+	assertTrue(errors.As(err, &de) && de.Code == derec.CodeNonOKStatus &&
+		de.PeerStatus == int32(derecpb.StatusEnum_REPLICA_ID_CONFLICT),
+		"the scanner sees REPLICA_ID_CONFLICT, got %v", err)
+	fmt.Println("  [replica-b] process(PairResponse) → NonOKStatus(REPLICA_ID_CONFLICT)  ✓")
+
+	for _, p := range []*peer{creator, scanner} {
+		members, err := p.channelStore.ListReplicas(p.proto.SecretID(), protocol.ReplicaFilter{})
+		must(err, fmt.Sprintf("[%s] channelStore.ListReplicas", p.label))
+		assertTrue(len(members) == 0, "[%s] holds no member after the refusal, got %+v", p.label, members)
+	}
+	fmt.Println("  neither device holds a replica member  ✓")
+
+	fmt.Println("Protocol replica pairing with the same id test passed.")
+}
+
 // runContactOnTheGroupChannel: a contact naming the replica group's channel
 // is refused before anything is sent, the group's traffic is still
 // processed, and an expired Pending pairing record on that channel does not

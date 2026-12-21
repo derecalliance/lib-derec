@@ -53,6 +53,7 @@ func main() {
 	runEveryContactModePairs()
 	runUnconfirmedDestination()
 	runAbandonedReplicaPairing()
+	runReplicaPairingWithTheSameID()
 	runContactOnTheGroupChannel()
 	runPairingExpiry()
 	runUnconfirmedJoiner()

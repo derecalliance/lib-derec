@@ -3442,6 +3442,55 @@ async function runAbandonedReplicaPairingFlow(): Promise<void> {
 }
 
 /**
+ * Two devices configured with the same replica id, neither yet in a group,
+ * must not pair: neither would ever send a copy to a member carrying its own
+ * id. The creator refuses before anything is stored, and the scanner is told.
+ */
+async function runReplicaPairingWithTheSameIdFlow(): Promise<void> {
+  console.log("=== [Protocol] Replica Pairing With The Same Id Flow ===\n");
+
+  const sharedId = 0xD1D1n;
+  const creator = makeNode("replica-a", "https://replica-a.example.com", { replicaId: sharedId });
+  const scanner = makeNode("replica-b", "https://replica-b.example.com", { replicaId: sharedId });
+
+  await startReplicaScan(scanner, creator, 310n, SenderKind.ReplicaSource);
+  const request = drainExactlyOne(scanner, "replica-b");
+  const creatorEvents = await creator.protocol.process(request);
+  const refusal = creatorEvents[0];
+  if (
+    creatorEvents.length !== 1 ||
+    refusal?.type !== "PairingRefused" ||
+    refusal.status !== StatusEnum.ReplicaIdConflict ||
+    refusal.error_code !== "replica_id_conflict"
+  ) {
+    throw new Error(`the creator refuses with ReplicaIdConflict, got ${JSON.stringify(creatorEvents)}`);
+  }
+  console.log("  [replica-a] process(PairRequest) → PairingRefused(ReplicaIdConflict)  ✓");
+
+  const response = drainExactlyOne(creator, "replica-a");
+  let peerError: DeRecError | undefined;
+  try {
+    await scanner.protocol.process(response);
+  } catch (e) {
+    peerError = e as DeRecError;
+  }
+  if (peerError?.code !== "non_ok_status" || peerError.status !== StatusEnum.ReplicaIdConflict) {
+    throw new Error(`the scanner sees ReplicaIdConflict, got ${JSON.stringify(peerError)}`);
+  }
+  console.log("  [replica-b] process(PairResponse) → non_ok_status(ReplicaIdConflict)  ✓");
+
+  for (const [label, node] of [["replica-a", creator], ["replica-b", scanner]] as const) {
+    const members = await storedRoster(node);
+    if (members.length !== 0) {
+      throw new Error(`[${label}] holds no member after the refusal, got ${JSON.stringify(members)}`);
+    }
+  }
+  console.log("  neither device holds a replica member  ✓");
+
+  console.log("\n✓ Replica pairing with the same id flow passed.\n");
+}
+
+/**
  * A contact's channel identifier is chosen by whoever created it, and a
  * replica group's identifier travels in the clear on every envelope of the
  * group. A contact on the group channel must be refused, and a pending
@@ -7284,6 +7333,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runLinkedUnpairBeforeReshareIsRefusedFlow();
   await runRestoreUnpairRefusedFlow();
   await runAbandonedReplicaPairingFlow();
+  await runReplicaPairingWithTheSameIdFlow();
   await runContactOnTheGroupChannelFlow();
   await runPairingExpiryFlow();
   await runUnconfirmedJoinerFlow();

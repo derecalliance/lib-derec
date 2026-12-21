@@ -19,6 +19,17 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: two devices configured with the same replica id could pair.**
+  The collision check searched only the stored group members, and a device
+  stores its own member row only once a pairing is confirmed. On a first
+  pairing neither device had a row yet, so a peer announcing the device's
+  own id passed, the pairing completed, and neither device ever sent the
+  other a copy, since a device never sends to a member carrying its own id.
+  The check now also compares the peer's id with the device's configured
+  `with_replica_id`: the creator refuses the request with
+  `REPLICA_ID_CONFLICT` before the application is asked, and a scanner that
+  finds its own id in the response abandons the pairing with
+  `ReplicaIdConflict`. Distinct ids are unaffected.
 - **Fixed: a pairing envelope accepts its ephemeral key only at its fixed
   size and in its one encoding.** `envelope::decrypt` refuses an `epk_len`
   other than 65 with `InvalidFormat` instead of adding it to the offset. On

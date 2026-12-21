@@ -93,6 +93,7 @@ pub async fn run_all() {
     run_restore_keeps_helper_duties_flow().await;
     run_restore_recovery_unpair_refused_flow().await;
     run_abandoned_replica_pairing_flow().await;
+    run_replica_pairing_with_the_same_id_flow().await;
     run_contact_on_the_group_channel_flow().await;
     run_unpairing_flow().await;
     run_update_channel_info_flow().await;
@@ -7618,6 +7619,72 @@ async fn run_abandoned_replica_pairing_flow() {
     assert_eq!(own.status, ChannelStatus::Paired);
 
     println!("Protocol abandoned replica pairing flow test passed.");
+}
+
+/// Two devices configured with the same replica id, neither yet in a group,
+/// must not pair: neither would ever send a copy to a member carrying its own
+/// id. The creator refuses before anything is stored, and the scanner is told.
+async fn run_replica_pairing_with_the_same_id_flow() {
+    println!("=== Protocol replica pairing with the same id flow test ===");
+
+    const SHARED_ID: u64 = 0xD1D1;
+    let mut creator =
+        Peer::with_replica_id("replica-a", "https://replica-a.example.com", SHARED_ID);
+    let mut scanner =
+        Peer::with_replica_id("replica-b", "https://replica-b.example.com", SHARED_ID);
+
+    start_replica_scan(
+        &mut scanner,
+        &mut creator,
+        ChannelId(310),
+        SenderKind::ReplicaSource,
+    )
+    .await;
+    let mut request = scanner.drain();
+    assert_eq!(request.len(), 1, "the scanner sends one pair request");
+    let events = deliver(&mut creator, &request.remove(0).1).await;
+    assert!(
+        matches!(
+            events.as_slice(),
+            [DeRecEvent::PairingRefused { status, error_code, .. }]
+                if *status == StatusEnum::ReplicaIdConflict as i32
+                    && error_code == "replica_id_conflict"
+        ),
+        "the creator refuses with REPLICA_ID_CONFLICT, got {events:?}"
+    );
+
+    let mut response = creator.drain();
+    assert_eq!(
+        response.len(),
+        1,
+        "the creator sends one refusing PairResponse"
+    );
+    let err = scanner
+        .protocol
+        .process(&response.remove(0).1)
+        .await
+        .expect_err("the scanner must see the refusal");
+    assert_eq!(
+        err.as_non_ok_status().map(|(status, _)| status),
+        Some(StatusEnum::ReplicaIdConflict as i32),
+        "the scanner sees REPLICA_ID_CONFLICT, got {err:?}"
+    );
+
+    for peer in [&creator, &scanner] {
+        let members = peer
+            .protocol
+            .channel_store
+            .replicas(peer.protocol.secret_id(), ReplicaFilter::default())
+            .await
+            .expect("list members");
+        assert!(
+            members.is_empty(),
+            "[{}] holds no member after the refusal, got {members:?}",
+            peer.label
+        );
+    }
+
+    println!("Protocol replica pairing with the same id flow test passed.");
 }
 
 /// A contact's channel identifier is chosen by whoever created it, and a

@@ -802,21 +802,42 @@ mod replica_id_conflict_tests {
             .expect("seed member");
     }
 
-    /// The roster carries this device's own row, so a peer announcing our own
-    /// id collides — the common case, since both ends of a first pairing are
-    /// usually configured by one person.
+    /// A first pairing: no member is stored on either end yet, so this
+    /// device's own configured id must be refused without any stored row.
     #[test]
-    fn our_own_id_counts_as_taken() {
+    fn our_own_id_counts_as_taken_before_any_member_is_stored() {
         run_async(async {
-            let lf = LocalFixture::new(SECRET_ID);
+            let lf = LocalFixture::with_replica(SECRET_ID, 1001);
             let mut rig = StoreRig::new();
-            seed_member(&mut rig.channels, 1001, GROUP).await;
 
             assert!(
                 replica_id_is_taken(&mut rig.stores(), &lf.local(), 1001)
                     .await
                     .expect("check"),
                 "a peer announcing our own id must be refused"
+            );
+            assert!(
+                !replica_id_is_taken(&mut rig.stores(), &lf.local(), 1002)
+                    .await
+                    .expect("check"),
+                "a distinct id is free"
+            );
+        });
+    }
+
+    /// An id held by another member of the group is refused.
+    #[test]
+    fn a_member_id_counts_as_taken() {
+        run_async(async {
+            let lf = LocalFixture::with_replica(SECRET_ID, 1001);
+            let mut rig = StoreRig::new();
+            seed_member(&mut rig.channels, 1003, GROUP).await;
+
+            assert!(
+                replica_id_is_taken(&mut rig.stores(), &lf.local(), 1003)
+                    .await
+                    .expect("check"),
+                "a peer announcing a member's id must be refused"
             );
             assert!(
                 !replica_id_is_taken(&mut rig.stores(), &lf.local(), 1002)

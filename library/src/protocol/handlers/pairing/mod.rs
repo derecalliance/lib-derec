@@ -804,16 +804,22 @@ fn require_replica_id_for_kind(
         .ok_or(Error::ReplicaIdNotConfigured)
 }
 
-/// Whether `candidate` is already held by a member of this group.
+/// Whether `candidate` is already held in this group: by this device itself
+/// or by a member it knows.
 ///
-/// The roster includes this device's own row, so a peer that announced the
-/// same id as us collides too — the common case, since both ends of a first
-/// pairing are usually configured by the same person.
+/// This device's own id is compared directly, because its own row may not be
+/// stored yet: a device writes it only once a pairing is confirmed, so on a
+/// first pairing the roster is empty on both ends. A peer announcing our own
+/// id is the common collision, since both ends are usually configured by the
+/// same person.
 async fn replica_id_is_taken<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
     candidate: u64,
 ) -> Result<bool> {
+    if local.replica_id.is_some_and(|own| own.get() == candidate) {
+        return Ok(true);
+    }
     Ok(!stores
         .channels
         .replicas_matching(

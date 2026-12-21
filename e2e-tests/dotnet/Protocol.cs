@@ -111,6 +111,7 @@ internal static class Protocol
         RunLinkedUnpairBeforeReshareIsRefusedTest();
         RunRestoreUnpairRejectedDropsChannelTest();
         RunAbandonedReplicaPairingTest();
+        RunReplicaPairingWithTheSameIdTest();
         RunContactOnTheGroupChannelTest();
         RunPairingExpiryTest();
         RunUnconfirmedJoinerTest();
@@ -3745,6 +3746,57 @@ internal static class Protocol
         Console.WriteLine("  A's own row is Paired on the confirmed group channel  ✓");
 
         Console.WriteLine("Orchestrator abandoned replica pairing test passed.\n");
+    }
+
+    /// <summary>
+    /// Two devices configured with the same replica id, neither yet in a
+    /// group, must not pair: neither would ever send a copy to a member
+    /// carrying its own id. The creator refuses before anything is stored,
+    /// and the scanner is told.
+    /// </summary>
+    private static void RunReplicaPairingWithTheSameIdTest()
+    {
+        Console.WriteLine("=== Orchestrator replica pairing with the same id test ===");
+
+        const ulong sharedId = 0xD1D1UL;
+        using var creator = MakeNode("replica-a", "https://replica-a.example.com", new NodeOptions(ReplicaId: sharedId));
+        using var scanner = MakeNode("replica-b", "https://replica-b.example.com", new NodeOptions(ReplicaId: sharedId));
+
+        StartReplicaScan(scanner, creator, 310UL, Pairing.SenderKind.ReplicaSource);
+        var request = scanner.Transport.DrainAll();
+        if (request.Count != 1)
+            throw new InvalidOperationException($"the scanner sends one pair request, got {request.Count}");
+        var events = creator.Protocol.ProcessAsync(request[0].Bytes).GetAwaiter().GetResult();
+        if (events.Count != 1
+            || events[0] is not PairingRefusedEvent refused
+            || refused.Status != Org.Derecalliance.Derec.Protobuf.StatusEnum.ReplicaIdConflict
+            || refused.ErrorCode != DeRecCode.Name(DeRecCode.ReplicaIdConflict))
+            throw new InvalidOperationException(
+                $"the creator refuses with ReplicaIdConflict, got [{string.Join(", ", events)}]");
+        Console.WriteLine("  [replica-a] ProcessAsync(PairRequest) → PairingRefused(ReplicaIdConflict)  ✓");
+
+        var response = creator.Transport.DrainAll();
+        if (response.Count != 1)
+            throw new InvalidOperationException($"the creator sends one refusing PairResponse, got {response.Count}");
+        try
+        {
+            scanner.Protocol.ProcessAsync(response[0].Bytes).GetAwaiter().GetResult();
+            throw new InvalidOperationException("the scanner must see the refusal as an error");
+        }
+        catch (DeRecException e) when (e.Code == DeRecCode.NonOkStatus
+                                       && e.PeerStatus == (int)Org.Derecalliance.Derec.Protobuf.StatusEnum.ReplicaIdConflict) { }
+        Console.WriteLine("  [replica-b] ProcessAsync(PairResponse) → DeRecException(NonOkStatus, ReplicaIdConflict)  ✓");
+
+        foreach (var (label, node) in new[] { ("replica-a", creator), ("replica-b", scanner) })
+        {
+            var members = node.ChannelStore.ListReplicas(node.Protocol.SecretId, ReplicaFilter.Any).ToList();
+            if (members.Count != 0)
+                throw new InvalidOperationException(
+                    $"[{label}] holds no member after the refusal, got [{string.Join(", ", members)}]");
+        }
+        Console.WriteLine("  neither device holds a replica member  ✓");
+
+        Console.WriteLine("Orchestrator replica pairing with the same id test passed.\n");
     }
 
     /// <summary>

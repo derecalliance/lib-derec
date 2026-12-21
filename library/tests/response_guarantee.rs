@@ -22,8 +22,8 @@ use derec_library::PairingError;
 use derec_library::derec_message::{DeRecMessageBuilder, current_timestamp, extract_inner_message};
 use derec_library::primitives::sharing::request;
 use derec_library::protocol::types::{
-    ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaInfo, ReplicaMember,
-    ReplicaRole, ReplicaSecretPayload, Replicas, Secret, SecretValue, Share,
+    ChannelQuery, ChannelRecord, ChannelStatus, HelperChannel, ReplicaFilter, ReplicaInfo,
+    ReplicaMember, ReplicaRole, ReplicaSecretPayload, Replicas, Secret, SecretValue, Share,
 };
 use derec_library::protocol::utils::reserved_keys::DEREC_PROTOCOL_VERSION_KEY;
 use derec_library::protocol::{
@@ -2230,6 +2230,68 @@ fn a_replica_id_conflict_is_reported_as_pairing_refused() {
                 Some(StatusEnum::ReplicaIdConflict as i32),
                 "{err:?}"
             );
+        });
+    }
+}
+
+/// Two devices configured with the same replica id, neither yet in a group:
+/// no member is stored on either end, and the creator still refuses the
+/// request, so neither device is left with a member under its own id.
+#[test]
+fn a_first_pairing_between_devices_with_the_same_id_is_refused() {
+    for respond in [true, false] {
+        run_async(async move {
+            let responder = Rig::default();
+            let mut responder_protocol = responder.build(respond, AutoAcceptPolicy::all(), true);
+            let joiner = Rig::default();
+            let mut joiner_protocol = joiner.build(respond, AutoAcceptPolicy::default(), true);
+
+            let (events, sent, channel) = refused_pairing(
+                &responder,
+                &mut responder_protocol,
+                &joiner,
+                &mut joiner_protocol,
+                SenderKind::ReplicaSource,
+            )
+            .await;
+            let [
+                DeRecEvent::PairingRefused {
+                    channel_id,
+                    status,
+                    error_code,
+                    ..
+                },
+            ] = events.as_slice()
+            else {
+                panic!("respond={respond}: expected PairingRefused, got {events:?}");
+            };
+            assert_eq!(*channel_id, channel);
+            assert_eq!(*status, StatusEnum::ReplicaIdConflict as i32);
+            assert_eq!(error_code, "replica_id_conflict");
+            assert_eq!(sent.len(), 1, "the refusal is sent: respond={respond}");
+
+            let err = joiner_protocol
+                .process(&sent[0])
+                .await
+                .expect_err("the joiner reads the refusal");
+            assert_eq!(
+                err.source.as_non_ok_status().map(|(s, _)| s),
+                Some(StatusEnum::ReplicaIdConflict as i32),
+                "{err:?}"
+            );
+
+            for (side, rig) in [("responder", &responder), ("joiner", &joiner)] {
+                let members = rig
+                    .channels
+                    .inner
+                    .replicas(SECRET_ID, ReplicaFilter::default())
+                    .await
+                    .expect("list members");
+                assert!(
+                    members.is_empty(),
+                    "respond={respond}: the {side} holds no member, got {members:?}"
+                );
+            }
         });
     }
 }
