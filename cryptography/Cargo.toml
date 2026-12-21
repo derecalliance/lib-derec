@@ -37,6 +37,6 @@ ark-serialize = { version = "0.6.0", default-features = true }
 ark-bw6-761 = "0.6.0"
 ark-secp256k1 = "0.6.0"
 thiserror = "2.0.19"
-ml-kem = { version = "0.3.2", features = ["zeroize"] }
+ml-kem = { version = "0.3.7", features = ["zeroize"] }
 zeroize = { version = "1.9.0", features = ["derive"] }
 

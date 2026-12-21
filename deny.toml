@@ -1,0 +1,8 @@
+# Dependency advisories for the crates the workspace ships, checked by
+# `cargo deny check advisories` from `make all`. A known vulnerability or a
+# yanked version fails the build. An advisory goes under `ignore` only with
+# the reason it cannot reach a shipped artifact.
+
+[advisories]
+yanked = "deny"
+ignore = []

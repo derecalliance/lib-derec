@@ -11,6 +11,14 @@ them unless it names a specific binding.
 
 ### Unreleased
 
+- **Security: dependency updates.** `ml-kem` 0.3.2 → 0.3.7 (`derec-cryptography`
+  now requires at least 0.3.7), which removes memory reads indexed by secret
+  values from ML-KEM key generation, encapsulation and decapsulation; it
+  brings `ctutils` 0.4.2 → 0.4.9 (RUSTSEC-2026-0385). `serde_json` →
+  1.0.157 (RUSTSEC-2026-0649, -0650, -0659), and yanked `serde` and
+  `pin-project-lite` releases replaced. `make all` now fails on a known
+  vulnerability or a yanked version among the workspace's dependencies
+  (`cargo deny check advisories`, policy in `deny.toml`).
 - **Fixed: a pairing envelope accepts its ephemeral key only at its fixed
   size and in its one encoding.** `envelope::decrypt` refuses an `epk_len`
   other than 65 with `InvalidFormat` instead of adding it to the offset. On

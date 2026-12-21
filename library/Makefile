@@ -16,7 +16,7 @@
 # Internal targets are prefixed `_` to keep them out of the tab-completion a
 # developer sees; nothing outside this file should depend on them.
 
-.PHONY: all check-descriptor _preflight _lint _docs _test-rust _test-plugins _build _packages \
+.PHONY: all check-descriptor _preflight _audit _lint _docs _test-rust _test-plugins _build _packages \
         _test-packaging _test-native _test-js _e2e _e2e-rust _verify-versions
 
 ROOT := ..
@@ -32,7 +32,7 @@ define section
 	@printf '\n\033[1m── %s\033[0m\n' $(1)
 endef
 
-all: _preflight _lint _docs _test-rust _test-plugins _e2e-rust _build _packages _test-packaging _test-native _test-js _e2e check-descriptor _verify-versions
+all: _preflight _audit _lint _docs _test-rust _test-plugins _e2e-rust _build _packages _test-packaging _test-native _test-js _e2e check-descriptor _verify-versions
 	$(call section,"Release build complete")
 	@printf 'Every package built and verified at version %s.\n' '$(VERSION)'
 	@printf 'Staged for publication:\n'
@@ -48,7 +48,7 @@ check-descriptor:
 # whichever tool happens to be missing.
 _preflight:
 	$(call section,"Preflight")
-	@for tool in cargo rustup cargo-shear wasm-pack cbindgen cargo-ndk dotnet go node npx rsync lipo xcodebuild docker; do \
+	@for tool in cargo rustup cargo-deny cargo-shear wasm-pack cbindgen cargo-ndk dotnet go node npx rsync lipo xcodebuild docker; do \
 	  command -v $$tool >/dev/null 2>&1 || { echo "missing required tool: $$tool" >&2; exit 1; }; \
 	done
 	@test -n "$$ANDROID_NDK_HOME" || { echo "ANDROID_NDK_HOME is not set" >&2; exit 1; }
@@ -56,6 +56,15 @@ _preflight:
 	@docker info >/dev/null 2>&1 || { echo "docker daemon is not running (needed by the Postgres e2e suite)" >&2; exit 1; }
 	@test -n '$(VERSION)' || { echo "scripts/get-version.sh produced no version" >&2; exit 1; }
 	@echo "tools present; building version $(VERSION)"
+
+# Known vulnerabilities and yanked versions among the workspace's
+# dependencies, from the RustSec advisory database (fetched, so this needs
+# the network). Policy and justified exceptions are in deny.toml. A fix
+# shipped without an advisory is not caught here: read the security notes of
+# the cryptographic dependencies' changelogs before a release.
+_audit:
+	$(call section,"Dependency advisories")
+	cd $(ROOT) && cargo deny check advisories
 
 _lint:
 	$(call section,"Lint")
