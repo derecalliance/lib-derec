@@ -1606,6 +1606,7 @@ mod contact_message_json_tests {
                 protocol: 0,
             }],
             fingerprint_commitment: Some(vec![8; 32]),
+            pre_pair_fingerprint_commitment: None,
         }
         .encode_to_vec();
 

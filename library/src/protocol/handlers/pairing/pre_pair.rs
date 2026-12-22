@@ -263,7 +263,8 @@ pub(in crate::protocol) async fn reject<S: StoreSet>(
 }
 
 /// Inbound `PrePairResponse` on the **scanner side**. Validates the
-/// published keys against the stored contact's `contact_binding_hash`,
+/// published keys against the stored contact's `contact_binding_hash`, and
+/// the fingerprint commitment against the one the contact carries,
 /// synthesizes a filled-in `InlineKeys`-shaped contact, and auto-proceeds
 /// to a regular `PairRequest`.
 ///
@@ -272,7 +273,8 @@ pub(in crate::protocol) async fn reject<S: StoreSet>(
 /// round-trip lands. Failure surfaces as either a [`PrePairRejected`](crate::protocol::DeRecEvent::PrePairRejected)
 /// event (non-Ok status on the response) or a
 /// [`crate::PairingError::PrePairHashMismatch`]
-/// error (binding-hash mismatch).
+/// error (binding-hash or commitment mismatch). A refused response changes
+/// nothing stored, so the contact creator's own response can still pair.
 ///
 /// The local sender kind is recovered from whichever record `start` wrote,
 /// and the two shapes differ: a helper or owner is stored as a
@@ -323,6 +325,7 @@ pub(in crate::protocol) async fn on_response<S: StoreSet>(
         mlkem_encapsulation_key: Some(validated.mlkem_encapsulation_key),
         ecies_public_key: Some(validated.ecies_public_key),
         fingerprint_commitment: Some(validated.fingerprint_commitment),
+        pre_pair_fingerprint_commitment: None,
         contact_mode: ContactMode::InlineKeys as i32,
         contact_binding_hash: None,
         ..original_contact.clone()

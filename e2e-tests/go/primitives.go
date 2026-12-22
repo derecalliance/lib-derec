@@ -39,6 +39,7 @@ func runPrimitives() {
 	runAlteredPairingEnvelope()
 	runPrePairWithoutCommitment()
 	runPrePairKeysSplitAtAnotherPoint()
+	runPrePairWithAnotherCommitment()
 	runNoKeysRelayCopiesCommitment()
 	runSharingFlow()
 	runWeightedSplit()
@@ -858,6 +859,32 @@ func runPrePairKeysSplitAtAnotherPoint() {
 	_, err = pairing.Response.ProcessPrePair(contact, split)
 	assertPairingCode(err, derec.CodePrepairHashMismatch, "pairing.Response.ProcessPrePair (keys split at another point)")
 	fmt.Println("Binding hash test (keys split at another point) passed.")
+}
+
+// runPrePairWithAnotherCommitment: the binding hash covers the keys but not
+// the commitment; the contact carries the creator's, so an answer with
+// another one is refused.
+func runPrePairWithAnotherCommitment() {
+	fmt.Println("=== Binding hash test (another commitment) ===")
+	contact, _, responseProto := prePairLeg(pairing.ContactModeHashedKeys)
+	var carried derecpb.ContactMessage
+	must(proto.Unmarshal(contact, &carried), "decode ContactMessage")
+	var resp derecpb.PrePairResponseMessage
+	must(proto.Unmarshal(responseProto, &resp), "decode PrePairResponseMessage")
+	assertTrue(
+		len(carried.GetPrePairFingerprintCommitment()) == 32 &&
+			bytes.Equal(carried.GetPrePairFingerprintCommitment(), resp.GetFingerprintCommitment()),
+		"the contact must carry the commitment its creator answers with",
+	)
+	commitment := append([]byte(nil), resp.GetFingerprintCommitment()...)
+	commitment[0] ^= 0xff
+	resp.FingerprintCommitment = commitment
+	recommitted, err := proto.Marshal(&resp)
+	must(err, "encode recommitted PrePairResponseMessage")
+
+	_, err = pairing.Response.ProcessPrePair(contact, recommitted)
+	assertPairingCode(err, derec.CodePrepairHashMismatch, "pairing.Response.ProcessPrePair (another commitment)")
+	fmt.Println("Binding hash test (another commitment) passed.")
 }
 
 // runNoKeysRelayCopiesCommitment: a relay answers a NO_KEYS PrePair with its

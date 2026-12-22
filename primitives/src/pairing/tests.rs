@@ -132,6 +132,7 @@ fn test_produce_pairing_request_message_empty_mlkem_encapsulation_key() {
         ecies_public_key: Some(vec![1; 33]),
         contact_binding_hash: None,
         fingerprint_commitment: Some(vec![3; 32]),
+        pre_pair_fingerprint_commitment: None,
         nonce: 1234,
         timestamp: Some(current_timestamp()),
         supported_transports: vec![TransportProtocol {
@@ -167,6 +168,7 @@ fn test_produce_pairing_request_message_empty_ecies_public_key() {
         ecies_public_key: Some(Vec::new()),
         contact_binding_hash: None,
         fingerprint_commitment: Some(vec![3; 32]),
+        pre_pair_fingerprint_commitment: None,
         nonce: 1234,
         timestamp: Some(current_timestamp()),
         supported_transports: vec![TransportProtocol {
@@ -200,6 +202,7 @@ fn test_produce_pairing_request_message_empty_transport_uri() {
         contact_mode: ContactMode::InlineKeys as i32,
         contact_binding_hash: None,
         fingerprint_commitment: Some(vec![3; 32]),
+        pre_pair_fingerprint_commitment: None,
         mlkem_encapsulation_key: Some(vec![1; 32]),
         ecies_public_key: Some(vec![1; 33]),
         nonce: 1234,
@@ -2064,6 +2067,7 @@ fn well_formed_inline_keys_contact() -> ContactMessage {
         ecies_public_key: Some(vec![2; 33]),
         contact_binding_hash: None,
         fingerprint_commitment: Some(vec![3; 32]),
+        pre_pair_fingerprint_commitment: None,
         nonce: 0xCAFE_BABE,
         timestamp: Some(current_timestamp()),
         supported_transports: vec![TransportProtocol {
@@ -2081,6 +2085,7 @@ fn well_formed_hashed_keys_contact() -> ContactMessage {
         ecies_public_key: None,
         contact_binding_hash: Some(vec![0xAB; 48]),
         fingerprint_commitment: None,
+        pre_pair_fingerprint_commitment: None,
         nonce: 0xDEAD_BEEF,
         timestamp: Some(current_timestamp()),
         supported_transports: vec![TransportProtocol {
@@ -2619,6 +2624,7 @@ fn test_contact_codec_refuses_an_invalid_contact_both_ways() {
         ecies_public_key: Some(vec![4, 5, 6]),
         contact_binding_hash: Some(vec![7; 48]),
         fingerprint_commitment: Some(vec![3; 32]),
+        pre_pair_fingerprint_commitment: None,
         timestamp: None,
         supported_transports: vec![endpoint("https://relay.example/alice")],
     };
@@ -3062,6 +3068,48 @@ fn a_hashed_keys_pre_pair_response_without_a_commitment_is_refused() {
             "fingerprint_commitment is not a SHA-256 digest"
         )))
     ));
+}
+
+#[test]
+fn a_hashed_keys_contact_carries_the_commitment_its_creator_answers_with() {
+    let (contact, response) = run_pre_pair_leg(ChannelId(42));
+
+    let carried = contact
+        .pre_pair_fingerprint_commitment
+        .as_ref()
+        .expect("a HASHED_KEYS contact carries the creator's commitment");
+    assert_eq!(carried.len(), 32);
+    assert_eq!(Some(carried), response.fingerprint_commitment.as_ref());
+}
+
+/// Whoever answers the `PrePairRequest` first can return the creator's keys,
+/// which match the binding hash, with a commitment of its own.
+#[test]
+fn a_hashed_keys_pre_pair_response_with_another_commitment_is_refused() {
+    let (contact, mut response) = run_pre_pair_leg(ChannelId(42));
+    let mut injected = response.fingerprint_commitment.take().unwrap();
+    injected[0] ^= 0xff;
+    response.fingerprint_commitment = Some(injected);
+
+    assert!(matches!(
+        process_pre_pair(&contact, &response),
+        Err(Error::Pairing(PairingError::PrePairHashMismatch))
+    ));
+}
+
+/// A contact created before `pre_pair_fingerprint_commitment` was defined
+/// takes the commitment from the response alone.
+#[test]
+fn a_hashed_keys_contact_without_a_commitment_takes_the_responses() {
+    let (mut contact, mut response) = run_pre_pair_leg(ChannelId(42));
+    contact.pre_pair_fingerprint_commitment = None;
+    let mut other = response.fingerprint_commitment.take().unwrap();
+    other[0] ^= 0xff;
+    response.fingerprint_commitment = Some(other.clone());
+
+    let validated = process_pre_pair(&contact, &response)
+        .expect("a contact without the field cannot check the commitment");
+    assert_eq!(validated.fingerprint_commitment, other);
 }
 
 /// The NoKeys contact, a `PrePairRequest` for it, and the creator's answer.

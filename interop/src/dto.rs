@@ -253,6 +253,11 @@ pub struct ContactMessage {
     /// arrives with the keys in the PrePair response.
     #[serde(with = "serde_bytes", default, skip_serializing_if = "Option::is_none")]
     pub fingerprint_commitment: Option<Vec<u8>>,
+    /// The creator's 32-byte fingerprint commitment on a hashed-keys
+    /// contact. The scanner refuses a PrePair response carrying any other.
+    /// Absent on a contact created before the field was defined.
+    #[serde(with = "serde_bytes", default, skip_serializing_if = "Option::is_none")]
+    pub pre_pair_fingerprint_commitment: Option<Vec<u8>>,
 }
 
 impl From<derec_proto::ContactMessage> for ContactMessage {
@@ -271,6 +276,7 @@ impl From<derec_proto::ContactMessage> for ContactMessage {
                 .map(Into::into)
                 .collect(),
             fingerprint_commitment: value.fingerprint_commitment,
+            pre_pair_fingerprint_commitment: value.pre_pair_fingerprint_commitment,
         }
     }
 }
@@ -291,6 +297,7 @@ impl From<ContactMessage> for derec_proto::ContactMessage {
                 .map(Into::into)
                 .collect(),
             fingerprint_commitment: value.fingerprint_commitment,
+            pre_pair_fingerprint_commitment: value.pre_pair_fingerprint_commitment,
         }
     }
 }

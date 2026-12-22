@@ -79,6 +79,14 @@ public sealed record ContactMessage(
     public Timestamp? Timestamp { get; init; }
 
     /// <summary>
+    /// The creator's 32-byte fingerprint commitment on a
+    /// <see cref="ContactMode.HashedKeys"/> contact: a <c>PrePair</c> response
+    /// carrying any other is refused. <c>null</c> on a contact created before
+    /// the field was defined. A contact rebuilt from its parts must carry it.
+    /// </summary>
+    public byte[]? PrePairFingerprintCommitment { get; init; }
+
+    /// <summary>
     /// The JSON shape <c>encode_contact_message</c> reads and
     /// <c>decode_contact_message</c> writes. Encoding and decoding the wire
     /// bytes, and enforcing the contact's mode invariants, happen in the
@@ -98,6 +106,7 @@ public sealed record ContactMessage(
             WriteBytes(writer, "ecies_public_key", EciesPublicKey);
             WriteBytes(writer, "contact_binding_hash", ContactBindingHash);
             WriteBytes(writer, "fingerprint_commitment", FingerprintCommitment);
+            WriteBytes(writer, "pre_pair_fingerprint_commitment", PrePairFingerprintCommitment);
             if (Timestamp is { } ts)
             {
                 writer.WriteStartObject("timestamp");
@@ -134,6 +143,7 @@ public sealed record ContactMessage(
             FingerprintCommitment: ReadBytes(root, "fingerprint_commitment")
         )
         {
+            PrePairFingerprintCommitment = ReadBytes(root, "pre_pair_fingerprint_commitment"),
             SupportedTransports = root.GetProperty("supported_transports")
                 .EnumerateArray()
                 .Select(t => new TransportProtocol(

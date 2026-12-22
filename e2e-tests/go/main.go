@@ -56,6 +56,7 @@ func main() {
 	runReplicaPairingWithTheSameID()
 	runRefusedRequestKeepsTheContact()
 	runPrePairMessageOnTheWrongSide()
+	runPrePairResponseWithAnotherCommitment()
 	runContactOnTheGroupChannel()
 	runPairingExpiry()
 	runUnconfirmedJoiner()

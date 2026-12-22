@@ -1486,7 +1486,7 @@ mod pairing_expiry_tests {
     const CONTACT_CHANNEL: ChannelId = ChannelId(0x1818);
     const WINDOW: u64 = 300;
 
-    type Device = DeRecProtocol<
+    pub(super) type Device = DeRecProtocol<
         InMemChannelStore,
         InMemShareStore,
         InMemSecretStore,
@@ -1517,11 +1517,11 @@ mod pairing_expiry_tests {
             .expect("device builds")
     }
 
-    fn new_creator(auto_accept_pairing: bool) -> Device {
+    pub(super) fn new_creator(auto_accept_pairing: bool) -> Device {
         device("https://helper.example", auto_accept_pairing)
     }
 
-    fn new_scanner() -> Device {
+    pub(super) fn new_scanner() -> Device {
         device("https://owner.example", true)
     }
 
@@ -1533,14 +1533,14 @@ mod pairing_expiry_tests {
         })
     }
 
-    async fn new_contact(creator: &mut Device, mode: ContactMode) -> ContactMessage {
+    pub(super) async fn new_contact(creator: &mut Device, mode: ContactMode) -> ContactMessage {
         creator
             .create_contact(Some(CONTACT_CHANNEL), mode, Some(7))
             .await
             .expect("contact")
     }
 
-    async fn scan(scanner: &mut Device, contact: ContactMessage) -> Result<u64, Error> {
+    pub(super) async fn scan(scanner: &mut Device, contact: ContactMessage) -> Result<u64, Error> {
         scanner
             .start(DeRecFlow::Pairing {
                 kind: SenderKind::Owner,
@@ -1552,7 +1552,7 @@ mod pairing_expiry_tests {
     }
 
     /// The envelope `device` sent last.
-    fn last_sent(device: &Device) -> Vec<u8> {
+    pub(super) fn last_sent(device: &Device) -> Vec<u8> {
         device
             .transport
             .sent_envelopes()
@@ -2073,6 +2073,103 @@ mod pairing_expiry_tests {
                     .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
                 "got {events:?}"
             );
+        });
+    }
+}
+
+/// The `PrePair` leg is plaintext and its response is not bound to the
+/// creator: anyone who answers the scanner first can return the creator's
+/// keys, which match the binding hash, with a fingerprint commitment of its
+/// own. The contact carries the creator's commitment, so the scanner refuses
+/// that answer and still pairs on the creator's.
+#[cfg(test)]
+mod pre_pair_commitment_tests {
+    use super::pairing_expiry_tests::{
+        Device, last_sent, new_contact, new_creator, new_scanner, scan,
+    };
+    use crate::Error;
+    use crate::PairingError;
+    use crate::derec_message::{DeRecMessageBuilder, current_timestamp};
+    use crate::primitives::pairing::response;
+    use crate::protocol::DeRecEvent;
+    use crate::protocol::tests::run_async;
+    use crate::types::ChannelId;
+    use derec_proto::{ContactMode, MessageBody};
+    use prost::Message as _;
+
+    /// The creator's `PrePairResponse`, re-sent with another commitment.
+    fn with_another_commitment(genuine: &[u8], channel_id: ChannelId) -> Vec<u8> {
+        let mut forged = response::extract_pre_pair(genuine)
+            .expect("a PrePair response")
+            .response;
+        let mut commitment = forged.fingerprint_commitment.take().expect("commitment");
+        commitment[0] ^= 0xff;
+        forged.fingerprint_commitment = Some(commitment);
+        let timestamp = current_timestamp();
+        forged.timestamp = Some(timestamp);
+        DeRecMessageBuilder::plaintext()
+            .channel_id(channel_id)
+            .timestamp(timestamp)
+            .message_body(MessageBody::PrePairResponse(forged))
+            .build()
+            .expect("envelope")
+            .encode_to_vec()
+    }
+
+    fn completed(events: &[DeRecEvent]) -> bool {
+        events
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. }))
+    }
+
+    #[test]
+    fn a_pre_pair_response_with_another_commitment_is_refused_and_the_creators_pairs() {
+        run_async(async {
+            let mut creator: Device = new_creator(true);
+            let mut scanner: Device = new_scanner();
+            let contact = new_contact(&mut creator, ContactMode::HashedKeys).await;
+            let channel_id = ChannelId(contact.channel_id);
+            scan(&mut scanner, contact).await.expect("scan");
+            creator
+                .process(&last_sent(&scanner))
+                .await
+                .expect("pre-pair request answered");
+            let genuine = last_sent(&creator);
+            let sent_before = scanner.transport.sent_envelopes().len();
+
+            let error = scanner
+                .process(&with_another_commitment(&genuine, channel_id))
+                .await
+                .expect_err("the injected answer is refused");
+
+            assert!(
+                matches!(
+                    error.source,
+                    Error::Pairing(PairingError::PrePairHashMismatch)
+                ),
+                "got {error:?}"
+            );
+            assert_eq!(
+                scanner.transport.sent_envelopes().len(),
+                sent_before,
+                "no pair request goes out"
+            );
+
+            scanner
+                .process(&genuine)
+                .await
+                .expect("the creator's answer is read");
+            let creator_events = creator
+                .process(&last_sent(&scanner))
+                .await
+                .expect("pair request answered");
+            let scanner_events = scanner
+                .process(&last_sent(&creator))
+                .await
+                .expect("pair response read");
+
+            assert!(completed(&creator_events), "creator: {creator_events:?}");
+            assert!(completed(&scanner_events), "scanner: {scanner_events:?}");
         });
     }
 }

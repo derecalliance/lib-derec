@@ -1091,9 +1091,17 @@ fn process_with(
 ///    || u64_be(nonce) || u64_be(channelId))` and verify it matches the
 ///    original [`ContactMessage::contact_binding_hash`], counting keys of
 ///    any size but the protocol's as a mismatch;
-/// 3. only on match, proceed to construct a normal [`PairRequestMessage`].
+/// 3. when the contact carries `pre_pair_fingerprint_commitment`, confirm
+///    the response's `fingerprint_commitment` equals it;
+/// 4. only on match, proceed to construct a normal [`PairRequestMessage`].
 ///
-/// This function performs all three checks. The recomputation uses the
+/// This function performs all four checks. The third refuses a response
+/// that returns the creator's keys with a commitment of someone else's:
+/// the binding hash does not cover the commitment, so without it the
+/// scanner would only find out once the creator's `PairResponseMessage`
+/// failed to open the commitment, after the creator had already paired. A
+/// contact without the field, created before it was defined, skips the
+/// third check. The recomputation uses the
 /// `nonce` and `channelId` from the **contact** — the trusted out-of-band
 /// values — so a tampered response that swapped them cannot mask a hash
 /// mismatch by tampering them in parallel.
@@ -1125,6 +1133,9 @@ fn process_with(
 ///   `contact_message.nonce` (session correlation failure) or if the
 ///   recomputed binding hash does not match `contact_binding_hash`
 ///   (potential MITM on the plaintext pre-pair leg)
+/// - [`PairingError::PrePairHashMismatch`] if the binding hash does not
+///   match, or the response's fingerprint commitment is not the one the
+///   contact carries
 #[cfg_attr(
     feature = "logging",
     tracing::instrument(skip_all, fields(channel_id = contact_message.channel_id))
@@ -1137,6 +1148,7 @@ pub fn process_pre_pair(
 
     let (mlkem_encapsulation_key, ecies_public_key) =
         validate_contact_binding_hash(contact_message, response)?;
+    validate_pre_pair_fingerprint_commitment(contact_message, response)?;
 
     #[cfg(feature = "logging")]
     tracing::info!("PrePair response validated against contact binding hash");
@@ -1396,6 +1408,29 @@ fn validate_process_pre_pair_inputs(
         return Err(PairingError::ProtocolViolation("nonce mismatch").into());
     }
 
+    Ok(())
+}
+
+/// The response's fingerprint commitment must be the one the contact
+/// carries, when it carries one.
+fn validate_pre_pair_fingerprint_commitment(
+    contact_message: &ContactMessage,
+    response: &PrePairResponseMessage,
+) -> Result<(), Error> {
+    let Some(expected) = contact_message.pre_pair_fingerprint_commitment.as_deref() else {
+        return Ok(());
+    };
+    let received = response
+        .fingerprint_commitment
+        .as_deref()
+        .expect("validate_process_pre_pair_inputs guarantees fingerprint_commitment is Some");
+
+    let matched: bool = received.ct_eq(expected).into();
+    if !matched {
+        #[cfg(feature = "logging")]
+        tracing::warn!("PrePair fingerprint commitment differs from the one the contact carries");
+        return Err(PairingError::PrePairHashMismatch.into());
+    }
     Ok(())
 }
 

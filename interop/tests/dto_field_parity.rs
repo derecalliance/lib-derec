@@ -113,7 +113,7 @@ fn typescript_surfaces_declare_every_dto_field() {
         ContactMessage {
             channel_id, nonce, contact_mode, mlkem_encapsulation_key,
             ecies_public_key, contact_binding_hash, timestamp, supported_transports,
-            fingerprint_commitment,
+            fingerprint_commitment, pre_pair_fingerprint_commitment,
         }
         PairRequestMessage {
             sender_kind, mlkem_ciphertext, ecies_public_key, nonce, communication_info,

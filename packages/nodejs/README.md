@@ -198,7 +198,8 @@ const prePairRespEnv = primitives.pairing.response.produce_pre_pair(
 const { response: prePairResp } =
   primitives.pairing.response.extract_pre_pair(prePairRespEnv.envelope);
 
-// Scanner validates the published keys against contact.contact_binding_hash.
+// Scanner validates the published keys against contact.contact_binding_hash,
+// and the commitment against contact.pre_pair_fingerprint_commitment.
 // Throws on mismatch (returns the keys, echoed nonce and fingerprint
 // commitment on match).
 const validated = primitives.pairing.response.process_pre_pair(

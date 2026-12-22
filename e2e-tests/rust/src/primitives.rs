@@ -281,6 +281,29 @@ fn run_pairing_flow_hashed_keys_test() {
     );
     println!("  keys split at another point refused (PrePairHashMismatch)  ✓");
 
+    // The binding hash covers the keys but not the commitment; the contact
+    // carries the creator's, so an answer with another one is refused.
+    assert_eq!(
+        alice_contact.pre_pair_fingerprint_commitment.as_ref(),
+        extracted_prepair_resp
+            .response
+            .fingerprint_commitment
+            .as_ref(),
+        "the contact carries the commitment its creator answers with"
+    );
+    let mut recommitted = extracted_prepair_resp.response.clone();
+    let mut commitment = recommitted.fingerprint_commitment.take().unwrap();
+    commitment[0] ^= 0xff;
+    recommitted.fingerprint_commitment = Some(commitment);
+    assert!(
+        matches!(
+            pair_response::process_pre_pair(&alice_contact, &recommitted),
+            Err(Error::Pairing(PairingError::PrePairHashMismatch))
+        ),
+        "a response with another commitment must be refused"
+    );
+    println!("  response with another commitment refused (PrePairHashMismatch)  ✓");
+
     let mut filled_in_contact = alice_contact.clone();
     filled_in_contact.mlkem_encapsulation_key =
         Some(processed_prepair.mlkem_encapsulation_key.clone());

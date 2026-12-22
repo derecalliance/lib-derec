@@ -85,8 +85,9 @@ type Timestamp struct {
 //
 // The key fields present depend on ContactMode: ContactModeInlineKeys
 // carries MlkemEncapsulationKey, EciesPublicKey and FingerprintCommitment,
-// ContactModeHashedKeys carries ContactBindingHash, and ContactModeNoKeys
-// carries none of them. A nil slice is an absent field.
+// ContactModeHashedKeys carries ContactBindingHash and
+// PrePairFingerprintCommitment, and ContactModeNoKeys carries none of them.
+// A nil slice is an absent field.
 type ContactMessage struct {
 	ChannelID             uint64
 	Nonce                 uint64
@@ -100,6 +101,11 @@ type ContactMessage struct {
 	// the PrePair response (ProcessedPrePair.FingerprintCommitment) and MUST
 	// be copied into the INLINE_KEYS-shaped contact alongside them.
 	FingerprintCommitment []byte
+	// PrePairFingerprintCommitment is the creator's 32-byte fingerprint
+	// commitment on a ContactModeHashedKeys contact: a PrePair response
+	// carrying any other is refused. Nil on a contact created before the
+	// field was defined. A contact rebuilt from its parts must carry it.
+	PrePairFingerprintCommitment []byte
 	// Timestamp is when the creator produced the contact; nil if unset.
 	Timestamp *Timestamp
 	// SupportedTransports is every endpoint the creator can be reached on,
@@ -111,15 +117,16 @@ type ContactMessage struct {
 // decode_contact_message writes. ChannelID and Nonce cross as decimal
 // strings; byte fields as arrays of small integers.
 type contactMessageWire struct {
-	ChannelID             uint64                `json:"channel_id,string"`
-	Nonce                 uint64                `json:"nonce,string"`
-	ContactMode           int32                 `json:"contact_mode"`
-	MlkemEncapsulationKey *native.JSONByteArray `json:"mlkem_encapsulation_key,omitempty"`
-	EciesPublicKey        *native.JSONByteArray `json:"ecies_public_key,omitempty"`
-	ContactBindingHash    *native.JSONByteArray `json:"contact_binding_hash,omitempty"`
-	FingerprintCommitment *native.JSONByteArray `json:"fingerprint_commitment,omitempty"`
-	Timestamp             *timestampWire        `json:"timestamp"`
-	SupportedTransports   []endpointWire        `json:"supported_transports"`
+	ChannelID                    uint64                `json:"channel_id,string"`
+	Nonce                        uint64                `json:"nonce,string"`
+	ContactMode                  int32                 `json:"contact_mode"`
+	MlkemEncapsulationKey        *native.JSONByteArray `json:"mlkem_encapsulation_key,omitempty"`
+	EciesPublicKey               *native.JSONByteArray `json:"ecies_public_key,omitempty"`
+	ContactBindingHash           *native.JSONByteArray `json:"contact_binding_hash,omitempty"`
+	FingerprintCommitment        *native.JSONByteArray `json:"fingerprint_commitment,omitempty"`
+	PrePairFingerprintCommitment *native.JSONByteArray `json:"pre_pair_fingerprint_commitment,omitempty"`
+	Timestamp                    *timestampWire        `json:"timestamp"`
+	SupportedTransports          []endpointWire        `json:"supported_transports"`
 }
 
 type timestampWire struct {
@@ -142,14 +149,15 @@ func optionalBytesWire(b []byte) *native.JSONByteArray {
 
 func (c ContactMessage) toWire() contactMessageWire {
 	w := contactMessageWire{
-		ChannelID:             c.ChannelID,
-		Nonce:                 c.Nonce,
-		ContactMode:           int32(c.ContactMode),
-		MlkemEncapsulationKey: optionalBytesWire(c.MlkemEncapsulationKey),
-		EciesPublicKey:        optionalBytesWire(c.EciesPublicKey),
-		ContactBindingHash:    optionalBytesWire(c.ContactBindingHash),
-		FingerprintCommitment: optionalBytesWire(c.FingerprintCommitment),
-		SupportedTransports:   make([]endpointWire, 0, len(c.SupportedTransports)),
+		ChannelID:                    c.ChannelID,
+		Nonce:                        c.Nonce,
+		ContactMode:                  int32(c.ContactMode),
+		MlkemEncapsulationKey:        optionalBytesWire(c.MlkemEncapsulationKey),
+		EciesPublicKey:               optionalBytesWire(c.EciesPublicKey),
+		ContactBindingHash:           optionalBytesWire(c.ContactBindingHash),
+		FingerprintCommitment:        optionalBytesWire(c.FingerprintCommitment),
+		PrePairFingerprintCommitment: optionalBytesWire(c.PrePairFingerprintCommitment),
+		SupportedTransports:          make([]endpointWire, 0, len(c.SupportedTransports)),
 	}
 	if c.Timestamp != nil {
 		w.Timestamp = &timestampWire{Seconds: c.Timestamp.Seconds, Nanos: c.Timestamp.Nanos}
@@ -177,6 +185,9 @@ func (w contactMessageWire) toContact() ContactMessage {
 	}
 	if w.FingerprintCommitment != nil {
 		c.FingerprintCommitment = []byte(*w.FingerprintCommitment)
+	}
+	if w.PrePairFingerprintCommitment != nil {
+		c.PrePairFingerprintCommitment = []byte(*w.PrePairFingerprintCommitment)
 	}
 	if w.Timestamp != nil {
 		c.Timestamp = &Timestamp{Seconds: w.Timestamp.Seconds, Nanos: w.Timestamp.Nanos}

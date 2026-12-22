@@ -808,6 +808,38 @@ export function runPrimitivesSmoke(): void {
     console.log("  keys split at another point refused (prepair_hash_mismatch)  ✓");
   }
 
+  // The binding hash covers the keys but not the commitment; the contact
+  // carries the creator's, so an answer with another one is refused.
+  {
+    const carried = hkContact.contact_message.pre_pair_fingerprint_commitment;
+    const answered = prePairResp.fingerprint_commitment;
+    if (
+      !carried || !answered || carried.length !== answered.length ||
+      !carried.every((b, i) => b === answered[i])
+    ) {
+      throw new Error("the contact must carry the commitment its creator answers with");
+    }
+    const recommitment = Uint8Array.from(answered);
+    recommitment[0] = recommitment[0]! ^ 0xff;
+    let recommitRefused = false;
+    try {
+      primitives.pairing.response.process_pre_pair(hkContact.contact_message, {
+        ...prePairResp,
+        fingerprint_commitment: recommitment,
+      });
+    } catch (e) {
+      const code = String((e as { code: unknown }).code);
+      if (code !== "prepair_hash_mismatch") {
+        throw new Error(`process_pre_pair(another commitment): expected prepair_hash_mismatch, got ${code}`);
+      }
+      recommitRefused = true;
+    }
+    if (!recommitRefused) {
+      throw new Error("process_pre_pair must refuse a response with another commitment");
+    }
+    console.log("  response with another commitment refused (prepair_hash_mismatch)  ✓");
+  }
+
 
   // Bob synthesizes a "filled-in" contact by copying the validated keys
   // into a clone of the HASHED_KEYS contact, then flips contact_mode to

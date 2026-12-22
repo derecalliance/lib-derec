@@ -48,7 +48,8 @@ pub enum PairingError {
     ProtocolViolation(&'static str),
 
     /// The keys a `PrePair` response publishes do not hash to the contact's
-    /// `contact_binding_hash`: they are not the keys the contact committed to.
+    /// `contact_binding_hash`, or its fingerprint commitment is not the one
+    /// the contact carries: the response is not the contact creator's.
     #[error("contact binding hash mismatch: published keys do not match the contact commitment")]
     PrePairHashMismatch,
 

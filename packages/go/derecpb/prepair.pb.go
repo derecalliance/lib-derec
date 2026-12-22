@@ -187,6 +187,10 @@ func (x *PrePairRequestMessage) GetSupportedTransports() []*TransportProtocol {
 //
 //     and verify it matches the original `ContactMessage.contactBindingHash`.
 //     Keys whose sizes are not the fixed ones count as a mismatch.
+//   - When the contact carries `prePairFingerprintCommitment`, verify that
+//     `fingerprintCommitment` equals it. A mismatch counts as a binding-hash
+//     mismatch: the response is refused and the recipient keeps waiting for
+//     the creator's own.
 //   - Only on a match, proceed to construct and send a normal
 //     `PairRequestMessage`.
 //

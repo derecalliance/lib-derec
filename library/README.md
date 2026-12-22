@@ -1610,7 +1610,11 @@ offline. The responder fixes every random input of the handshake key after
 it sees the creator's keys, so the creator draws a random fingerprint nonce,
 publishes a commitment to it with those keys (inline in an `InlineKeys`
 contact, in the `PrePairResponse` otherwise) and reveals it only in the pair
-response, after the handshake key is fixed. The channel key, and so the
+response, after the handshake key is fixed. A `HashedKeys` contact also
+carries the commitment, in `pre_pair_fingerprint_commitment`: the binding
+hash does not cover it and the `PrePair` leg is plaintext, so the scanner
+refuses a `PrePairResponse` carrying any other commitment with
+`PairingError::PrePairHashMismatch` and keeps waiting for the creator's. The channel key, and so the
 fingerprint, is derived from both. A pair response whose nonce does not open
 the commitment fails with `PairingError::FingerprintCommitmentMismatch`
 (code `fingerprint_commitment_mismatch`) and the pairing does not complete.
@@ -2775,7 +2779,8 @@ let response::ProducePrePairResult { envelope: pre_pair_resp_env } =
 let response::PrePairExtractResult { response: pre_pair_resp } =
     response::extract_pre_pair(&pre_pair_resp_env).unwrap();
 
-// Scanner validates the published keys against `contact.contact_binding_hash`;
+// Scanner validates the published keys against `contact.contact_binding_hash`
+// and the commitment against `contact.pre_pair_fingerprint_commitment`;
 // returns the keys, the nonce and the creator's fingerprint commitment on
 // match, errors with `PairingError::PrePairHashMismatch` on mismatch.
 let validated = response::process_pre_pair(&contact, &pre_pair_resp).unwrap();
@@ -2784,7 +2789,8 @@ let validated = response::process_pre_pair(&contact, &pre_pair_resp).unwrap();
 // mode flip is required — `request::produce` enforces `InlineKeys` and
 // rejects a contact that still advertises `HashedKeys`. The commitment
 // travels with the keys: `response::process` refuses a pair response whose
-// fingerprint nonce does not open it.
+// fingerprint nonce does not open it. `..contact.clone()` keeps
+// `pre_pair_fingerprint_commitment`, equal to the commitment just checked.
 let filled_in_contact = ContactMessage {
     mlkem_encapsulation_key: Some(validated.mlkem_encapsulation_key),
     ecies_public_key: Some(validated.ecies_public_key),

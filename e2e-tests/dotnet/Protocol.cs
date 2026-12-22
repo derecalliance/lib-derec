@@ -114,6 +114,7 @@ internal static class Protocol
         RunReplicaPairingWithTheSameIdTest();
         RunRefusedRequestKeepsTheContactTest();
         RunPrePairMessageOnTheWrongSideTest();
+        RunPrePairResponseWithAnotherCommitmentTest();
         RunContactOnTheGroupChannelTest();
         RunPairingExpiryTest();
         RunUnconfirmedJoinerTest();
@@ -3939,6 +3940,86 @@ internal static class Protocol
         Console.WriteLine("  the pairing then completes on both sides  ✓");
 
         Console.WriteLine("Orchestrator pre-pair message on the wrong side test passed.\n");
+    }
+
+    /// <summary>
+    /// The <c>PrePair</c> leg travels in the clear, and the contact's binding
+    /// hash covers the keys but not the fingerprint commitment. A
+    /// <c>HashedKeys</c> contact carries its creator's commitment, so a
+    /// <c>PrePairResponse</c> that returns the creator's keys with another
+    /// commitment is refused, and the creator's own answer still pairs both
+    /// sides.
+    /// </summary>
+    private static void RunPrePairResponseWithAnotherCommitmentTest()
+    {
+        Console.WriteLine("=== Orchestrator pre-pair response with another commitment test ===");
+
+        const string ownerUri = "https://owner-commitment.example.com";
+        const string helperUri = "https://helper-commitment.example.com";
+        using var owner = MakeNode("owner", ownerUri);
+        using var helper = MakeNode("helper", helperUri);
+        byte[] contact = owner.Protocol.CreateContactAsync(340UL, ContactMode.HashedKeys).GetAwaiter().GetResult();
+        var contactMessage = Org.Derecalliance.Derec.Protobuf.ContactMessage.Parser.ParseFrom(contact);
+        if (contactMessage.PrePairFingerprintCommitment.Length != 32)
+            throw new InvalidOperationException(
+                $"a HashedKeys contact carries the creator's commitment, got {contactMessage.PrePairFingerprintCommitment.Length} bytes");
+        Console.WriteLine("  the HashedKeys contact carries the creator's commitment  ✓");
+
+        helper.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+        {
+            Kind = Pairing.SenderKind.Helper,
+            Contact = contact,
+        }).GetAwaiter().GetResult();
+        var sent = helper.Transport.DrainAll();
+        if (sent.Count != 1)
+            throw new InvalidOperationException($"the helper sends one PrePairRequest, got {sent.Count}");
+        owner.Protocol.ProcessAndAcceptAllAsync(sent[0].Bytes).GetAwaiter().GetResult();
+        sent = owner.Transport.DrainAll();
+        if (sent.Count != 1)
+            throw new InvalidOperationException($"the owner sends one PrePairResponse, got {sent.Count}");
+        byte[] genuine = sent[0].Bytes;
+
+        var envelope = Org.Derecalliance.Derec.Protobuf.DeRecMessage.Parser.ParseFrom(genuine);
+        var payload = Org.Derecalliance.Derec.Protobuf.DeRecPayload.Parser.ParseFrom(envelope.Message);
+        var forged = Org.Derecalliance.Derec.Protobuf.PrePairResponseMessage.Parser.ParseFrom(payload.Value);
+        byte[] commitment = forged.FingerprintCommitment.ToByteArray();
+        if (commitment.Length != 32)
+            throw new InvalidOperationException($"the response carries a commitment, got {commitment.Length} bytes");
+        commitment[0] ^= 0xff;
+        forged.FingerprintCommitment = Google.Protobuf.ByteString.CopyFrom(commitment);
+        var timestamp = Google.Protobuf.WellKnownTypes.Timestamp.FromDateTime(DateTime.UtcNow);
+        forged.Timestamp = timestamp;
+        payload.Value = Google.Protobuf.MessageExtensions.ToByteString(forged);
+        envelope.Message = Google.Protobuf.MessageExtensions.ToByteString(payload);
+        envelope.Timestamp = timestamp.Clone();
+        byte[] injected = Google.Protobuf.MessageExtensions.ToByteArray(envelope);
+
+        int? code = null;
+        try
+        {
+            helper.Protocol.ProcessAsync(injected).GetAwaiter().GetResult();
+        }
+        catch (DeRecException e)
+        {
+            code = e.Code;
+        }
+        if (code != DeRecCode.PrePairHashMismatch)
+            throw new InvalidOperationException(
+                $"another commitment is a binding mismatch, got code {code?.ToString() ?? "no error"}");
+        sent = helper.Transport.DrainAll();
+        if (sent.Count != 0)
+            throw new InvalidOperationException($"no PairRequest goes out, got {sent.Count}");
+        Console.WriteLine("  PrePairResponse with another commitment → prepair_hash_mismatch  ✓");
+
+        helper.Protocol.ProcessAndAcceptAllAsync(genuine).GetAwaiter().GetResult();
+        var events = PumpAll(new[] { (helper, helperUri), (owner, ownerUri) });
+        int completed = events.OfType<PairingCompletedEvent>().Count();
+        if (completed < 2)
+            throw new InvalidOperationException(
+                $"the pairing completes on both sides, got [{string.Join(", ", events)}]");
+        Console.WriteLine("  the creator's own answer then pairs both sides  ✓");
+
+        Console.WriteLine("Orchestrator pre-pair response with another commitment test passed.\n");
     }
 
     /// <summary>

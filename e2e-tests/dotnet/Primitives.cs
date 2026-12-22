@@ -583,6 +583,33 @@ internal static class Primitives
                 $"keys split at another point must throw DeRecCode.PrePairHashMismatch, got code={splitCaught?.Code}");
         Console.WriteLine("  keys split at another point refused (PrePairHashMismatch) ✓");
 
+        // The binding hash covers the keys but not the commitment; the
+        // contact carries the creator's, so an answer with another one is
+        // refused.
+        var recommitted = Proto.PrePairResponseMessage.Parser.ParseFrom(extractedPrePairResp.ResponseProtoBytes);
+        byte[] answeredCommitment = recommitted.FingerprintCommitment.ToByteArray();
+        if (aliceContact.ContactMessage.PrePairFingerprintCommitment is not { } carriedCommitment
+            || !carriedCommitment.SequenceEqual(answeredCommitment))
+            throw new InvalidOperationException("the contact must carry the commitment its creator answers with.");
+        answeredCommitment[0] ^= 0xff;
+        recommitted.FingerprintCommitment = Google.Protobuf.ByteString.CopyFrom(answeredCommitment);
+        DeRecException? recommitCaught = null;
+        try
+        {
+            Pairing.Response.ProcessPrePair(
+                aliceContact.ContactMessage,
+                Google.Protobuf.MessageExtensions.ToByteArray(recommitted)
+            );
+        }
+        catch (DeRecException e)
+        {
+            recommitCaught = e;
+        }
+        if (recommitCaught?.Code != DeRecCode.PrePairHashMismatch)
+            throw new InvalidOperationException(
+                $"a response with another commitment must throw DeRecCode.PrePairHashMismatch, got code={recommitCaught?.Code}");
+        Console.WriteLine("  response with another commitment refused (PrePairHashMismatch) ✓");
+
         Console.WriteLine("Pairing flow test (HASHED_KEYS + PrePair) passed.");
     }
 

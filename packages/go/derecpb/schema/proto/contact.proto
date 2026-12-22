@@ -251,7 +251,8 @@ message ContactMessage {
   // Present, exactly 32 bytes, in `INLINE_KEYS` mode only. In
   // `HASHED_KEYS` and `NO_KEYS` mode the commitment travels with the keys,
   // in `PrePairResponseMessage.fingerprintCommitment`, and this field MUST
-  // be absent.
+  // be absent. A `HASHED_KEYS` contact also carries it in
+  // `prePairFingerprintCommitment`.
   //
   // # Why the creator commits
   //
@@ -264,4 +265,33 @@ message ContactMessage {
   // the handshake key. The channel key, and so the fingerprint, depends on
   // both, so no contribution can be chosen to match a target fingerprint.
   optional bytes fingerprintCommitment = 10;
+
+  // The creator's fingerprint commitment, computed exactly as
+  // `fingerprintCommitment` defines, for a contact whose keys arrive in the
+  // `PrePairResponseMessage`.
+  //
+  // Present, exactly 32 bytes, in `HASHED_KEYS` mode. MUST be absent in
+  // `NO_KEYS` mode, where the creator has no keys until the
+  // `PrePairRequestMessage` arrives. In `INLINE_KEYS` mode it MAY be present
+  // only when equal to `fingerprintCommitment`: a recipient that has
+  // fetched the keys of a `HASHED_KEYS` contact may handle the completed
+  // contact as `INLINE_KEYS`.
+  //
+  // # Why the contact carries it
+  //
+  // `contactBindingHash` covers the keys but not the commitment, and the
+  // `PrePair` leg is plaintext. Without this field, anyone who answers the
+  // recipient's `PrePairRequestMessage` first can return the creator's keys
+  // with a commitment of its own. The recipient accepts it, the creator
+  // completes the pairing, and the recipient then refuses the creator's
+  // `PairResponseMessage` because its nonce does not open that commitment:
+  // the creator holds a channel the recipient does not. When this field is
+  // present, the recipient MUST refuse a `PrePairResponseMessage` whose
+  // `fingerprintCommitment` differs from it, and keep waiting for the
+  // creator's own response.
+  //
+  // A contact without this field, as created before it was defined, is
+  // still accepted, and the recipient takes the commitment from the
+  // `PrePairResponseMessage` alone.
+  optional bytes prePairFingerprintCommitment = 11;
 }

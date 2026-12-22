@@ -14,6 +14,7 @@ use derec_library::Error;
 use derec_library::PairingError;
 use derec_library::SharingError;
 use derec_library::derec_message::{DeRecMessageBuilder, current_timestamp, extract_inner_message};
+use derec_library::primitives::pairing::response;
 use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperFilter,
     KeepRecoveryChannel, ReplicaFilter, ReplicaInfo, ReplicaMember, ReplicaRole, Secret, Target,
@@ -96,6 +97,7 @@ pub async fn run_all() {
     run_replica_pairing_with_the_same_id_flow().await;
     run_refused_request_keeps_the_contact_flow().await;
     run_pre_pair_message_on_the_wrong_side_flow().await;
+    run_pre_pair_response_with_another_commitment_flow().await;
     run_contact_on_the_group_channel_flow().await;
     run_unpairing_flow().await;
     run_update_channel_info_flow().await;
@@ -7832,6 +7834,96 @@ async fn run_pre_pair_message_on_the_wrong_side_flow() {
     println!("  the pairing then completes on both sides  ✓");
 
     println!("Protocol pre-pair message on the wrong side flow test passed.");
+}
+
+/// The `PrePair` leg travels in the clear, and the contact's binding hash
+/// covers the keys but not the fingerprint commitment. A `HashedKeys`
+/// contact carries its creator's commitment, so a `PrePairResponse` that
+/// returns the creator's keys with another commitment is refused, and the
+/// creator's own answer still pairs both sides.
+async fn run_pre_pair_response_with_another_commitment_flow() {
+    println!("=== Protocol pre-pair response with another commitment flow test ===");
+
+    let mut owner = Peer::new("owner", "https://owner-commitment.example.com");
+    let mut helper = Peer::new("helper", "https://helper-commitment.example.com");
+    let contact = owner
+        .protocol
+        .create_contact(Some(ChannelId(340)), ContactMode::HashedKeys, None)
+        .await
+        .expect("create_contact failed");
+    assert_eq!(
+        contact
+            .pre_pair_fingerprint_commitment
+            .as_ref()
+            .map(Vec::len),
+        Some(32),
+        "a HashedKeys contact carries the creator's commitment"
+    );
+    println!("  the HashedKeys contact carries the creator's commitment  ✓");
+
+    helper
+        .protocol
+        .start(DeRecFlow::Pairing {
+            kind: SenderKind::Helper,
+            contact,
+            peer_communication_info: HashMap::new(),
+        })
+        .await
+        .expect("start(Pairing) failed");
+    let mut sent = helper.drain();
+    assert_eq!(sent.len(), 1, "the helper sends one PrePairRequest");
+    deliver(&mut owner, &sent.remove(0).1).await;
+    let mut sent = owner.drain();
+    assert_eq!(sent.len(), 1, "the owner sends one PrePairResponse");
+    let genuine = sent.remove(0).1;
+
+    let mut forged = response::extract_pre_pair(&genuine)
+        .expect("a PrePairResponse")
+        .response;
+    let mut commitment = forged
+        .fingerprint_commitment
+        .take()
+        .expect("the response carries a commitment");
+    commitment[0] ^= 0xff;
+    forged.fingerprint_commitment = Some(commitment);
+    let timestamp = current_timestamp();
+    forged.timestamp = Some(timestamp);
+    let injected = DeRecMessageBuilder::plaintext()
+        .channel_id(ChannelId(340))
+        .timestamp(timestamp)
+        .message_body(MessageBody::PrePairResponse(forged))
+        .build()
+        .expect("envelope")
+        .encode_to_vec();
+
+    let err = helper
+        .protocol
+        .process(&injected)
+        .await
+        .expect_err("the scanner refuses the injected answer");
+    assert!(
+        matches!(
+            err.source,
+            Error::Pairing(PairingError::PrePairHashMismatch)
+        ),
+        "another commitment is a binding mismatch, got {err:?}"
+    );
+    assert!(helper.drain().is_empty(), "no PairRequest goes out");
+    println!("  PrePairResponse with another commitment → prepair_hash_mismatch  ✓");
+
+    deliver(&mut helper, &genuine).await;
+    let events = pump(&mut helper, &mut owner).await;
+    let completed = events
+        .iter()
+        .filter(|e| matches!(e, DeRecEvent::PairingCompleted { .. }))
+        .count();
+    assert!(
+        completed >= 2,
+        "the pairing completes on both sides, got {events:?}"
+    );
+    println!("  the creator's own answer then pairs both sides  ✓");
+
+    println!("Protocol pre-pair response with another commitment flow test passed.");
 }
 
 /// A contact's channel identifier is chosen by whoever created it, and a

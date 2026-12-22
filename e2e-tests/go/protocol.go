@@ -35,6 +35,7 @@ import (
 	"github.com/derecalliance/lib-derec/packages/go/protocol"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // protocolSecretID is the shared secret identity both peers configure —
@@ -2965,6 +2966,85 @@ func runPrePairMessageOnTheWrongSide() {
 	fmt.Println("  the pairing then completes on both sides  ✓")
 
 	fmt.Println("Protocol pre-pair message on the wrong side test passed.")
+}
+
+// runPrePairResponseWithAnotherCommitment: the `PrePair` leg travels in the
+// clear, and the contact's binding hash covers the keys but not the
+// fingerprint commitment. A `HashedKeys` contact carries its creator's
+// commitment, so a `PrePairResponse` that returns the creator's keys with
+// another commitment is refused, and the creator's own answer still pairs
+// both sides — mirroring `run_pre_pair_response_with_another_commitment_flow`
+// in e2e-tests/rust/src/protocol.rs.
+func runPrePairResponseWithAnotherCommitment() {
+	fmt.Println("=== Protocol pre-pair response with another commitment test ===")
+
+	owner := newPeer("owner", "https://owner-commitment.example.com", 2)
+	helper := newPeer("helper", "https://helper-commitment.example.com", 2)
+	defer owner.proto.Close()
+	defer helper.proto.Close()
+
+	channelID := uint64(340)
+	contact, err := owner.proto.CreateContact(&channelID, protocol.ContactModeHashedKeys, nil)
+	must(err, "owner.CreateContact")
+	var contactMsg derecpb.ContactMessage
+	must(proto.Unmarshal(contact.ContactBytes, &contactMsg), "decode ContactMessage")
+	assertTrue(len(contactMsg.GetPrePairFingerprintCommitment()) == 32,
+		"a HashedKeys contact carries the creator's commitment, got %d bytes",
+		len(contactMsg.GetPrePairFingerprintCommitment()))
+	fmt.Println("  the HashedKeys contact carries the creator's commitment  ✓")
+
+	_, err = helper.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{
+		Kind:    protocol.SenderKindHelper,
+		Contact: contact.ContactBytes,
+	})
+	must(err, "[helper] Start(Pairing)")
+	sent := helper.drain()
+	assertTrue(len(sent) == 1, "the helper sends one PrePairRequest, got %d", len(sent))
+	deliver(owner, sent[0].message)
+	sent = owner.drain()
+	assertTrue(len(sent) == 1, "the owner sends one PrePairResponse, got %d", len(sent))
+	genuine := sent[0].message
+
+	var envelope derecpb.DeRecMessage
+	must(proto.Unmarshal(genuine, &envelope), "decode the PrePairResponse envelope")
+	var payload derecpb.DeRecPayload
+	must(proto.Unmarshal(envelope.GetMessage(), &payload), "decode the PrePairResponse payload")
+	var forged derecpb.PrePairResponseMessage
+	must(proto.Unmarshal(payload.GetValue(), &forged), "decode PrePairResponseMessage")
+	commitment := append([]byte(nil), forged.GetFingerprintCommitment()...)
+	assertTrue(len(commitment) == 32, "the response carries a commitment, got %d bytes", len(commitment))
+	commitment[0] ^= 0xff
+	forged.FingerprintCommitment = commitment
+	timestamp := timestamppb.Now()
+	forged.Timestamp = timestamp
+	payload.Value, err = proto.Marshal(&forged)
+	must(err, "encode the forged PrePairResponseMessage")
+	envelope.Message, err = proto.Marshal(&payload)
+	must(err, "encode the forged payload")
+	envelope.Timestamp = timestamp
+	injected, err := proto.Marshal(&envelope)
+	must(err, "encode the forged envelope")
+
+	_, err = helper.proto.Process(injected)
+	var derr *derec.Error
+	assertTrue(errors.As(err, &derr) && derr.Code == derec.CodePrepairHashMismatch,
+		"another commitment is a binding mismatch, got %v", err)
+	sent = helper.drain()
+	assertTrue(len(sent) == 0, "no PairRequest goes out, got %d", len(sent))
+	fmt.Println("  PrePairResponse with another commitment → prepair_hash_mismatch  ✓")
+
+	deliver(helper, genuine)
+	events := pump(helper, owner)
+	completed := 0
+	for _, ev := range events {
+		if ev.Type == protocol.EventTypePairingCompleted {
+			completed++
+		}
+	}
+	assertTrue(completed >= 2, "the pairing completes on both sides, got %+v", events)
+	fmt.Println("  the creator's own answer then pairs both sides  ✓")
+
+	fmt.Println("Protocol pre-pair response with another commitment test passed.")
 }
 
 // runContactOnTheGroupChannel: a contact naming the replica group's channel

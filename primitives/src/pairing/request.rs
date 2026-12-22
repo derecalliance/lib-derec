@@ -194,7 +194,10 @@ pub fn create_contact(
         }
         ContactMode::HashedKeys => {
             let (pk, sk) = generate_pairing_keys()?;
-            let msg = ContactMessage::hashed_keys(channel_id, nonce, own, &pk)?;
+            let commitment = sk
+                .fingerprint_commitment()
+                .map_err(|source| PairingError::ContactMessageKeygen { source })?;
+            let msg = ContactMessage::hashed_keys(channel_id, nonce, own, &pk, commitment)?;
             (msg, Some(PairingSecretKeyMaterial::Initiator(sk)))
         }
         ContactMode::NoKeys => {

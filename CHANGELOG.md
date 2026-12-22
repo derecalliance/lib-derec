@@ -19,6 +19,39 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: an injected `PrePairResponse` could leave a `HashedKeys`
+  pairing one-sided.** The contact's binding hash covers the creator's keys
+  but not the fingerprint commitment that travels with them, and the
+  `PrePair` leg is plaintext. Whoever answered the scanner's
+  `PrePairRequest` first could return the creator's keys with a commitment
+  of its own: the scanner accepted it and sent its `PairRequest`, the
+  creator completed the pairing, and the scanner then refused the creator's
+  `PairResponse` because its nonce did not open that commitment, leaving a
+  channel only the creator held. A `HashedKeys` contact now carries the
+  creator's commitment in the new `ContactMessage.prePairFingerprintCommitment`
+  (field 11), and the scanner refuses a `PrePairResponse` whose commitment
+  differs, with `PrePairHashMismatch` (`prepair_hash_mismatch`), as it does
+  for keys that miss the binding hash. Nothing is stored for the refused
+  answer, so the creator's own still pairs.
+  - Compatible on the wire both ways. A scanner on an earlier version skips
+    the field. A contact created by an earlier version has no field, and
+    the scanner takes the commitment from the response alone, as before.
+  - The field is valid only on a `HashedKeys` contact (32 bytes), and on an
+    `InlineKeys` contact when equal to `fingerprintCommitment`, which is
+    what a hashed contact filled in with its fetched keys holds. A `NoKeys`
+    contact carrying it is refused.
+  - An application that rebuilds a contact from its own parts, rather than
+    passing the decoded contact through, must carry the new field: without
+    it the contact still pairs, but without this check. The .NET
+    (`PrePairFingerprintCommitment`), Go (`PrePairFingerprintCommitment`)
+    and TypeScript (`pre_pair_fingerprint_commitment`) contact types carry
+    it.
+  - **Breaking (`derec-proto`, Rust source):** a `ContactMessage { .. }`
+    struct literal must set `pre_pair_fingerprint_commitment` (or use
+    `..Default::default()`).
+  - **Breaking (`derec-primitives`):** `ContactMessageExt::hashed_keys`
+    takes the creator's `FingerprintCommitment` as a fifth argument.
+    `create_contact` passes it.
 - **Fixed: one plaintext message could cancel a pairing in progress.** The
   pairing lifetime was also checked on the device that scanned a contact,
   when a `PrePairRequest` arrived for it. A `PrePairRequest` is plaintext,

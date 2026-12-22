@@ -3946,6 +3946,73 @@ async function runPrePairMessageOnTheWrongSideFlow(): Promise<void> {
 }
 
 /**
+ * The `PrePair` leg travels in the clear, and the contact's binding hash
+ * covers the keys but not the fingerprint commitment. A `HashedKeys`
+ * contact carries its creator's commitment, so a `PrePairResponse` that
+ * returns the creator's keys with another commitment is refused, and the
+ * creator's own answer still pairs both sides.
+ */
+async function runPrePairResponseWithAnotherCommitmentFlow(): Promise<void> {
+  console.log("=== [Protocol] PrePair Response With Another Commitment Flow ===\n");
+
+  const owner: AddressedNode = {
+    node: makeNode("owner", "https://owner-commitment.example.com"),
+    uri: "https://owner-commitment.example.com",
+  };
+  const helper: AddressedNode = {
+    node: makeNode("helper", "https://helper-commitment.example.com"),
+    uri: "https://helper-commitment.example.com",
+  };
+  const contact = await owner.node.protocol.createContact(340n, ContactMode.HashedKeys);
+  if (contact.pre_pair_fingerprint_commitment?.length !== 32) {
+    throw new Error("a HashedKeys contact carries the creator's commitment");
+  }
+  console.log("  the HashedKeys contact carries the creator's commitment  ✓");
+
+  await helper.node.protocol.start(FlowKind.Pairing, { kind: SenderKind.Helper, contact });
+  await processAll(owner.node, drainExactlyOne(helper.node, "helper"));
+  const genuine = drainExactlyOne(owner.node, "owner");
+
+  // The plaintext envelope carries the commitment verbatim; flipping its
+  // first byte in place keeps every field length and both timestamps.
+  const commitment = primitives.pairing.response.extract_pre_pair(genuine).response.fingerprint_commitment;
+  if (commitment?.length !== 32) {
+    throw new Error("the PrePairResponse carries a 32-byte commitment");
+  }
+  const offsets: number[] = [];
+  for (let i = 0; i + commitment.length <= genuine.length; i++) {
+    if (commitment.every((b, j) => genuine[i + j] === b)) offsets.push(i);
+  }
+  if (offsets.length !== 1) {
+    throw new Error(`the commitment occurs once in the envelope, found ${offsets.length}`);
+  }
+  const injected = genuine.slice();
+  injected[offsets[0]!] = injected[offsets[0]!]! ^ 0xff;
+  const forged = primitives.pairing.response.extract_pre_pair(injected).response.fingerprint_commitment;
+  if (forged?.[0] !== (commitment[0]! ^ 0xff)) {
+    throw new Error("the injected PrePairResponse carries another commitment");
+  }
+
+  await expectCode("another commitment is a binding mismatch", "prepair_hash_mismatch", () =>
+    helper.node.protocol.process(injected),
+  );
+  if (helper.node.transport.drain().length !== 0) {
+    throw new Error("no PairRequest goes out");
+  }
+  console.log("  PrePairResponse with another commitment → prepair_hash_mismatch  ✓");
+
+  await processAll(helper.node, genuine);
+  const events = await pumpAll([helper, owner]);
+  const completed = events.filter((e) => e.type === "PairingCompleted").length;
+  if (completed < 2) {
+    throw new Error(`the pairing completes on both sides, got [${events.map((e) => e.type).join(", ")}]`);
+  }
+  console.log("  the creator's own answer then pairs both sides  ✓");
+
+  console.log("\n✓ PrePair response with another commitment flow passed.\n");
+}
+
+/**
  * A contact's channel identifier is chosen by whoever created it, and a
  * replica group's identifier travels in the clear on every envelope of the
  * group. A contact on the group channel must be refused, and a pending
@@ -7656,6 +7723,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runReplicaPairingWithTheSameIdFlow();
   await runRefusedRequestKeepsTheContactFlow();
   await runPrePairMessageOnTheWrongSideFlow();
+  await runPrePairResponseWithAnotherCommitmentFlow();
   await runContactOnTheGroupChannelFlow();
   await runPairingExpiryFlow();
   await runUnconfirmedJoinerFlow();

@@ -810,6 +810,13 @@ export interface ContactMessage {
    * `ProcessPrePairResult` must carry it alongside the two keys.
    */
   fingerprint_commitment?: Uint8Array;
+  /**
+   * Present only when `contact_mode === ContactMode.HashedKeys`. The
+   * creator's 32-byte fingerprint commitment: a `PrePairResponseMessage`
+   * carrying any other is refused. Absent on a contact created before
+   * the field was defined. A contact rebuilt from its parts must carry it.
+   */
+  pre_pair_fingerprint_commitment?: Uint8Array;
   /** Every transport endpoint the creator of this contact can be reached
    *  on, in its own preference order. */
   supported_transports: TransportProtocol[];

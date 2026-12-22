@@ -208,7 +208,8 @@ type ContactMessage struct {
 	// Present, exactly 32 bytes, in `INLINE_KEYS` mode only. In
 	// `HASHED_KEYS` and `NO_KEYS` mode the commitment travels with the keys,
 	// in `PrePairResponseMessage.fingerprintCommitment`, and this field MUST
-	// be absent.
+	// be absent. A `HASHED_KEYS` contact also carries it in
+	// `prePairFingerprintCommitment`.
 	//
 	// # Why the creator commits
 	//
@@ -221,8 +222,36 @@ type ContactMessage struct {
 	// the handshake key. The channel key, and so the fingerprint, depends on
 	// both, so no contribution can be chosen to match a target fingerprint.
 	FingerprintCommitment []byte `protobuf:"bytes,10,opt,name=fingerprintCommitment,proto3,oneof" json:"fingerprintCommitment,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// The creator's fingerprint commitment, computed exactly as
+	// `fingerprintCommitment` defines, for a contact whose keys arrive in the
+	// `PrePairResponseMessage`.
+	//
+	// Present, exactly 32 bytes, in `HASHED_KEYS` mode. MUST be absent in
+	// `NO_KEYS` mode, where the creator has no keys until the
+	// `PrePairRequestMessage` arrives. In `INLINE_KEYS` mode it MAY be present
+	// only when equal to `fingerprintCommitment`: a recipient that has
+	// fetched the keys of a `HASHED_KEYS` contact may handle the completed
+	// contact as `INLINE_KEYS`.
+	//
+	// # Why the contact carries it
+	//
+	// `contactBindingHash` covers the keys but not the commitment, and the
+	// `PrePair` leg is plaintext. Without this field, anyone who answers the
+	// recipient's `PrePairRequestMessage` first can return the creator's keys
+	// with a commitment of its own. The recipient accepts it, the creator
+	// completes the pairing, and the recipient then refuses the creator's
+	// `PairResponseMessage` because its nonce does not open that commitment:
+	// the creator holds a channel the recipient does not. When this field is
+	// present, the recipient MUST refuse a `PrePairResponseMessage` whose
+	// `fingerprintCommitment` differs from it, and keep waiting for the
+	// creator's own response.
+	//
+	// A contact without this field, as created before it was defined, is
+	// still accepted, and the recipient takes the commitment from the
+	// `PrePairResponseMessage` alone.
+	PrePairFingerprintCommitment []byte `protobuf:"bytes,11,opt,name=prePairFingerprintCommitment,proto3,oneof" json:"prePairFingerprintCommitment,omitempty"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *ContactMessage) Reset() {
@@ -318,11 +347,18 @@ func (x *ContactMessage) GetFingerprintCommitment() []byte {
 	return nil
 }
 
+func (x *ContactMessage) GetPrePairFingerprintCommitment() []byte {
+	if x != nil {
+		return x.PrePairFingerprintCommitment
+	}
+	return nil
+}
+
 var File_contact_proto protoreflect.FileDescriptor
 
 const file_contact_proto_rawDesc = "" +
 	"\n" +
-	"\rcontact.proto\x12 org.derecalliance.derec.protobuf\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17transportprotocol.proto\"\x85\x05\n" +
+	"\rcontact.proto\x12 org.derecalliance.derec.protobuf\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17transportprotocol.proto\"\xef\x05\n" +
 	"\x0eContactMessage\x12O\n" +
 	"\vcontactMode\x18\x01 \x01(\x0e2-.org.derecalliance.derec.protobuf.ContactModeR\vcontactMode\x129\n" +
 	"\x15mlkemEncapsulationKey\x18\x02 \x01(\fH\x00R\x15mlkemEncapsulationKey\x88\x01\x01\x12+\n" +
@@ -333,11 +369,13 @@ const file_contact_proto_rawDesc = "" +
 	"\ttimestamp\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12e\n" +
 	"\x13supportedTransports\x18\t \x03(\v23.org.derecalliance.derec.protobuf.TransportProtocolR\x13supportedTransports\x129\n" +
 	"\x15fingerprintCommitment\x18\n" +
-	" \x01(\fH\x03R\x15fingerprintCommitment\x88\x01\x01B\x18\n" +
+	" \x01(\fH\x03R\x15fingerprintCommitment\x88\x01\x01\x12G\n" +
+	"\x1cprePairFingerprintCommitment\x18\v \x01(\fH\x04R\x1cprePairFingerprintCommitment\x88\x01\x01B\x18\n" +
 	"\x16_mlkemEncapsulationKeyB\x11\n" +
 	"\x0f_eciesPublicKeyB\x15\n" +
 	"\x13_contactBindingHashB\x18\n" +
-	"\x16_fingerprintCommitmentJ\x04\b\a\x10\bR\x11transportProtocol*<\n" +
+	"\x16_fingerprintCommitmentB\x1f\n" +
+	"\x1d_prePairFingerprintCommitmentJ\x04\b\a\x10\bR\x11transportProtocol*<\n" +
 	"\vContactMode\x12\x0f\n" +
 	"\vINLINE_KEYS\x10\x00\x12\x0f\n" +
 	"\vHASHED_KEYS\x10\x01\x12\v\n" +

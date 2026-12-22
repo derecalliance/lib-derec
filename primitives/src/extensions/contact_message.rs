@@ -35,12 +35,19 @@ pub trait ContactMessageExt {
     /// - [`ContactMode::HashedKeys`]: both inline-key fields and
     ///   `fingerprint_commitment` MUST be absent, and
     ///   `contact_binding_hash` MUST be present with exactly 48 bytes
-    ///   (SHA-384 digest size).
+    ///   (SHA-384 digest size). `pre_pair_fingerprint_commitment`, when
+    ///   present, MUST have exactly 32 bytes; a contact created before the
+    ///   field was defined has none.
     /// - [`ContactMode::NoKeys`]: all of `mlkem_encapsulation_key`,
     ///   `ecies_public_key`, `contact_binding_hash` and
     ///   `fingerprint_commitment` MUST be absent. The contact carries
     ///   only `channel_id`, `nonce`, and `transport_protocol`; any
     ///   key-shaped field on a NoKeys contact is a protocol misuse.
+    /// - `pre_pair_fingerprint_commitment` MUST be absent in
+    ///   [`ContactMode::NoKeys`]. In [`ContactMode::InlineKeys`] it MUST be
+    ///   absent or equal to `fingerprint_commitment`: a scanner that fetched
+    ///   the keys of a hashed contact handles the completed contact as
+    ///   inline.
     ///
     /// The two modes with a PrePair leg receive the fingerprint
     /// commitment with their keys, in the `PrePairResponse`.
@@ -120,6 +127,10 @@ pub trait ContactMessageExt {
     /// || u64_be(channel_id))` so the scanner can verify keys received
     /// later via `PrePair` against the commitment.
     ///
+    /// The creator's fingerprint commitment goes in
+    /// `pre_pair_fingerprint_commitment`, so the scanner can also refuse a
+    /// `PrePair` response carrying any other commitment.
+    ///
     /// `own` is outside the binding hash.
     ///
     /// Timestamp is stamped with the current wall-clock.
@@ -133,6 +144,7 @@ pub trait ContactMessageExt {
         nonce: u64,
         own: Vec<TransportProtocol>,
         pk: &PairingContactMessageMaterial,
+        fingerprint_commitment: FingerprintCommitment,
     ) -> Result<ContactMessage, Error>;
 
     /// Build a [`ContactMode::NoKeys`] [`ContactMessage`]: no key
@@ -175,11 +187,13 @@ impl ContactMessageExt for ContactMessage {
             .as_ref()
             .is_some_and(|v| !v.is_empty());
         let commitment = self.fingerprint_commitment.as_deref();
+        let pre_pair_commitment = self.pre_pair_fingerprint_commitment.as_deref();
 
         match mode {
             ContactMode::InlineKeys => {
                 check_inline_keys_fields(mlkem_present, ecies_present, hash_present)?;
                 check_fingerprint_commitment(commitment)?;
+                check_completed_pre_pair_commitment(pre_pair_commitment, commitment)?;
             }
             ContactMode::HashedKeys => {
                 check_hashed_keys_fields(
@@ -188,10 +202,12 @@ impl ContactMessageExt for ContactMessage {
                     self.contact_binding_hash.as_deref(),
                 )?;
                 check_no_fingerprint_commitment(commitment)?;
+                check_pre_pair_commitment(pre_pair_commitment)?;
             }
             ContactMode::NoKeys => {
                 check_no_keys_fields(mlkem_present, ecies_present, hash_present)?;
                 check_no_fingerprint_commitment(commitment)?;
+                check_no_pre_pair_commitment(pre_pair_commitment)?;
             }
         }
 
@@ -247,6 +263,7 @@ impl ContactMessageExt for ContactMessage {
             timestamp: Some(current_timestamp()),
             supported_transports: own,
             fingerprint_commitment: Some(fingerprint_commitment.to_vec()),
+            pre_pair_fingerprint_commitment: None,
         }
     }
 
@@ -255,6 +272,7 @@ impl ContactMessageExt for ContactMessage {
         nonce: u64,
         own: Vec<TransportProtocol>,
         pk: &PairingContactMessageMaterial,
+        fingerprint_commitment: FingerprintCommitment,
     ) -> Result<ContactMessage, Error> {
         let binding_hash = contact_binding_hash(
             &pk.mlkem_encapsulation_key,
@@ -274,6 +292,7 @@ impl ContactMessageExt for ContactMessage {
             timestamp: Some(current_timestamp()),
             supported_transports: own,
             fingerprint_commitment: None,
+            pre_pair_fingerprint_commitment: Some(fingerprint_commitment.to_vec()),
         })
     }
 
@@ -288,6 +307,7 @@ impl ContactMessageExt for ContactMessage {
             timestamp: Some(current_timestamp()),
             supported_transports: own,
             fingerprint_commitment: None,
+            pre_pair_fingerprint_commitment: None,
         }
     }
 }
@@ -373,6 +393,46 @@ fn check_no_fingerprint_commitment(commitment: Option<&[u8]>) -> Result<(), Erro
     Ok(())
 }
 
+/// [`ContactMode::HashedKeys`]: the creator's commitment, when the contact
+/// carries one, is a SHA-256 digest.
+fn check_pre_pair_commitment(commitment: Option<&[u8]>) -> Result<(), Error> {
+    const COMMITMENT_LEN: usize = 32;
+    match commitment {
+        Some(c) if c.len() != COMMITMENT_LEN => Err(PairingError::InvalidContactMessage(
+            "hashed_keys pre_pair_fingerprint_commitment is not a SHA-256 digest",
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
+/// [`ContactMode::InlineKeys`]: a hashed contact whose keys have been
+/// fetched may keep its commitment, which is then the one it carries inline.
+fn check_completed_pre_pair_commitment(
+    pre_pair_commitment: Option<&[u8]>,
+    commitment: Option<&[u8]>,
+) -> Result<(), Error> {
+    match pre_pair_commitment {
+        Some(c) if Some(c) != commitment => Err(PairingError::InvalidContactMessage(
+            "inline_keys pre_pair_fingerprint_commitment differs from fingerprint_commitment",
+        )
+        .into()),
+        _ => Ok(()),
+    }
+}
+
+/// [`ContactMode::NoKeys`]: the creator has no keys to commit to until the
+/// `PrePairRequest` arrives.
+fn check_no_pre_pair_commitment(commitment: Option<&[u8]>) -> Result<(), Error> {
+    if commitment.is_some() {
+        return Err(PairingError::InvalidContactMessage(
+            "no_keys contact must not carry pre_pair_fingerprint_commitment",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// [`ContactMode::NoKeys`]: no key material and no binding hash.
 fn check_no_keys_fields(
     mlkem_present: bool,
@@ -419,6 +479,7 @@ mod tests {
                 protocol: Protocol::Https.into(),
             }],
             fingerprint_commitment: Some(vec![3; 32]),
+            pre_pair_fingerprint_commitment: None,
         }
     }
 
@@ -436,6 +497,7 @@ mod tests {
                 protocol: Protocol::Https.into(),
             }],
             fingerprint_commitment: None,
+            pre_pair_fingerprint_commitment: Some(vec![4; 32]),
         }
     }
 
@@ -453,6 +515,7 @@ mod tests {
                 protocol: Protocol::Https.into(),
             }],
             fingerprint_commitment: None,
+            pre_pair_fingerprint_commitment: None,
         }
     }
 
@@ -621,6 +684,52 @@ mod tests {
         assert_invalid_contact(
             c.validate(),
             "only an inline_keys contact carries fingerprint_commitment",
+        );
+    }
+
+    #[test]
+    fn validate_accepts_hashed_without_pre_pair_fingerprint_commitment() {
+        let mut c = well_formed_hashed_keys_contact();
+        c.pre_pair_fingerprint_commitment = None;
+        c.validate()
+            .expect("a contact created before the field was defined has none");
+    }
+
+    #[test]
+    fn validate_rejects_hashed_short_pre_pair_fingerprint_commitment() {
+        let mut c = well_formed_hashed_keys_contact();
+        c.pre_pair_fingerprint_commitment = Some(vec![4; 31]);
+        assert_invalid_contact(
+            c.validate(),
+            "hashed_keys pre_pair_fingerprint_commitment is not a SHA-256 digest",
+        );
+    }
+
+    #[test]
+    fn validate_rejects_no_keys_with_pre_pair_fingerprint_commitment() {
+        let mut c = well_formed_no_keys_contact();
+        c.pre_pair_fingerprint_commitment = Some(vec![4; 32]);
+        assert_invalid_contact(
+            c.validate(),
+            "no_keys contact must not carry pre_pair_fingerprint_commitment",
+        );
+    }
+
+    #[test]
+    fn validate_accepts_inline_with_the_same_pre_pair_fingerprint_commitment() {
+        let mut c = well_formed_inline_keys_contact();
+        c.pre_pair_fingerprint_commitment = c.fingerprint_commitment.clone();
+        c.validate()
+            .expect("a completed hashed contact keeps the commitment it carries inline");
+    }
+
+    #[test]
+    fn validate_rejects_inline_with_another_pre_pair_fingerprint_commitment() {
+        let mut c = well_formed_inline_keys_contact();
+        c.pre_pair_fingerprint_commitment = Some(vec![4; 32]);
+        assert_invalid_contact(
+            c.validate(),
+            "inline_keys pre_pair_fingerprint_commitment differs from fingerprint_commitment",
         );
     }
 }
