@@ -351,6 +351,10 @@ A helper record is opaque JSON bytes, `{"Helper": {...}}`. Parsing one to read
 `channel_id` (a `u64` that `JSON.parse` can round). What the `ChannelStore`
 docs forbid is re-serialising a parsed record; keep persisting the original
 bytes.
+A record handed back without its `status` field (dropped by a migration,
+for example) is refused with a `channel_store` / `store_error` error rather
+than read as `Paired`, since the channel's fingerprint may never have been
+confirmed.
 
 ```ts
 const weight = JSON.parse(new TextDecoder().decode(helperRecordBytes)).Helper.weight || 1;

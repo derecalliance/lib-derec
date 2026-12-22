@@ -41,7 +41,8 @@ pub struct ReplicaMember {
     #[cfg_attr(feature = "serde", serde(default))]
     pub communication_info: HashMap<String, String>,
     pub role: ReplicaRole,
-    #[cfg_attr(feature = "serde", serde(default))]
+    /// Required in a stored record: one without it is refused, never read as
+    /// a default status.
     pub status: ChannelStatus,
     #[cfg_attr(feature = "serde", serde(default))]
     pub created_at: u64,

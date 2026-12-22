@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 /// [`derec_proto::ContactMode::InlineKeys`] or
 /// [`derec_proto::ContactMode::HashedKeys`] are `Paired` immediately: the
 /// contact carried the keys, or a commitment already verified against them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum ChannelStatus {
     /// Channel is awaiting out-of-band fingerprint confirmation: every
@@ -34,7 +34,6 @@ pub enum ChannelStatus {
     /// not a recovery source, and inbound messages on it are ignored.
     Pending,
     /// Channel is fully paired and ready for protocol messages.
-    #[default]
     Paired,
     /// Being torn down. A helper channel is `Unpairing` from the moment an
     /// unpair under `UnpairAck::Required`

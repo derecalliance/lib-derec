@@ -19,6 +19,18 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: a channel record stored without a status loaded as `Paired`.**
+  The library read a missing `status` on a stored helper or replica-member
+  record as `Paired`, so a channel whose fingerprint the user never
+  confirmed (every replica pairing, every `NoKeys` pairing) could be used
+  as a confirmed one if the application's store or a data migration
+  dropped the field. Such a record is now refused with a channel-store
+  error. Every version of the library writes `status`, so a store that
+  keeps the record as written is unaffected. Only the JavaScript SDKs
+  (Node, Web, React Native) could hit this, since their stores hand the
+  library the record's JSON; Go and .NET stores always carry the status.
+  **Breaking (`derec-types`):** `ChannelStatus` no longer implements
+  `Default`; name the status explicitly.
 - **Fixed (.NET, Go): the macOS libraries named the build machine.** A
   macOS shared library records an install name, and the linker set it to
   the path the file was built at, so the Go module's and the NuGet

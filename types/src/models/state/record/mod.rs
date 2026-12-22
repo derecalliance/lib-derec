@@ -95,10 +95,16 @@ impl From<&StateKey> for StateKeyRecord {
 ///   answer, stringified u64s), `started_at` (stringified u64 unix-seconds
 ///   at which the requests went out). A row without `pending` or
 ///   `started_at` decodes as none pending, sent at `0`, so the next sweep
-///   settles it on the shares it holds
+///   settles it on the shares it holds. This is deliberate: such a row is
+///   one written by 0.0.10, or one the application's store damaged, and
+///   settling it ends that one recovery with an event the application
+///   handles, after which the user can start it again. Refusing the row
+///   would fail every load of open recoveries, so none of them could time
+///   out
 /// - `2` = PendingUnpair — `channel_id`, `started_at` (stringified u64
 ///   unix-seconds), `drop_on_rejection` (`true` when the channel is dropped
-///   whatever the Helper answers; absent when `false`)
+///   whatever the Helper answers; absent when `false`, so an absent flag
+///   always reads as `false`)
 /// - `3` = SharingRound — `version`, `pending`, `confirmed`, `failed`
 ///   (each channel-id set is stringified u64s), `started_at`
 ///   (stringified u64 unix-seconds), `keep_version` (the older version every

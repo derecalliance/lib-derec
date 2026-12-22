@@ -48,7 +48,8 @@ fn a_pre_0_0_3_replica_record_still_loads() {
         "channel_id": 9,
         "replica_id": 3,
         "transport": { "uri": "https://member.example/derec", "protocol": 0 },
-        "role": "Source"
+        "role": "Source",
+        "status": "Paired"
     }"#;
 
     let decoded: ReplicaMember = serde_json::from_str(legacy).expect("legacy replica row");
@@ -56,6 +57,28 @@ fn a_pre_0_0_3_replica_record_still_loads() {
     assert_eq!(decoded.transports.len(), 1);
     assert_eq!(decoded.transports[0].uri, "https://member.example/derec");
     assert_eq!(decoded.replica_id, ReplicaId(3));
+}
+
+/// A record without a status is refused rather than read as a default
+/// status: a default would make an unconfirmed channel a confirmed one.
+#[test]
+fn a_helper_record_without_a_status_is_refused() {
+    let stored = r#"{"schema_version":4,"channel_id":9,"transports":[{"uri":"https://helper.example/derec","protocol":0}],"communication_info":{},"peer_role":"Helper","created_at":0,"weight":1}"#;
+
+    let error = serde_json::from_str::<HelperChannel>(stored)
+        .expect_err("a helper record without a status must be refused");
+
+    assert!(error.to_string().contains("status"), "got {error}");
+}
+
+#[test]
+fn a_replica_record_without_a_status_is_refused() {
+    let stored = r#"{"schema_version":4,"channel_id":9,"replica_id":3,"transports":[{"uri":"https://member.example/derec","protocol":0}],"communication_info":{},"role":"Source","created_at":0}"#;
+
+    let error = serde_json::from_str::<ReplicaMember>(stored)
+        .expect_err("a replica record without a status must be refused");
+
+    assert!(error.to_string().contains("status"), "got {error}");
 }
 
 /// A stored record listing a protocol twice reads back with the first
@@ -117,7 +140,7 @@ fn a_handover_channel_is_written_only_when_set() {
 /// that looks paired and can never be reached.
 #[test]
 fn a_record_naming_no_endpoint_is_refused() {
-    let no_endpoint = r#"{ "channel_id": 42, "peer_role": "Helper" }"#;
+    let no_endpoint = r#"{ "channel_id": 42, "peer_role": "Helper", "status": "Paired" }"#;
     let err = serde_json::from_str::<HelperChannel>(no_endpoint)
         .expect_err("a record with neither spelling must not default to no endpoints");
     assert!(
@@ -125,7 +148,8 @@ fn a_record_naming_no_endpoint_is_refused() {
         "the error has to say what is wrong with the record: {err}"
     );
 
-    let empty_list = r#"{ "channel_id": 42, "transports": [], "peer_role": "Helper" }"#;
+    let empty_list =
+        r#"{ "channel_id": 42, "transports": [], "peer_role": "Helper", "status": "Paired" }"#;
     let err = serde_json::from_str::<HelperChannel>(empty_list)
         .expect_err("an explicitly empty list is as unreachable as an absent one");
     assert!(
@@ -143,7 +167,8 @@ fn a_record_without_a_weight_reads_as_one() {
         "schema_version": 3,
         "channel_id": 42,
         "transports": [{ "uri": "https://helper.example/derec", "protocol": 0 }],
-        "peer_role": "Helper"
+        "peer_role": "Helper",
+        "status": "Paired"
     }"#;
     let decoded: HelperChannel = serde_json::from_str(current).expect("a v3 record");
     assert_eq!(decoded.weight, 1);
@@ -162,6 +187,7 @@ fn a_stored_weight_of_zero_reads_as_one() {
         "channel_id": 42,
         "transports": [{ "uri": "https://helper.example/derec", "protocol": 0 }],
         "peer_role": "Helper",
+        "status": "Paired",
         "weight": 0
     }"#;
     let decoded: HelperChannel = serde_json::from_str(zero).expect("a v3 record");
@@ -197,7 +223,8 @@ fn a_newer_schema_version_is_refused() {
             "schema_version": {},
             "channel_id": 42,
             "transports": [{{ "uri": "https://helper.example/derec", "protocol": 0 }}],
-            "peer_role": "Helper"
+            "peer_role": "Helper",
+            "status": "Paired"
         }}"#,
         CHANNEL_RECORD_SCHEMA_VERSION + 1
     );
@@ -221,7 +248,8 @@ fn the_list_wins_when_both_spellings_are_present() {
             { "uri": "https://current.example/derec", "protocol": 0 },
             { "uri": "grpcs://current.example:443", "protocol": 1 }
         ],
-        "peer_role": "Helper"
+        "peer_role": "Helper",
+        "status": "Paired"
     }"#;
 
     let decoded: HelperChannel = serde_json::from_str(both).expect("both spellings present");

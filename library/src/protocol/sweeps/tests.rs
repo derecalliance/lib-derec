@@ -1086,6 +1086,72 @@ mod sharing_round_outcome {
         });
     }
 
+    /// A recovery row whose store lost `pending` and `started_at` decodes as
+    /// none pending, sent at `0`, and the next `tick` closes it on the shares
+    /// it holds. Refusing the row instead would fail every load of open
+    /// recoveries, so no other recovery could time out either; closing it
+    /// ends in an event the application already handles, and the user can
+    /// start the recovery again.
+    #[test]
+    fn tick_closes_a_recovery_row_that_lost_its_timing() {
+        use crate::protocol::types::StateItemRecord;
+
+        run_async(async {
+            let mut protocol = build(2);
+            let mut shares = recovery_shares("real", &[9001, 9002]);
+            shares.truncate(1);
+            let mut stored =
+                serde_json::to_value(StateItemRecord::from(&StateItem::PendingRecovery {
+                    secret_id: 77,
+                    version: 1,
+                    shares,
+                    pending: [ChannelId(9002)].into_iter().collect(),
+                    started_at: now_secs(),
+                }))
+                .expect("encodes");
+            let fields = stored.as_object_mut().expect("an object");
+            assert!(fields.remove("pending").is_some());
+            assert!(fields.remove("started_at").is_some());
+            let item = serde_json::from_value::<StateItemRecord>(stored)
+                .expect("parses")
+                .into_item()
+                .expect("a row without its timing still decodes");
+            protocol
+                .state_store
+                .save(SECRET_ID, item)
+                .await
+                .expect("seed pending recovery");
+
+            let events = protocol.tick().await;
+
+            match events.as_slice() {
+                [
+                    DeRecEvent::RecoveryIncomplete {
+                        secret_id: 77,
+                        version: 1,
+                        shares_received: 1,
+                    },
+                ] => {}
+                other => panic!("expected RecoveryIncomplete on the one share, got {other:?}"),
+            }
+            assert!(
+                protocol
+                    .state_store
+                    .load(
+                        SECRET_ID,
+                        StateKey::PendingRecovery {
+                            secret_id: 77,
+                            version: 1
+                        }
+                    )
+                    .await
+                    .expect("load")
+                    .is_none(),
+                "the recovery is closed"
+            );
+        });
+    }
+
     /// A recovery still inside its window survives a `tick`.
     #[test]
     fn tick_leaves_a_recent_recovery_open() {

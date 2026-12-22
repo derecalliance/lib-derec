@@ -52,7 +52,8 @@ pub struct HelperChannel {
     /// The **peer's** role: `Owner` when this node is the helper, `Helper`
     /// when this node is the owner.
     pub peer_role: SenderKind,
-    #[cfg_attr(feature = "serde", serde(default))]
+    /// Required in a stored record: one without it is refused, never read as
+    /// a default status.
     pub status: ChannelStatus,
     #[cfg_attr(feature = "serde", serde(default))]
     pub created_at: u64,

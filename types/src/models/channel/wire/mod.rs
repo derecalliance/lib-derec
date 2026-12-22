@@ -86,7 +86,9 @@ pub struct HelperChannelWire {
     #[serde(default)]
     communication_info: HashMap<String, String>,
     peer_role: SenderKind,
-    #[serde(default)]
+    /// Required: a record without it is refused, never read as a default
+    /// status, since a default would turn an unconfirmed channel into a
+    /// confirmed one or the other way round.
     status: ChannelStatus,
     #[serde(default)]
     created_at: u64,
@@ -141,7 +143,9 @@ pub struct ReplicaMemberWire {
     #[serde(default)]
     communication_info: HashMap<String, String>,
     role: ReplicaRole,
-    #[serde(default)]
+    /// Required: a record without it is refused, never read as a default
+    /// status, since a default would turn an unconfirmed channel into a
+    /// confirmed one or the other way round.
     status: ChannelStatus,
     #[serde(default)]
     created_at: u64,

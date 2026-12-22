@@ -1080,6 +1080,33 @@ async function runExpiredPendingPairingLosesItsKeyFlow(): Promise<void> {
   }
   console.log("  Paired channel: record and SharedKey kept  ✓");
 
+  // A record that lost its status, for example in a store migration, is
+  // refused, not read as Paired: its fingerprint may never have been
+  // confirmed.
+  const statusless = "6164";
+  const { status: _dropped, ...withoutStatus } = helperRecord(6164, "Pending").Helper;
+  await channelStore.save(
+    sid,
+    statusless,
+    "0",
+    new TextEncoder().encode(JSON.stringify({ Helper: withoutStatus })),
+  );
+  await secretStore.save(sid, statusless, 0, sharedKey);
+  const refused = await protocol.start(FlowKind.Unpair, { channel_id: statusless }).then(
+    (events) => ({ events }),
+    (error: unknown) => ({ error }),
+  );
+  if (
+    !("error" in refused) ||
+    errorCode(refused.error) !== "store_error" ||
+    (refused.error as { category?: string }).category !== "channel_store"
+  ) {
+    throw new Error(
+      `a channel record without a status must be refused as channel_store/store_error, got ${JSON.stringify(refused)}`,
+    );
+  }
+  console.log("  a channel record without a status is refused, not read as Paired  ✓");
+
   console.log("\n✓ Expired Pending pairing loses its key passed.\n");
 }
 
@@ -8729,12 +8756,17 @@ function matchesFilter(
     peer_role?: string;
   };
   const role = (variant === "Helper" ? record.peer_role : record.role) ?? "";
+  // A record without a status is refused, never read as one: reading it as
+  // "Paired" would use a channel whose fingerprint was never confirmed.
+  if (record.status === undefined) {
+    throw new Error(`channel record ${id} has no status`);
+  }
   // The SDK ships this predicate so every store need not re-derive the
   // empty-means-unrestricted / exclude-after-ids rules.
   return channelFilterMatches(
     filter,
     id,
-    (record.status ?? "Paired") as ChannelStatusName,
+    record.status as ChannelStatusName,
     role as SenderKindName | ReplicaRoleName,
   );
 }

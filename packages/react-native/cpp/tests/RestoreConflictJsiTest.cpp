@@ -137,7 +137,7 @@ const std::string kRestoreParams =
 
 std::string helperRow(const char* channelId) {
   return std::string(R"({"channel_id":)") + channelId +
-         R"(,"transports":[{"uri":"https://stale.example.com","protocol":0}],"peer_role":"Helper"})";
+         R"(,"transports":[{"uri":"https://stale.example.com","protocol":0}],"peer_role":"Helper","status":"Paired"})";
 }
 
 // Drives the exact sequence `ProtocolHost`'s `restore` runs: the FFI call,

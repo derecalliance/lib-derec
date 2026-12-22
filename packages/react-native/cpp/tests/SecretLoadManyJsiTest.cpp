@@ -71,7 +71,7 @@ void freeBytes(void*, uint8_t* ptr, size_t) { std::free(ptr); }
 
 std::string helperRow(const char* channelId) {
   return std::string(R"({"channel_id":)") + channelId +
-         R"(,"transports":[{"uri":"https://helper.example.com","protocol":0}],"peer_role":"Helper"})";
+         R"(,"transports":[{"uri":"https://helper.example.com","protocol":0}],"peer_role":"Helper","status":"Paired"})";
 }
 
 const std::string kHelpers = "[" + helperRow("11") + "," + helperRow("22") + "]";
