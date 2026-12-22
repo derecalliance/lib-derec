@@ -95,6 +95,7 @@ pub async fn run_all() {
     run_abandoned_replica_pairing_flow().await;
     run_replica_pairing_with_the_same_id_flow().await;
     run_refused_request_keeps_the_contact_flow().await;
+    run_pre_pair_message_on_the_wrong_side_flow().await;
     run_contact_on_the_group_channel_flow().await;
     run_unpairing_flow().await;
     run_update_channel_info_flow().await;
@@ -7760,6 +7761,77 @@ async fn run_refused_request_keeps_the_contact_flow() {
     println!("  the intended peer then pairs on the same contact  ✓");
 
     println!("Protocol refused request keeps the contact flow test passed.");
+}
+
+/// `PrePair` messages travel in the clear and need only the channel id. A
+/// `PrePairRequest` is only ever sent to a contact's creator and a
+/// `PrePairResponse` only to the device that scanned it; on the other side
+/// each is refused as a message on an unknown channel, and the pairing in
+/// progress still completes.
+async fn run_pre_pair_message_on_the_wrong_side_flow() {
+    println!("=== Protocol pre-pair message on the wrong side flow test ===");
+
+    let mut owner = Peer::new("owner", "https://owner-prepair.example.com");
+    let mut helper = Peer::new("helper", "https://helper-prepair.example.com");
+    let contact = owner
+        .protocol
+        .create_contact(Some(ChannelId(330)), ContactMode::HashedKeys, None)
+        .await
+        .expect("create_contact failed");
+    helper
+        .protocol
+        .start(DeRecFlow::Pairing {
+            kind: SenderKind::Helper,
+            contact,
+            peer_communication_info: HashMap::new(),
+        })
+        .await
+        .expect("start(Pairing) failed");
+
+    let mut sent = helper.drain();
+    assert_eq!(sent.len(), 1, "the helper sends one PrePairRequest");
+    let pre_pair_request = sent.remove(0).1;
+    deliver(&mut owner, &pre_pair_request).await;
+    let mut sent = owner.drain();
+    assert_eq!(sent.len(), 1, "the owner sends one PrePairResponse");
+    let pre_pair_response = sent.remove(0).1;
+
+    let err = owner
+        .protocol
+        .process(&pre_pair_response)
+        .await
+        .expect_err("the creator refuses a PrePairResponse");
+    assert!(
+        matches!(err.source, Error::InvalidInput(_)),
+        "a PrePairResponse at the creator is an unknown channel, got {err:?}"
+    );
+    assert!(owner.drain().is_empty(), "the creator sends nothing");
+    println!("  PrePairResponse at the creator → invalid_input, nothing sent  ✓");
+
+    deliver(&mut helper, &pre_pair_response).await;
+    let err = helper
+        .protocol
+        .process(&pre_pair_request)
+        .await
+        .expect_err("the scanner refuses a PrePairRequest");
+    assert!(
+        matches!(err.source, Error::InvalidInput(_)),
+        "a PrePairRequest at the scanner is an unknown channel, got {err:?}"
+    );
+    println!("  PrePairRequest at the scanner → invalid_input  ✓");
+
+    let events = pump(&mut helper, &mut owner).await;
+    let completed = events
+        .iter()
+        .filter(|e| matches!(e, DeRecEvent::PairingCompleted { .. }))
+        .count();
+    assert!(
+        completed >= 2,
+        "the pairing completes on both sides, got {events:?}"
+    );
+    println!("  the pairing then completes on both sides  ✓");
+
+    println!("Protocol pre-pair message on the wrong side flow test passed.");
 }
 
 /// A contact's channel identifier is chosen by whoever created it, and a

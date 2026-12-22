@@ -427,6 +427,14 @@ impl<
     /// Holding neither means the channel is unknown, and the message is
     /// dropped silently. A `PrePairResponse` needs the stored contact
     /// specifically, to check the keys against its binding hash.
+    ///
+    /// Each message is also routed only to the side it is meant for: a
+    /// `PrePairRequest` to the contact's creator, a `PrePairResponse` to the
+    /// device that scanned it. A device that scanned the contact holds the
+    /// `Pending` helper record written when it started; its creator holds
+    /// none. Both messages travel in the clear and need only the channel id,
+    /// so one on the other side is treated as if the channel were unknown:
+    /// nothing is stored, removed or sent.
     async fn process_pairing_message(
         &mut self,
         message: &DeRecMessage,
@@ -509,7 +517,7 @@ impl<
                 .await?,
             Some(SecretValue::PairingContact(_))
         );
-        if !has_pairing_secret && !has_pairing_contact {
+        if (!has_pairing_secret && !has_pairing_contact) || self.scanned(channel_id).await? {
             return Ok(None);
         }
         if let Some(ignored) = version_mismatch {
@@ -565,6 +573,9 @@ impl<
         else {
             return Ok(None);
         };
+        if !self.scanned(channel_id).await? {
+            return Ok(None);
+        }
         if let Some(ignored) = version_mismatch {
             return Ok(Some(ignored));
         }
@@ -578,6 +589,16 @@ impl<
         )
         .await?;
         Ok(Some(events))
+    }
+
+    /// Whether this device scanned the contact on `channel_id`: it holds
+    /// the `Pending` helper record a scanner writes when it starts a pairing.
+    async fn scanned(&self, channel_id: ChannelId) -> Result<bool> {
+        Ok(self
+            .channel_store
+            .load(self.secret_id, ChannelQuery::Helper { channel_id })
+            .await?
+            .is_some_and(|record| record.status() == ChannelStatus::Pending))
     }
 
     async fn ignore_if_pending_verification(

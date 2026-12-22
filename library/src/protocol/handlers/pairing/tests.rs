@@ -1958,6 +1958,102 @@ mod pairing_expiry_tests {
         });
     }
 
+    fn is_unknown_channel(error: &Error) -> bool {
+        matches!(error, Error::InvalidInput(_))
+    }
+
+    /// A `PrePairRequest` travels in the clear and needs only the channel id,
+    /// and only a contact's creator is ever sent one. A scanner whose contact
+    /// has outlived the window, still waiting for the creator's answer,
+    /// treats one as a message on an unknown channel: it keeps its material
+    /// and still reads the answer when it arrives.
+    #[test]
+    fn a_pre_pair_request_at_the_scanner_does_not_cancel_its_pairing() {
+        run_async(async {
+            let mut creator = new_creator(true);
+            let mut scanner = new_scanner();
+            let contact = new_contact(&mut creator, ContactMode::HashedKeys).await;
+            scan(&mut scanner, contact).await.expect("scan");
+            let pre_pair_request = last_sent(&scanner);
+            creator
+                .process(&pre_pair_request)
+                .await
+                .expect("pre-pair request answered");
+            scanner
+                .process(&last_sent(&creator))
+                .await
+                .expect("pre-pair response processed");
+            creator
+                .process(&last_sent(&scanner))
+                .await
+                .expect("pair request answered");
+            let late_answer = last_sent(&creator);
+            age_stored_contact(&mut scanner, WINDOW + 1).await;
+            let sent_before = scanner.transport.sent_envelopes().len();
+
+            let error = scanner
+                .process(&pre_pair_request)
+                .await
+                .expect_err("refused as an unknown channel");
+
+            assert!(is_unknown_channel(&error.source), "got {error:?}");
+            assert_eq!(
+                scanner.transport.sent_envelopes().len(),
+                sent_before,
+                "nothing is sent"
+            );
+            assert!(
+                holds_both_pairing_materials(&scanner).await,
+                "the scanner keeps its material"
+            );
+            let events = scanner
+                .process(&late_answer)
+                .await
+                .expect("the late answer is read");
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
+                "the scanner pairs: {events:?}"
+            );
+        });
+    }
+
+    /// The mirror case: only the device that scanned a contact is ever sent
+    /// a `PrePairResponse`. Its creator treats one as a message on an
+    /// unknown channel and keeps its contact.
+    #[test]
+    fn a_pre_pair_response_at_the_creator_is_refused_as_unknown() {
+        run_async(async {
+            let mut creator = new_creator(true);
+            let mut scanner = new_scanner();
+            let contact = new_contact(&mut creator, ContactMode::HashedKeys).await;
+            scan(&mut scanner, contact).await.expect("scan");
+            creator
+                .process(&last_sent(&scanner))
+                .await
+                .expect("pre-pair request answered");
+            let pre_pair_response = last_sent(&creator);
+            let sent_before = creator.transport.sent_envelopes().len();
+
+            let error = creator
+                .process(&pre_pair_response)
+                .await
+                .expect_err("refused as an unknown channel");
+
+            assert!(is_unknown_channel(&error.source), "got {error:?}");
+            assert_eq!(
+                creator.transport.sent_envelopes().len(),
+                sent_before,
+                "nothing is sent"
+            );
+            assert!(
+                holds_pairing_material(&creator).await,
+                "the creator keeps its contact"
+            );
+        });
+    }
+
     /// A contact just inside the window still pairs.
     #[test]
     fn a_contact_inside_the_window_pairs() {

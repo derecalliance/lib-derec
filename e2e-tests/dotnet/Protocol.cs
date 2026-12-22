@@ -113,6 +113,7 @@ internal static class Protocol
         RunAbandonedReplicaPairingTest();
         RunReplicaPairingWithTheSameIdTest();
         RunRefusedRequestKeepsTheContactTest();
+        RunPrePairMessageOnTheWrongSideTest();
         RunContactOnTheGroupChannelTest();
         RunPairingExpiryTest();
         RunUnconfirmedJoinerTest();
@@ -3864,6 +3865,80 @@ internal static class Protocol
         Console.WriteLine("  the intended peer then pairs on the same contact  ✓");
 
         Console.WriteLine("Orchestrator refused request keeps the contact test passed.\n");
+    }
+
+    /// <summary>
+    /// <c>PrePair</c> messages travel in the clear and need only the channel
+    /// id. A <c>PrePairRequest</c> is only ever sent to a contact's creator
+    /// and a <c>PrePairResponse</c> only to the device that scanned it; on
+    /// the other side each is refused as a message on an unknown channel, and
+    /// the pairing in progress still completes.
+    /// </summary>
+    private static void RunPrePairMessageOnTheWrongSideTest()
+    {
+        Console.WriteLine("=== Orchestrator pre-pair message on the wrong side test ===");
+
+        const string ownerUri = "https://owner-prepair.example.com";
+        const string helperUri = "https://helper-prepair.example.com";
+        using var owner = MakeNode("owner", ownerUri);
+        using var helper = MakeNode("helper", helperUri);
+        byte[] contact = owner.Protocol.CreateContactAsync(330UL, ContactMode.HashedKeys).GetAwaiter().GetResult();
+        helper.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+        {
+            Kind = Pairing.SenderKind.Helper,
+            Contact = contact,
+        }).GetAwaiter().GetResult();
+
+        var sent = helper.Transport.DrainAll();
+        if (sent.Count != 1)
+            throw new InvalidOperationException($"the helper sends one PrePairRequest, got {sent.Count}");
+        byte[] prePairRequest = sent[0].Bytes;
+        owner.Protocol.ProcessAndAcceptAllAsync(prePairRequest).GetAwaiter().GetResult();
+        sent = owner.Transport.DrainAll();
+        if (sent.Count != 1)
+            throw new InvalidOperationException($"the owner sends one PrePairResponse, got {sent.Count}");
+        byte[] prePairResponse = sent[0].Bytes;
+
+        int? creatorCode = null;
+        try
+        {
+            owner.Protocol.ProcessAsync(prePairResponse).GetAwaiter().GetResult();
+        }
+        catch (DeRecException e)
+        {
+            creatorCode = e.Code;
+        }
+        if (creatorCode != DeRecCode.InvalidInput)
+            throw new InvalidOperationException(
+                $"a PrePairResponse at the creator is an unknown channel, got code {creatorCode?.ToString() ?? "no error"}");
+        sent = owner.Transport.DrainAll();
+        if (sent.Count != 0)
+            throw new InvalidOperationException($"the creator sends nothing, got {sent.Count}");
+        Console.WriteLine("  PrePairResponse at the creator → invalid_input, nothing sent  ✓");
+
+        helper.Protocol.ProcessAndAcceptAllAsync(prePairResponse).GetAwaiter().GetResult();
+        int? scannerCode = null;
+        try
+        {
+            helper.Protocol.ProcessAsync(prePairRequest).GetAwaiter().GetResult();
+        }
+        catch (DeRecException e)
+        {
+            scannerCode = e.Code;
+        }
+        if (scannerCode != DeRecCode.InvalidInput)
+            throw new InvalidOperationException(
+                $"a PrePairRequest at the scanner is an unknown channel, got code {scannerCode?.ToString() ?? "no error"}");
+        Console.WriteLine("  PrePairRequest at the scanner → invalid_input  ✓");
+
+        var events = PumpAll(new[] { (helper, helperUri), (owner, ownerUri) });
+        int completed = events.OfType<PairingCompletedEvent>().Count();
+        if (completed < 2)
+            throw new InvalidOperationException(
+                $"the pairing completes on both sides, got [{string.Join(", ", events)}]");
+        Console.WriteLine("  the pairing then completes on both sides  ✓");
+
+        Console.WriteLine("Orchestrator pre-pair message on the wrong side test passed.\n");
     }
 
     /// <summary>

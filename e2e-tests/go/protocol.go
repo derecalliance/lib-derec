@@ -2908,6 +2908,65 @@ func runRefusedRequestKeepsTheContact() {
 	fmt.Println("Protocol refused request keeps the contact test passed.")
 }
 
+// runPrePairMessageOnTheWrongSide: `PrePair` messages travel in the clear and
+// need only the channel id. A `PrePairRequest` is only ever sent to a
+// contact's creator and a `PrePairResponse` only to the device that scanned
+// it; on the other side each is refused as a message on an unknown channel,
+// and the pairing in progress still completes — mirroring
+// `run_pre_pair_message_on_the_wrong_side_flow` in e2e-tests/rust/src/protocol.rs.
+func runPrePairMessageOnTheWrongSide() {
+	fmt.Println("=== Protocol pre-pair message on the wrong side test ===")
+
+	owner := newPeer("owner", "https://owner-prepair.example.com", 2)
+	helper := newPeer("helper", "https://helper-prepair.example.com", 2)
+	defer owner.proto.Close()
+	defer helper.proto.Close()
+
+	channelID := uint64(330)
+	contact, err := owner.proto.CreateContact(&channelID, protocol.ContactModeHashedKeys, nil)
+	must(err, "owner.CreateContact")
+	_, err = helper.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{
+		Kind:    protocol.SenderKindHelper,
+		Contact: contact.ContactBytes,
+	})
+	must(err, "[helper] Start(Pairing)")
+
+	sent := helper.drain()
+	assertTrue(len(sent) == 1, "the helper sends one PrePairRequest, got %d", len(sent))
+	prePairRequest := sent[0].message
+	deliver(owner, prePairRequest)
+	sent = owner.drain()
+	assertTrue(len(sent) == 1, "the owner sends one PrePairResponse, got %d", len(sent))
+	prePairResponse := sent[0].message
+
+	_, err = owner.proto.Process(prePairResponse)
+	var derr *derec.Error
+	assertTrue(errors.As(err, &derr) && derr.Code == derec.CodeInvalidInput,
+		"a PrePairResponse at the creator is an unknown channel, got %v", err)
+	sent = owner.drain()
+	assertTrue(len(sent) == 0, "the creator sends nothing, got %d", len(sent))
+	fmt.Println("  PrePairResponse at the creator → invalid_input, nothing sent  ✓")
+
+	deliver(helper, prePairResponse)
+	_, err = helper.proto.Process(prePairRequest)
+	derr = nil
+	assertTrue(errors.As(err, &derr) && derr.Code == derec.CodeInvalidInput,
+		"a PrePairRequest at the scanner is an unknown channel, got %v", err)
+	fmt.Println("  PrePairRequest at the scanner → invalid_input  ✓")
+
+	events := pump(helper, owner)
+	completed := 0
+	for _, ev := range events {
+		if ev.Type == protocol.EventTypePairingCompleted {
+			completed++
+		}
+	}
+	assertTrue(completed >= 2, "the pairing completes on both sides, got %+v", events)
+	fmt.Println("  the pairing then completes on both sides  ✓")
+
+	fmt.Println("Protocol pre-pair message on the wrong side test passed.")
+}
+
 // runContactOnTheGroupChannel: a contact naming the replica group's channel
 // is refused before anything is sent, the group's traffic is still
 // processed, and an expired Pending pairing record on that channel does not

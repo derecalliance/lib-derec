@@ -96,6 +96,11 @@ pub struct Timeouts {
     /// one side holds. Nothing is sent on expiry: pairing involves both
     /// parties, and the remedy is to scan or share a fresh contact.
     ///
+    /// Only the creator judges an inbound message by this lifetime. A scanner
+    /// waiting for the creator's answer keeps its material past it, and a
+    /// `PrePairRequest` reaching it, which only a creator is ever sent, is
+    /// refused as a message on an unknown channel.
+    ///
     /// A scanner keeps its side of a pairing in flight for
     /// [`expired_channels`](Self::expired_channels), which should therefore
     /// be at least this plus the time a response takes to arrive.

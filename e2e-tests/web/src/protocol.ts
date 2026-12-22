@@ -3549,6 +3549,55 @@ async function runRefusedRequestKeepsTheContactFlow(): Promise<void> {
 }
 
 /**
+ * `PrePair` messages travel in the clear and need only the channel id. A
+ * `PrePairRequest` is only ever sent to a contact's creator and a
+ * `PrePairResponse` only to the device that scanned it; on the other side
+ * each is refused as a message on an unknown channel, and the pairing in
+ * progress still completes.
+ */
+async function runPrePairMessageOnTheWrongSideFlow(): Promise<void> {
+  console.log("=== [Protocol] PrePair Message On The Wrong Side Flow ===\n");
+
+  const owner: AddressedNode = {
+    node: makeNode("owner", "https://owner-prepair.example.com"),
+    uri: "https://owner-prepair.example.com",
+  };
+  const helper: AddressedNode = {
+    node: makeNode("helper", "https://helper-prepair.example.com"),
+    uri: "https://helper-prepair.example.com",
+  };
+  const contact = await owner.node.protocol.createContact(330n, ContactMode.HashedKeys);
+  await helper.node.protocol.start(FlowKind.Pairing, { kind: SenderKind.Helper, contact });
+
+  const prePairRequest = drainExactlyOne(helper.node, "helper");
+  await processAll(owner.node, prePairRequest);
+  const prePairResponse = drainExactlyOne(owner.node, "owner");
+
+  await expectCode("a PrePairResponse at the creator is an unknown channel", "invalid_input", () =>
+    owner.node.protocol.process(prePairResponse),
+  );
+  if (owner.node.transport.drain().length !== 0) {
+    throw new Error("the creator sends nothing");
+  }
+  console.log("  PrePairResponse at the creator → invalid_input, nothing sent  ✓");
+
+  await processAll(helper.node, prePairResponse);
+  await expectCode("a PrePairRequest at the scanner is an unknown channel", "invalid_input", () =>
+    helper.node.protocol.process(prePairRequest),
+  );
+  console.log("  PrePairRequest at the scanner → invalid_input  ✓");
+
+  const events = await pumpAll([helper, owner]);
+  const completed = events.filter((e) => e.type === "PairingCompleted").length;
+  if (completed < 2) {
+    throw new Error(`the pairing completes on both sides, got [${events.map((e) => e.type).join(", ")}]`);
+  }
+  console.log("  the pairing then completes on both sides  ✓");
+
+  console.log("\n✓ PrePair message on the wrong side flow passed.\n");
+}
+
+/**
  * A contact's channel identifier is chosen by whoever created it, and a
  * replica group's identifier travels in the clear on every envelope of the
  * group. A contact on the group channel must be refused, and a pending
@@ -7393,6 +7442,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runAbandonedReplicaPairingFlow();
   await runReplicaPairingWithTheSameIdFlow();
   await runRefusedRequestKeepsTheContactFlow();
+  await runPrePairMessageOnTheWrongSideFlow();
   await runContactOnTheGroupChannelFlow();
   await runPairingExpiryFlow();
   await runUnconfirmedJoinerFlow();

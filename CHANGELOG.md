@@ -19,6 +19,18 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: one plaintext message could cancel a pairing in progress.** The
+  pairing lifetime was also checked on the device that scanned a contact,
+  when a `PrePairRequest` arrived for it. A `PrePairRequest` is plaintext,
+  unauthenticated and needs only the channel id, so a third party could
+  send one after the lifetime had passed and make the scanner drop the
+  material it needed to read the creator's late answer, leaving a channel
+  only the creator held. A `PrePairRequest` now reaches only the contact's
+  creator and a `PrePairResponse` only the device that scanned it; on the
+  other side each fails `process` with `InvalidInput`, as a message on an
+  unknown channel would, and nothing is stored, removed or sent. A creator
+  sent a `PrePairResponse` on its own contact used to fail with an internal
+  `Invariant` error instead.
 - **Fixed: a pairing request the library refuses on its own used up the
   contact.** A refusal under a protocol rule (protocol version, parameter
   range, key rotation, replica id) or by the communication-info validator
