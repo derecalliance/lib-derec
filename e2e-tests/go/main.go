@@ -76,6 +76,7 @@ func main() {
 	runUnpairing()
 	runUpdateChannelInfo()
 	runReplyTo()
+	runRestoreKeepsOneEndpointPerProtocol()
 	runAutoAccept()
 	runStartPairingRejectsAlreadyPaired()
 	runScanOverOwnContactIsRefused()

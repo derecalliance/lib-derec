@@ -7,7 +7,31 @@ use derec_proto::TransportProtocol;
 use std::fmt;
 use std::ops::Deref;
 
-/// Every endpoint a channel peer advertised, in the order it offered them.
+/// The endpoints of a channel peer: never empty, at most one per transport
+/// protocol, in the order they were given.
+///
+/// # At most one endpoint per protocol
+///
+/// A device serves one endpoint per protocol, so a list naming a protocol
+/// twice is not more reach: the entries contradict each other. Every
+/// constructor keeps the **first** endpoint of each protocol and drops the
+/// later ones, silently. Order is otherwise preserved, so a list holding
+/// one endpoint per protocol is kept exactly as given.
+///
+/// This holds wherever a list enters the library: a peer's pairing message,
+/// a request's `replyToTransports`, a replica copy, a vault passed to
+/// `restore`, and a channel record read back from the store. No caller can
+/// build an untrimmed list.
+///
+/// A dropped endpoint is never used. If the kept one is not the one that
+/// peer actually answers on, messages to it are never answered and its
+/// flows end in timeouts, with nothing in the library saying why. The
+/// application holds every list it hands the library, and can read every
+/// stored record back, so it can see which endpoint was kept: when a peer
+/// keeps timing out, compare the endpoints stored for it with the ones it
+/// was given.
+///
+/// # Never empty
 ///
 /// A recorded channel always has at least one endpoint: a peer with none
 /// looks paired and cannot be reached. The list can only be built through
@@ -29,7 +53,10 @@ impl fmt::Display for EmptyTransports {
 impl std::error::Error for EmptyTransports {}
 
 impl Transports {
-    /// The endpoints in `endpoints`, in their order.
+    /// The first endpoint of each protocol in `endpoints`, in their order.
+    ///
+    /// A later endpoint for a protocol already listed is dropped; see
+    /// [At most one endpoint per protocol](Self#at-most-one-endpoint-per-protocol).
     ///
     /// # Errors
     ///
@@ -38,7 +65,18 @@ impl Transports {
         if endpoints.is_empty() {
             return Err(EmptyTransports);
         }
-        Ok(Self(endpoints))
+        let mut seen: Vec<i32> = Vec::with_capacity(endpoints.len());
+        let kept = endpoints
+            .into_iter()
+            .filter(|endpoint| {
+                if seen.contains(&endpoint.protocol) {
+                    return false;
+                }
+                seen.push(endpoint.protocol);
+                true
+            })
+            .collect();
+        Ok(Self(kept))
     }
 
     pub fn as_slice(&self) -> &[TransportProtocol] {

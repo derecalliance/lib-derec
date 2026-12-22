@@ -931,6 +931,14 @@ connection. Only that `200 OK` same-connection answer needs matching: pick
 the reply that echoes the request's trace id with `envelope.read_trace_id`.
 See [Transports](https://derec-alliance.gitbook.io/docs/protocol-specification/transports).
 
+`endpoints` never holds two endpoints of one protocol: every list the library
+records (from a peer, a replica copy, a vault passed to `restore`, or a stored
+channel record) keeps only the **first** endpoint of each protocol and drops
+the rest, silently. If a peer keeps failing or timing out, load its channel
+record (`channelStore.load`) and compare its `transports` with the endpoints
+the peer actually serves; the dropped one may be the right one. See
+[One endpoint per protocol](https://derec-alliance.gitbook.io/docs/protocol-specification/transports#one-endpoint-per-protocol-the-first-one-wins).
+
 ## Checking a peer's communication info
 
 A peer's `communicationInfo` is free-form, and the protocol sets no limit on

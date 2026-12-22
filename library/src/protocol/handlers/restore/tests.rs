@@ -591,6 +591,47 @@ fn a_helper_without_an_endpoint_is_skipped_and_reported() {
     });
 }
 
+/// A vault's endpoints are taken as written, the transport policy included,
+/// since the application chose the vault; only the first endpoint of each
+/// protocol is kept, as a device serves one per protocol.
+#[test]
+fn a_restored_helper_keeps_the_first_endpoint_of_each_protocol() {
+    run_async(async {
+        let secret_id: u64 = 0xDE_2EC;
+        let mut rig = build_rig(secret_id);
+        let plaintext = TransportProtocol {
+            uri: "http://helper.example".to_owned(),
+            protocol: Protocol::Https as i32,
+        };
+        let grpc = TransportProtocol {
+            uri: "grpcs://helper.example:443".to_owned(),
+            protocol: Protocol::Grpc as i32,
+        };
+        let mut listed = vec![plaintext.clone(), grpc.clone()];
+        listed.extend((0..100).map(|i| TransportProtocol {
+            uri: format!("https://10.0.0.{i}/"),
+            protocol: Protocol::Https as i32,
+        }));
+        let mut secret = Secret {
+            replicas: None,
+            ..fixture_secret()
+        };
+        secret.helpers[1].transports = listed;
+
+        let events = rig
+            .protocol
+            .restore(&secret, 7, 7, &[])
+            .await
+            .expect("restore");
+
+        assert!(not_restored(&events).is_empty(), "got {events:?}");
+        let Some(ChannelRecord::Helper(record)) = helper_record(&rig, secret_id, 12).await else {
+            panic!("the helper is restored");
+        };
+        assert_eq!(record.transports.to_vec(), vec![plaintext, grpc]);
+    });
+}
+
 /// Every member is dropped, reachable or not: a member with no endpoint is
 /// reported as dropped with the group, not as unreachable.
 #[test]

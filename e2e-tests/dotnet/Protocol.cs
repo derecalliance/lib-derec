@@ -121,6 +121,7 @@ internal static class Protocol
         RunOrchestratorUnpairingFlowTest();
         RunOrchestratorUpdateChannelInfoFlowTest();
         RunOrchestratorReplyToFlowTest();
+        RunRestoreKeepsOneEndpointPerProtocolTest();
         RunOrchestratorConfirmThenShareFlowTest();
         RunOrchestratorPairingBelowThresholdPublishesNothingFlowTest();
         RunOrchestratorUnpairRepublishesFlowTest();
@@ -5713,6 +5714,26 @@ internal static class Protocol
                 $"the responder must route to the request's replyTo, not the stored endpoint; got {replies[0].Uri}");
         Console.WriteLine($"  responder routed its reply to the inbound replyTo ({phantomUri})  ✓");
 
+        // A device serves one address per protocol, so a replyTo listing more
+        // is answered at the first entry of each protocol only.
+        var listed = Enumerable.Range(0, 1_000)
+            .Select(i => new TransportProtocol($"https://10.0.{i / 256}.{i % 256}/"))
+            .ToArray();
+        byte[] craftedMany = Discovery.Request.Produce(rekeyedId, sharedKey, 0, listed).ToProtoBytes();
+        helper.Transport.TakeOffered();
+        helper.Protocol.ProcessAndAcceptAllAsync(craftedMany).GetAwaiter().GetResult();
+        var repliesMany = helper.Transport.DrainAll();
+        if (repliesMany.Count != 1)
+            throw new InvalidOperationException($"expected exactly one Discovery response, got {repliesMany.Count}");
+        if (repliesMany[0].Uri != listed[0].Uri)
+            throw new InvalidOperationException(
+                $"a replyTo listing 1,000 endpoints must be answered at the first ({listed[0].Uri}); got {repliesMany[0].Uri}");
+        var offered = helper.Transport.TakeOffered();
+        if (offered.Count != 1 || offered[0] != 1)
+            throw new InvalidOperationException(
+                $"the transport must be offered one endpoint, not the whole list; offered [{string.Join(", ", offered)}]");
+        Console.WriteLine("  a replyTo listing 1,000 HTTPS endpoints is answered at the first only  ✓");
+
         // Sanity: a node WITHOUT autoReplyTo. The same field must be unset.
         using var helper2 = MakeNode("Helper", helperUri);
         using var owner2 = MakeNode("Owner", ownerUri); // no autoReplyTo
@@ -5732,6 +5753,42 @@ internal static class Protocol
         Console.WriteLine("  default envelope.reply_to is unset  ✓");
 
         Console.WriteLine("Orchestrator replyTo flow test passed.");
+    }
+
+    /// <summary>
+    /// A restored vault's endpoints are taken as written, plaintext included,
+    /// since the application chose the vault; only the first endpoint of each
+    /// protocol is kept, as a device serves one per protocol. Mirrors
+    /// <c>run_restore_keeps_one_endpoint_per_protocol_flow</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunRestoreKeepsOneEndpointPerProtocolTest()
+    {
+        Console.WriteLine("=== Restore keeps one endpoint per protocol test ===");
+
+        var plaintext = new TransportProtocol("http://helper-restore.example.com");
+        var grpc = new TransportProtocol("grpcs://helper-restore.example.com:443", DeRec.Library.Protocol.Grpc);
+        var listed = new List<TransportProtocol> { plaintext, grpc };
+        listed.AddRange(Enumerable.Range(0, 100).Select(i => new TransportProtocol($"https://10.0.0.{i}/")));
+        var vault = new Secret(
+            new[]
+            {
+                new HelperInfo(350, listed, Enumerable.Repeat((byte)0x35, 32).ToArray(), new(), Weight: 1, KeyEpoch: 0),
+            },
+            Array.Empty<UserSecret>());
+
+        using var device = MakeNode("Restored", "https://restored-endpoints.example.com");
+        var events = device.Protocol.RestoreAsync(vault, version: 1, newestVersion: 1, keepRecoveryChannels: []).GetAwaiter().GetResult();
+        if (events.OfType<PeerNotRestoredEvent>().Any())
+            throw new InvalidOperationException($"the helper is restored, got [{string.Join(", ", events)}]");
+        var helper = device.ChannelStore.Load(device.Protocol.SecretId, 350, 0)?.Helper
+            ?? throw new InvalidOperationException("the helper channel is written");
+        if (!helper.Transports.SequenceEqual(new[] { plaintext, grpc }))
+            throw new InvalidOperationException(
+                $"the first endpoint of each protocol, as written; got [{string.Join(", ", helper.Transports)}]");
+        Console.WriteLine("  a vault listing 102 endpoints restores the first of each protocol  ✓");
+
+        Console.WriteLine("Restore keeps one endpoint per protocol test passed.\n");
     }
 
     /// <summary>

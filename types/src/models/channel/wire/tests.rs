@@ -58,6 +58,21 @@ fn a_pre_0_0_3_replica_record_still_loads() {
     assert_eq!(decoded.replica_id, ReplicaId(3));
 }
 
+/// A stored record listing a protocol twice reads back with the first
+/// endpoint of each protocol, as every endpoint list does.
+#[test]
+fn a_stored_record_keeps_the_first_endpoint_of_each_protocol() {
+    let stored = r#"{"schema_version":3,"channel_id":9,"replica_id":3,"transports":[{"uri":"https://first.example/derec","protocol":0},{"uri":"grpcs://member.example:443","protocol":1},{"uri":"https://second.example/derec","protocol":0}],"communication_info":{},"role":"Source","status":"Paired","created_at":0}"#;
+
+    let decoded: ReplicaMember = serde_json::from_str(stored).expect("a v3 replica row");
+
+    let kept: Vec<&str> = decoded.transports.iter().map(|t| t.uri.as_str()).collect();
+    assert_eq!(
+        kept,
+        ["https://first.example/derec", "grpcs://member.example:443"]
+    );
+}
+
 /// A member row written before `handover_channel` existed has none.
 #[test]
 fn a_v3_replica_record_reads_with_no_handover_channel() {

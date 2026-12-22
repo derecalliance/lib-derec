@@ -316,6 +316,9 @@ internal sealed class RecordingTransport : ITransport
     /// </summary>
     public readonly HashSet<string> FailingUris = new();
 
+    /// <summary>How many endpoints each <see cref="Send"/> was offered, in send order.</summary>
+    public readonly List<int> Offered = new();
+
     /// <summary>
     /// The library hands over every endpoint the peer advertised, filtered
     /// but unranked, and delivery to any one of them is success. A real
@@ -324,6 +327,7 @@ internal sealed class RecordingTransport : ITransport
     /// </summary>
     public void Send(IReadOnlyList<TransportProtocol> endpoints, byte[] message)
     {
+        Offered.Add(endpoints.Count);
         if (endpoints.Count == 0)
             throw new InvalidOperationException("transport: Send called with no endpoints");
         if (FailingUris.Contains(endpoints[0].Uri))
@@ -335,6 +339,14 @@ internal sealed class RecordingTransport : ITransport
     {
         var copy = new List<(string, int, byte[])>(Outbox);
         Outbox.Clear();
+        return copy;
+    }
+
+    /// <summary>How many endpoints each send since the last call was offered.</summary>
+    public List<int> TakeOffered()
+    {
+        var copy = new List<int>(Offered);
+        Offered.Clear();
         return copy;
     }
 

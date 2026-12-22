@@ -2198,6 +2198,20 @@ library `Error` carried in `Backend` arrives as itself. Taking
 Do not deliver to every endpoint. They all address the same peer, so a fan-out
 sends one authenticated message several times.
 
+`endpoints` never holds two endpoints of one protocol. Every list the library
+records (from a peer, a replica copy, a vault passed to `restore`, or a channel
+record read back from your store) keeps only the **first** endpoint of each
+protocol and drops the rest, silently: no error, no event. Honest peers never
+list a protocol twice, so nothing is dropped for them. When something is
+dropped and the kept endpoint is not the one the peer answers on, that peer's
+flows fail with `Error::TransportSendFailed` or end in timeouts. If a peer keeps
+failing, load its channel record (`channel_store.load`) and compare its
+`transports` with the endpoints the peer actually serves, or with the vault you
+restored; the record is the complete list the library sends to. With the
+`logging` feature on, dropping endpoints from a peer's list is logged as a
+warning. See
+[One endpoint per protocol](https://derec-alliance.gitbook.io/docs/protocol-specification/transports#one-endpoint-per-protocol-the-first-one-wins).
+
 #### Filtered listings
 
 `DeRecChannelStore::helpers` and `DeRecChannelStore::replicas` take a

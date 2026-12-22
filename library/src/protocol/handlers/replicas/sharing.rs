@@ -331,7 +331,10 @@ struct CheckedMember {
 /// - A recorded threshold is at least `2`.
 /// - Each helper's `shared_key` and the group's are 32 bytes.
 /// - Each helper and each member names at least one endpoint: a channel
-///   with none looks paired and cannot be reached.
+///   with none looks paired and cannot be reached. Only the first endpoint
+///   of each transport protocol is kept, as a device serves one per
+///   protocol. The endpoints are otherwise taken as written, the transport
+///   policy included: a copy comes from another device of the same user.
 /// - Each member carries a non-reserved id and a known role.
 /// - Each share map entry names a Helper the roster lists — the roster is
 ///   authoritative, and a share filed against a Helper this device has no
@@ -1395,6 +1398,59 @@ mod tests {
             };
             assert_eq!(member.transports[0].protocol, Protocol::Grpc as i32);
         });
+    }
+
+    /// A copy comes from another device of the same user, so its endpoints
+    /// are taken as written, the transport policy included; only the first
+    /// endpoint of each protocol is kept, as a device serves one per
+    /// protocol.
+    #[test]
+    fn a_copy_keeps_the_first_endpoint_of_each_protocol() {
+        use crate::protocol::types::{HelperInfo, ReplicaInfo, Replicas};
+
+        let plaintext = TransportProtocol {
+            uri: "http://helper.example".to_owned(),
+            protocol: Protocol::Https as i32,
+        };
+        let grpc = TransportProtocol {
+            uri: "grpcs://helper.example:443".to_owned(),
+            protocol: Protocol::Grpc as i32,
+        };
+        let mut listed = vec![plaintext.clone(), grpc.clone()];
+        listed.extend((0..100).map(|i| TransportProtocol {
+            uri: format!("https://10.0.0.{i}/"),
+            protocol: Protocol::Https as i32,
+        }));
+        let secret = Secret {
+            helpers: vec![HelperInfo {
+                channel_id: 11,
+                transports: listed.clone(),
+                shared_key: vec![0xAA; 32],
+                communication_info: HashMap::new(),
+                weight: 1,
+                key_epoch: 0,
+            }],
+            secrets: Vec::new(),
+            replicas: Some(Replicas {
+                channel_id: 21,
+                members: vec![ReplicaInfo {
+                    replica_id: 0xCAFE,
+                    transports: listed,
+                    role: ReplicaRole::Destination as i32,
+                    communication_info: HashMap::new(),
+                }],
+                shared_key: vec![0xCC; 32],
+                key_epoch: 0,
+            }),
+            threshold: None,
+        };
+
+        let checked = super::check(&secret, &[]).expect("the copy is accepted");
+
+        let kept = vec![plaintext, grpc];
+        assert_eq!(checked.helpers[0].transports.to_vec(), kept);
+        let group = checked.group.expect("the group is kept");
+        assert_eq!(group.members[0].transports.to_vec(), kept);
     }
 
     /// Hydrating a roster writes every channel record, helpers and members

@@ -493,6 +493,8 @@ interface OutboundMessage {
 class RecordingTransport implements Transport {
   private outbox: OutboundMessage[] = [];
   private readonly failingUris = new Set<string>();
+  /** How many endpoints each send was offered, in send order. */
+  private offered: number[] = [];
 
   /** Every later send to `uri` rejects, as a broken link would. */
   failUri(uri: string): void {
@@ -507,6 +509,7 @@ class RecordingTransport implements Transport {
     endpoints: ReadonlyArray<{ protocol: string; uri: string }>,
     message: Uint8Array,
   ): Promise<void> {
+    this.offered.push(endpoints.length);
     const endpoint = endpoints[0];
     if (!endpoint) {
       throw new Error("transport: send called with no endpoints");
@@ -520,6 +523,11 @@ class RecordingTransport implements Transport {
   /** Returns and clears all queued outbound messages. */
   drain(): OutboundMessage[] {
     return this.outbox.splice(0);
+  }
+
+  /** How many endpoints each send since the last call was offered. */
+  takeOffered(): number[] {
+    return this.offered.splice(0);
   }
 }
 
@@ -4107,10 +4115,101 @@ async function runReplyToFlow(): Promise<void> {
     );
   }
 
+  // A device serves one address per protocol, so a replyTo listing more is
+  // answered at the first entry of each protocol only.
+  const listed = Array.from({ length: 1_000 }, (_, i) => ({
+    uri: `https://10.0.${Math.floor(i / 256)}.${i % 256}/`,
+    protocol: 0,
+  }));
+  const craftedMany = primitives.discovery.request.produce(
+    BigInt(longTermChannelId),
+    sharedKey,
+    0,
+    listed,
+  );
+  helper.transport.takeOffered();
+  await processAll(helper, craftedMany.envelope);
+  const answeredMany = helper.transport.drain();
+  if (answeredMany.length !== 1 || answeredMany[0]!.endpoint.uri !== listed[0]!.uri) {
+    throw new Error(
+      `a replyTo listing 1,000 endpoints must be answered once at ${listed[0]!.uri}, sent to [${answeredMany.map((m) => m.endpoint.uri).join(", ")}]`,
+    );
+  }
+  const offered = helper.transport.takeOffered();
+  if (offered.length !== 1 || offered[0] !== 1) {
+    throw new Error(
+      `the transport must be offered one endpoint, not the whole list; offered ${JSON.stringify(offered)}`,
+    );
+  }
+
   console.log("  ✓ auto_reply_to stamps replyTo on outbound requests");
   console.log("  ✓ default (no auto_reply_to) leaves replyTo unset");
   console.log("  ✓ the responder answers at an inbound replyTo, not the stored endpoint");
+  console.log("  ✓ a replyTo listing 1,000 HTTPS endpoints is answered at the first only");
   console.log("\n✓ replyTo flow passed.\n");
+}
+
+/**
+ * A restored vault's endpoints are taken as written, plaintext included,
+ * since the application chose the vault; only the first endpoint of each
+ * protocol is kept, as a device serves one per protocol. Mirrors
+ * `run_restore_keeps_one_endpoint_per_protocol_flow` in
+ * `e2e-tests/rust/src/protocol.rs`.
+ */
+async function runRestoreKeepsOneEndpointPerProtocolFlow(): Promise<void> {
+  console.log("=== [Protocol] Restore Keeps One Endpoint Per Protocol Flow ===\n");
+
+  const plaintext = { uri: "http://helper-restore.example.com", protocol: "https" as const };
+  const grpc = { uri: "grpcs://helper-restore.example.com:443", protocol: "grpc" as const };
+  const listed = [
+    plaintext,
+    grpc,
+    ...Array.from({ length: 100 }, (_, i) => ({
+      uri: `https://10.0.0.${i}/`,
+      protocol: "https" as const,
+    })),
+  ];
+  const vault: Extract<DeRecEvent, { type: "SecretRecovered" }>["secret"] = {
+    helpers: [
+      {
+        channel_id: "350",
+        transports: listed,
+        shared_key: new Uint8Array(32).fill(0x35),
+        communication_info: {},
+        weight: 1,
+        key_epoch: 0,
+      },
+    ],
+    secrets: [],
+  };
+
+  const device = makeNode("Restored", "https://restored-endpoints.example.com");
+  const events = await device.protocol.restore(vault, 1, 1, []);
+  if (events.some((e) => e.type === "PeerNotRestored")) {
+    throw new Error(`the helper is restored, got ${JSON.stringify(events)}`);
+  }
+  const stored = await device.channelStore.load(
+    String(device.protocol.secretId()),
+    "350",
+    "0",
+  );
+  if (!stored) {
+    throw new Error("the helper channel is written");
+  }
+  const helper = JSON.parse(new TextDecoder().decode(stored)).Helper;
+  // Stored records carry the protocol as its wire number: HTTPS 0, gRPC 1.
+  const kept = (helper?.transports ?? []).map((t: { uri: string; protocol: number }) => [
+    t.uri,
+    t.protocol,
+  ]);
+  if (JSON.stringify(kept) !== JSON.stringify([[plaintext.uri, 0], [grpc.uri, 1]])) {
+    throw new Error(
+      `the first endpoint of each protocol, as written; got ${JSON.stringify(helper?.transports)}`,
+    );
+  }
+  console.log("  a vault listing 102 endpoints restores the first of each protocol  ✓");
+
+  console.log("\n✓ Restore keeps one endpoint per protocol flow passed.\n");
 }
 
 
@@ -7517,6 +7616,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runUnpairingFlow();
   await runUpdateChannelInfoFlow();
   await runReplyToFlow();
+  await runRestoreKeepsOneEndpointPerProtocolFlow();
   await runConfirmThenShareFlow();
   await runPairingBelowThresholdPublishesNothingFlow();
   await runUnpairRepublishesFlow();

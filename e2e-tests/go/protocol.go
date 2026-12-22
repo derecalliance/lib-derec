@@ -600,6 +600,8 @@ type memTransport struct {
 	// failing holds the URIs every send to fails, the way a broken link to
 	// one peer would while the others stay healthy.
 	failing map[string]bool
+	// offered records how many endpoints each send was offered, in send order.
+	offered []int
 }
 
 func newMemTransport() *memTransport {
@@ -614,11 +616,12 @@ func (t *memTransport) failURI(uri string) {
 }
 
 func (t *memTransport) Send(endpoints []protocol.Endpoint, message []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.offered = append(t.offered, len(endpoints))
 	if len(endpoints) == 0 {
 		return errors.New("transport: send called with no endpoints")
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.failing[endpoints[0].URI] {
 		return errors.New("transport: simulated failure")
 	}
@@ -631,6 +634,16 @@ func (t *memTransport) drain() []outboxEntry {
 	defer t.mu.Unlock()
 	out := t.outbox
 	t.outbox = nil
+	return out
+}
+
+// takeOffered returns how many endpoints each send since the last call was
+// offered.
+func (t *memTransport) takeOffered() []int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := t.offered
+	t.offered = nil
 	return out
 }
 
@@ -5470,7 +5483,70 @@ func runReplyTo() {
 		"the responder must route to the request's replyTo, not the stored endpoint; got %s", answers[0].uri)
 	fmt.Println("  the responder routes its reply to the inbound replyTo  ✓")
 
+	// A device serves one address per protocol, so a replyTo listing more is
+	// answered at the first entry of each protocol only.
+	listed := make([]discovery.Endpoint, 1000)
+	for i := range listed {
+		listed[i] = discovery.Endpoint{URI: fmt.Sprintf("https://10.0.%d.%d/", i/256, i%256), Protocol: int32(derecpb.Protocol_HTTPS)}
+	}
+	craftedMany, err := discovery.Request.Produce(channelID, sharedKey, 0, listed)
+	must(err, "discovery.Request.Produce with 1,000 replyTo endpoints")
+	helper.transport.takeOffered()
+	deliver(helper, craftedMany)
+	answers = helper.drain()
+	assertTrue(len(answers) == 1, "expected exactly one Discovery response, got %d", len(answers))
+	assertTrue(answers[0].uri == listed[0].URI, "answered at the first entry %s, got %s", listed[0].URI, answers[0].uri)
+	offered := helper.transport.takeOffered()
+	assertTrue(len(offered) == 1 && offered[0] == 1,
+		"the transport is offered one endpoint, not the whole list; offered %v", offered)
+	fmt.Println("  a replyTo listing 1,000 HTTPS endpoints is answered at the first only  ✓")
+
 	fmt.Println("Protocol replyTo test passed.")
+}
+
+// runRestoreKeepsOneEndpointPerProtocol: a restored vault's endpoints are
+// taken as written, plaintext included, since the application chose the
+// vault; only the first endpoint of each protocol is kept, as a device
+// serves one per protocol. Mirrors
+// run_restore_keeps_one_endpoint_per_protocol_flow in
+// e2e-tests/rust/src/protocol.rs.
+func runRestoreKeepsOneEndpointPerProtocol() {
+	fmt.Println("=== Protocol restore keeps one endpoint per protocol test ===")
+
+	plaintext := protocol.EndpointJSON{URI: "http://helper-restore.example.com", Protocol: int32(derecpb.Protocol_HTTPS)}
+	grpc := protocol.EndpointJSON{URI: "grpcs://helper-restore.example.com:443", Protocol: int32(derecpb.Protocol_GRPC)}
+	listed := []protocol.EndpointJSON{plaintext, grpc}
+	for i := range 100 {
+		listed = append(listed, protocol.EndpointJSON{URI: fmt.Sprintf("https://10.0.0.%d/", i), Protocol: int32(derecpb.Protocol_HTTPS)})
+	}
+	vault := protocol.Secret{
+		Helpers: []protocol.Helper{{
+			ChannelID:         350,
+			Transports:        listed,
+			SharedKey:         bytes.Repeat([]byte{0x35}, 32),
+			CommunicationInfo: map[string]string{},
+			Weight:            1,
+			KeyEpoch:          0,
+		}},
+	}
+
+	device := newPeer("restored", "https://restored-endpoints.example.com", 2)
+	defer device.proto.Close()
+	events, err := device.proto.Restore(vault, 1, 1, nil)
+	must(err, "Restore")
+	assertTrue(!slices.ContainsFunc(events, func(ev protocol.Event) bool { return ev.Type == protocol.EventTypePeerNotRestored }),
+		"the helper is restored, got %+v", events)
+	record, ok, err := device.channelStore.Load(protocolSecretID, 350, 0)
+	must(err, "channelStore.Load")
+	assertTrue(ok && record.Helper != nil, "the helper channel is written, got ok=%v %+v", ok, record)
+	got := record.Helper.Transports
+	assertTrue(len(got) == 2 &&
+		got[0].URI == plaintext.URI && got[0].Protocol == plaintext.Protocol &&
+		got[1].URI == grpc.URI && got[1].Protocol == grpc.Protocol,
+		"the first endpoint of each protocol, as written; got %+v", got)
+	fmt.Println("  a vault listing 102 endpoints restores the first of each protocol  ✓")
+
+	fmt.Println("Protocol restore keeps one endpoint per protocol test passed.")
 }
 
 // runAutoAccept: helpers whose AutoAccept policy opts into StoreShare store

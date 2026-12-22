@@ -64,6 +64,11 @@ impl RestorePlan {
 
     /// Plan a roster helper's canonical channel, or report it as not
     /// restored when it has no endpoint to send to.
+    ///
+    /// Only the first endpoint of each transport protocol is kept, as a
+    /// device serves one per protocol. The endpoints are otherwise taken as
+    /// written, the transport policy included: the application chose the
+    /// vault.
     fn add_helper(&mut self, h: &HelperInfo) -> Result<()> {
         let shared_key: SharedKey = h
             .shared_key

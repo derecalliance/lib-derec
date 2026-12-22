@@ -705,9 +705,18 @@ mod tests {
 /// [`TransportProtocol::validate`] answers "is this endpoint well-formed";
 /// this answers "may we use it", which depends on how the application is
 /// deployed and so cannot live in a function without configuration. Every
-/// place an endpoint enters
+/// place a peer's endpoint enters
 /// `DeRecProtocol` consults one of these
 /// rather than repeating the rule, so the policy has exactly one definition.
+///
+/// The endpoints in a replica copy and in a vault passed to `restore` are not
+/// a peer's: they come from another device of the same user, or from a vault
+/// the application chose. They are taken as written, trimmed only to the
+/// first endpoint of each protocol (as every
+/// [`Transports`](derec_types::models::Transports) is), so a device
+/// can hold an endpoint its own policy would refuse, such as a plaintext one
+/// from a device configured to allow it. Noticing that is the application's
+/// concern.
 ///
 /// # Scope — this is a guardrail, not an enforcement boundary
 ///

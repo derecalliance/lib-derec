@@ -39,6 +39,8 @@ impl TransportPolicy {
     /// An endpoint failing structural validation or policy is dropped with a
     /// warning rather than failing the whole set, so a peer advertising both
     /// a plaintext and a secure endpoint still pairs over the secure one.
+    /// Of the survivors, only the first endpoint of each protocol is kept;
+    /// see [`Transports`].
     ///
     /// # Errors
     ///
@@ -53,7 +55,6 @@ impl TransportPolicy {
     ) -> Result<Transports, Error> {
         let offered = advertised.len();
 
-        let mut seen: Vec<i32> = Vec::new();
         let kept: Vec<TransportProtocol> = advertised
             .into_iter()
             .filter(|endpoint| match self.check_peer(endpoint) {
@@ -69,34 +70,24 @@ impl TransportPolicy {
                     false
                 }
             })
-            // A device serves one address per protocol, so a second entry for
-            // a protocol already offered contradicts the first rather than
-            // adding reach. The earlier entry wins: the list is the peer's own
-            // preference order, so the first is the one it prefers.
-            //
-            // Filtered rather than refused. A peer's advertisement is
-            // untrusted input, and failing the whole message over a
-            // contradiction we can resolve would abort a pairing that has a
-            // perfectly usable endpoint in it. This device's *own* endpoints
-            // are held to the stricter rule — see
-            // [`TransportPolicy::check_own_set`].
-            .filter(|endpoint| {
-                if seen.contains(&endpoint.protocol) {
-                    #[cfg(feature = "logging")]
-                    tracing::warn!(
-                        uri = %endpoint.uri,
-                        protocol = endpoint.protocol,
-                        "dropping a duplicate peer-advertised protocol; the \
-                         earlier entry for it is kept",
-                    );
-                    return false;
-                }
-                seen.push(endpoint.protocol);
-                true
-            })
             .cloned()
             .collect();
-
-        Transports::new(kept).map_err(|_| Error::NoUsableEndpoint { offered })
+        // Filtered rather than refused. A peer's advertisement is untrusted
+        // input, and failing the whole message over a contradiction we can
+        // resolve would abort a pairing that has a perfectly usable endpoint
+        // in it. This device's *own* endpoints are held to the stricter rule
+        // — see [`TransportPolicy::check_own_set`].
+        #[cfg(feature = "logging")]
+        let admitted = kept.len();
+        let kept = Transports::new(kept).map_err(|_| Error::NoUsableEndpoint { offered })?;
+        #[cfg(feature = "logging")]
+        if kept.len() < admitted {
+            tracing::warn!(
+                dropped = admitted - kept.len(),
+                "dropping later endpoints for protocols the peer already listed; \
+                 the first endpoint of each protocol is kept",
+            );
+        }
+        Ok(kept)
     }
 }

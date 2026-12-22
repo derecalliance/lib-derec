@@ -19,6 +19,28 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: a replica copy or a restored vault could list any number of
+  endpoints for a peer.** The endpoints a replica copy or a vault passed to
+  `restore` lists for each Helper and member were recorded as written, and
+  every later message to that peer was offered to all of them. Only the
+  first endpoint of each transport protocol is now kept, as a device serves
+  one per protocol, so an honest copy or vault is unchanged. The endpoints
+  are otherwise still taken as written, without the transport policy, by
+  decision: they come from another device of the same user or from a vault
+  the application chose, and a device does not refuse its own user's copy
+  because another of the user's devices runs a different policy. Noticing
+  such a difference is the application's concern.
+- **Changed: every endpoint list keeps the first endpoint of each
+  protocol.** `Transports::new` (and `TryFrom<Vec<TransportProtocol>>`) now
+  keeps the first endpoint of each transport protocol and drops later ones,
+  so the rule holds for every list the library records: a peer's pairing or
+  channel-update endpoints, a request's `replyToTransports`, a replica copy,
+  a vault passed to `restore`, and a channel record read back from the
+  store. The drop is silent. If a list names a protocol twice and the kept
+  endpoint is not the one the peer answers on, that peer's flows fail to
+  send or time out; the application can compare the `transports` in the
+  peer's stored channel record with the endpoints the peer serves to find
+  out. A list with one endpoint per protocol is unchanged.
 - **Fixed: a request could have its answer sent to any number of hosts.**
   A request's `replyToTransports` was checked against the transport policy
   but not cut down, so a peer holding the channel key, a paired owner or

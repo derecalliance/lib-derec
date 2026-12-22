@@ -17,8 +17,8 @@ use derec_library::derec_message::{DeRecMessageBuilder, current_timestamp, extra
 use derec_library::primitives::pairing::response;
 use derec_library::protocol::types::{
     ChannelQuery, ChannelRecord, ChannelShare, ChannelStatus, HelperChannel, HelperFilter,
-    KeepRecoveryChannel, ReplicaFilter, ReplicaInfo, ReplicaMember, ReplicaRole, Secret, Target,
-    Timeouts, UserSecret, UserSecrets,
+    HelperInfo, KeepRecoveryChannel, ReplicaFilter, ReplicaInfo, ReplicaMember, ReplicaRole,
+    Secret, Target, Timeouts, UserSecret, UserSecrets,
 };
 use derec_library::protocol::utils::reserved_keys::{
     DEREC_DEPRECATED_BELOW_KEY, DEREC_KEY_ROTATION_KEY, DEREC_MIN_PROTOCOL_VERSION_KEY,
@@ -103,6 +103,7 @@ pub async fn run_all() {
     run_update_channel_info_flow().await;
     run_superseded_share_request_flow().await;
     run_reply_to_flow().await;
+    run_restore_keeps_one_endpoint_per_protocol_flow().await;
     run_auto_publish_on_pair_flow().await;
     run_confirm_then_share_flow().await;
     run_pairing_below_threshold_publishes_nothing_flow().await;
@@ -626,7 +627,12 @@ impl InProcessTransport {
 
     /// How many endpoints each `send()` since the last call was offered.
     fn take_offered(&self) -> Vec<usize> {
-        mem::take(&mut *self.offered.lock().expect("transport offered mutex poisoned"))
+        mem::take(
+            &mut *self
+                .offered
+                .lock()
+                .expect("transport offered mutex poisoned"),
+        )
     }
 
     /// Mark `uri` as failing — subsequent `send()` calls to this URI
@@ -8773,7 +8779,10 @@ async fn run_reply_to_flow() {
     let _ = deliver(&mut helper, &crafted_envelope).await;
     let helper_outbound = helper.drain();
     assert_eq!(helper_outbound.len(), 1, "one response");
-    assert_eq!(helper_outbound[0].0, listed[0], "answered at the first entry");
+    assert_eq!(
+        helper_outbound[0].0, listed[0],
+        "answered at the first entry"
+    );
     assert_eq!(
         helper.transport.take_offered(),
         vec![1],
@@ -8782,6 +8791,74 @@ async fn run_reply_to_flow() {
     println!("  a reply_to listing 1,000 HTTPS endpoints is answered at the first only  ✓");
 
     println!("Protocol replyTo flow test passed.");
+}
+
+/// A restored vault's endpoints are taken as written, plaintext included,
+/// since the application chose the vault; only the first endpoint of each
+/// protocol is kept, as a device serves one per protocol.
+async fn run_restore_keeps_one_endpoint_per_protocol_flow() {
+    println!("=== Protocol restore keeps one endpoint per protocol flow ===");
+
+    let plaintext = TransportProtocol {
+        uri: "http://helper-restore.example.com".to_owned(),
+        protocol: Protocol::Https.into(),
+    };
+    let grpc = TransportProtocol {
+        uri: "grpcs://helper-restore.example.com:443".to_owned(),
+        protocol: Protocol::Grpc.into(),
+    };
+    let mut listed = vec![plaintext.clone(), grpc.clone()];
+    listed.extend((0..100).map(|i| TransportProtocol {
+        uri: format!("https://10.0.0.{i}/"),
+        protocol: Protocol::Https.into(),
+    }));
+    let vault = Secret {
+        helpers: vec![HelperInfo {
+            channel_id: 350,
+            transports: listed,
+            shared_key: vec![0x35; 32],
+            communication_info: HashMap::new(),
+            weight: 1,
+            key_epoch: 0,
+        }],
+        secrets: Vec::new(),
+        replicas: None,
+        threshold: None,
+    };
+
+    let mut device = Peer::new("restored", "https://restored-endpoints.example.com");
+    let events = device
+        .protocol
+        .restore(&vault, 1, 1, &[])
+        .await
+        .expect("restore failed");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::PeerNotRestored { .. })),
+        "the helper is restored, got {events:?}"
+    );
+    let helper = device
+        .protocol
+        .channel_store
+        .load(
+            device.protocol.secret_id(),
+            ChannelQuery::Helper {
+                channel_id: ChannelId(350),
+            },
+        )
+        .await
+        .expect("channel load failed")
+        .and_then(|record| record.as_helper().cloned())
+        .expect("the helper channel is written");
+    assert_eq!(
+        helper.transports.to_vec(),
+        vec![plaintext, grpc],
+        "the first endpoint of each protocol, as written"
+    );
+    println!("  a vault listing 102 endpoints restores the first of each protocol  ✓");
+
+    println!("Protocol restore keeps one endpoint per protocol flow test passed.");
 }
 
 /// Exercises the auto-publish-on-pair hook: once the application has

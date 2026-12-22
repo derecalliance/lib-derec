@@ -95,7 +95,8 @@ pub trait DeRecTransport {
     ///
     /// Every endpoint here was supplied by a peer: at pairing, in a channel
     /// update, or in a request's `replyToTransports`. The library holds them
-    /// to the transport policy and to one endpoint per protocol, but it does
+    /// to the transport policy and to one endpoint per protocol (see
+    /// [`Transports`](crate::models::Transports)), but it does
     /// not judge the host, because only the application knows its own
     /// network: a helper on a home or office network is a valid deployment.
     /// A transport running on a server should refuse destinations it must
