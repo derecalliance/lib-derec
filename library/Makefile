@@ -182,6 +182,8 @@ _test-packaging: _packages
 	$(ROOT)/scripts/test-npm-schema-packaging.sh
 	$(ROOT)/scripts/test-dotnet-schema-packaging.sh
 	$(ROOT)/scripts/test-react-native-schema-packaging.sh
+	$(call section,"Packaging: no build-machine paths")
+	$(ROOT)/scripts/test-no-build-paths.sh
 
 # Tests that need the built artifacts: Go loads the freshly staged shared
 # library, and the C++ harness links the release staticlib.

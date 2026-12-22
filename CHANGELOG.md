@@ -19,6 +19,15 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed (.NET, Go): the macOS libraries named the build machine.** A
+  macOS shared library records an install name, and the linker set it to
+  the path the file was built at, so the Go module's and the NuGet
+  package's macOS libraries carried the release account's name and home
+  directory layout. The install name is now `@rpath/libderec_library.dylib`
+  on every macOS build of `derec-interop`. `make all` now fails when any
+  staged package contains a path of the build machine
+  (`scripts/test-no-build-paths.sh`). Loading is unchanged: the SDKs load
+  the library by the path they write it to.
 - **Fixed: a replica copy or a restored vault could list any number of
   endpoints for a peer.** The endpoints a replica copy or a vault passed to
   `restore` lists for each Helper and member were recorded as written, and
