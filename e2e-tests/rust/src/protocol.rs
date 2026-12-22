@@ -610,6 +610,8 @@ struct InProcessTransport {
     /// failure e2e tests to synthesize a broken-link scenario for one
     /// channel while leaving the others healthy.
     failing_uris: Arc<Mutex<HashSet<String>>>,
+    /// How many endpoints each `send()` was offered, in send order.
+    offered: Arc<Mutex<Vec<usize>>>,
 }
 
 impl InProcessTransport {
@@ -620,6 +622,11 @@ impl InProcessTransport {
     fn drain(&self) -> Vec<(TransportProtocol, Vec<u8>)> {
         let mut guard = self.outbox.lock().expect("transport outbox mutex poisoned");
         guard.drain(..).collect()
+    }
+
+    /// How many endpoints each `send()` since the last call was offered.
+    fn take_offered(&self) -> Vec<usize> {
+        mem::take(&mut *self.offered.lock().expect("transport offered mutex poisoned"))
     }
 
     /// Mark `uri` as failing — subsequent `send()` calls to this URI
@@ -636,6 +643,10 @@ impl InProcessTransport {
 impl DeRecTransport for InProcessTransport {
     fn send(&self, endpoints: &[TransportProtocol], message: Vec<u8>) -> TransportFuture<'_> {
         let entry = (endpoints[0].clone(), message);
+        self.offered
+            .lock()
+            .expect("transport offered mutex poisoned")
+            .push(endpoints.len());
         let outbox = self.outbox.clone();
         let failing = self.failing_uris.clone();
         Box::pin(async move {
@@ -8730,6 +8741,45 @@ async fn run_reply_to_flow() {
         response_dest.uri, phantom_uri,
         "responder must route to request.replyTo when set, not the channel's stored endpoint"
     );
+    println!("  a reply_to naming another endpoint is answered there  ✓");
+
+    // A device serves one address per protocol, so a reply_to listing more
+    // is answered at the first entry of each protocol only.
+    let listed: Vec<TransportProtocol> = (0..1_000)
+        .map(|i| TransportProtocol {
+            uri: format!("https://10.0.{}.{}/", i / 256, i % 256),
+            protocol: Protocol::Https.into(),
+        })
+        .collect();
+    let timestamp = current_timestamp();
+    let crafted = GetSecretIdsVersionsRequestMessage {
+        timestamp: Some(timestamp),
+        reply_to_transports: listed.clone(),
+        replica_id: None,
+    };
+    let crafted_envelope = DeRecMessageBuilder::channel()
+        .channel_id(channel_id)
+        .timestamp(timestamp)
+        .message_body(MessageBody::GetSecretIdsVersionsRequest(crafted))
+        .encrypt(&derec_library::types::ChannelKey::new(
+            0,
+            shared_key.clone(),
+        ))
+        .expect("encrypt failed")
+        .build()
+        .expect("build failed")
+        .encode_to_vec();
+    helper.transport.take_offered();
+    let _ = deliver(&mut helper, &crafted_envelope).await;
+    let helper_outbound = helper.drain();
+    assert_eq!(helper_outbound.len(), 1, "one response");
+    assert_eq!(helper_outbound[0].0, listed[0], "answered at the first entry");
+    assert_eq!(
+        helper.transport.take_offered(),
+        vec![1],
+        "the transport is offered one endpoint, not the whole list"
+    );
+    println!("  a reply_to listing 1,000 HTTPS endpoints is answered at the first only  ✓");
 
     println!("Protocol replyTo flow test passed.");
 }

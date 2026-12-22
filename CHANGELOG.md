@@ -19,6 +19,19 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: a request could have its answer sent to any number of hosts.**
+  A request's `replyToTransports` was checked against the transport policy
+  but not cut down, so a peer holding the channel key, a paired owner or
+  helper or a replica-group member, could list thousands of addresses, on
+  the responding device's own network included, and have one answer sent
+  to all of them. `replyToTransports` now carries at most one endpoint per
+  transport protocol, as a device serves one address per protocol: the
+  responder keeps the first HTTPS and the first gRPC entry and drops the
+  rest, as it already did for the endpoints it records at pairing. An
+  honest requester, which lists its own endpoints, is unaffected. The
+  library does not judge hosts; `DeRecTransport::send` now documents that a
+  transport running on a server should refuse loopback, private and
+  link-local destinations a peer names.
 - **Fixed: an injected `PrePairResponse` could leave a `HashedKeys`
   pairing one-sided.** The contact's binding hash covers the creator's keys
   but not the fingerprint commitment that travels with them, and the

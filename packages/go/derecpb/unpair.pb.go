@@ -84,7 +84,8 @@ type UnpairRequestMessage struct {
 	// Every ephemeral endpoint the requester wants this exchange's response
 	// delivered to, in its own preference order.
 	//
-	// See `StoreShareRequestMessage.replyToTransports` for full semantics.
+	// At most one endpoint per transport protocol. See
+	// `StoreShareRequestMessage.replyToTransports` for full semantics.
 	ReplyToTransports []*TransportProtocol `protobuf:"bytes,5,rep,name=replyToTransports,proto3" json:"replyToTransports,omitempty"`
 	// Identity of the replica-group member being removed. It names the target,
 	// not the sender: a removal is announced to every member, and the target is

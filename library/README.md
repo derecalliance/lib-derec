@@ -2010,7 +2010,12 @@ Two ways to set it:
   outbound request automatically.
 
 The responder honours an inbound `replyToTransports` regardless of how it was
-set — the flag only governs **outbound** population. `PairRequest`,
+set — the flag only governs **outbound** population. The list carries at most
+one endpoint per transport protocol, as a device serves one address per
+protocol: the responder checks each entry against its transport policy and
+keeps the first of each protocol, so a peer cannot have one response sent to
+any number of hosts. The host itself is the transport's to judge; see
+`DeRecTransport::send`. `PairRequest`,
 `PrePairRequest`, and `UpdateChannelInfoRequest` are intentionally
 excluded: each already carries its own `supportedTransports` field serving
 the same role.

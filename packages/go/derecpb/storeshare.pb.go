@@ -156,6 +156,15 @@ type StoreShareRequestMessage struct {
 	//   - Non-empty: the responder routes the response to any one of these, in
 	//     the order given, and leaves the stored endpoints unchanged. Delivery
 	//     to any one is success.
+	//
+	// # One endpoint per protocol
+	//
+	// The list MUST carry at most one endpoint per transport protocol: one
+	// HTTPS and one gRPC at most, the requester's own endpoints in its
+	// preference order. A device serves one address per protocol, so an
+	// honest requester never lists more. The responder keeps the first entry
+	// of each protocol and drops the rest, so a requester cannot have one
+	// response sent to any number of hosts of its choosing.
 	ReplyToTransports []*TransportProtocol `protobuf:"bytes,10,rep,name=replyToTransports,proto3" json:"replyToTransports,omitempty"`
 	// Identity of the replica that authored this update.
 	//

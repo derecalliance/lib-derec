@@ -90,6 +90,19 @@ pub trait DeRecTransport {
     /// success. The protocol's handlers are idempotent, so a duplicate does
     /// not corrupt state, but it is still a duplicate to anything counting
     /// messages, and a peer entitled to treat re-delivery as a replay will.
+    ///
+    /// # Hosts a peer chooses
+    ///
+    /// Every endpoint here was supplied by a peer: at pairing, in a channel
+    /// update, or in a request's `replyToTransports`. The library holds them
+    /// to the transport policy and to one endpoint per protocol, but it does
+    /// not judge the host, because only the application knows its own
+    /// network: a helper on a home or office network is a valid deployment.
+    /// A transport running on a server should refuse destinations it must
+    /// not reach on a peer's say-so, such as loopback, private and
+    /// link-local addresses. A transport that tries the endpoints in order,
+    /// stopping at the first that accepts, also tells the peer which of them
+    /// accepted.
     fn send(&self, endpoints: &[TransportProtocol], message: Vec<u8>) -> TransportFuture<'_>;
 }
 

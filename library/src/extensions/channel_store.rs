@@ -20,7 +20,7 @@ use crate::{
     derec_message::{DeRecMessageBuilder, current_timestamp},
     protocol::types::{
         ChannelQuery, ChannelStatus, HelperChannel, HelperFilter, ReplicaFilter, ReplicaMember,
-        Target,
+        Target, Transports,
     },
     types::{ChannelId, ReplicaId},
 };
@@ -215,7 +215,8 @@ pub(crate) trait ChannelStoreExt: DeRecChannelStore {
     ///
     /// `reply_to` is peer-supplied and is filtered through `policy` first —
     /// the same rule every other peer-supplied endpoint is held to. An entry
-    /// the policy refuses is dropped rather than used, and if nothing
+    /// the policy refuses is dropped rather than used, only the first entry
+    /// of each transport protocol is kept, and if nothing
     /// survives, this falls back to the channel's recorded endpoints exactly
     /// as it would had `reply_to` been empty: a `reply_to` offering only
     /// refused endpoints has, for routing purposes, offered nothing. Without
@@ -290,14 +291,18 @@ pub(crate) trait ChannelStoreExt: DeRecChannelStore {
 
 impl<T: DeRecChannelStore> ChannelStoreExt for T {}
 
-/// Narrow a peer-supplied `reply_to` to the entries `policy` accepts,
-/// preserving order.
+/// Narrow a peer-supplied `reply_to` to the entries `policy` accepts, at
+/// most one per transport protocol, preserving order.
 ///
 /// `reply_to` is used immediately rather than recorded, but it is still
-/// peer-supplied input, so the rule is the same one
-/// [`TransportPolicy::admit_peer_endpoints`](crate::transport::TransportPolicy::admit_peer_endpoints)
-/// applies before an endpoint is stored: a refused entry is dropped, not
-/// used. Shared by [`ChannelStoreExt::resolve_response_endpoints`] and the
+/// peer-supplied input, so it goes through
+/// [`TransportPolicy::admit_peer_endpoints`](crate::transport::TransportPolicy::admit_peer_endpoints),
+/// as an endpoint does before it is stored: a refused entry is dropped, and
+/// of several entries for one protocol only the first is kept. A device
+/// serves one address per protocol, so an honest requester never lists more;
+/// without the limit, a peer holding the channel key could have one answer
+/// sent to any number of hosts of its choosing. An empty result means the
+/// caller answers at the recorded endpoints. Shared by [`ChannelStoreExt::resolve_response_endpoints`] and the
 /// replica-group answer paths, which address a [`ReplicaMember`] directly
 /// rather than through a channel query and so cannot route through that
 /// method.
@@ -305,11 +310,13 @@ pub(crate) fn filter_reply_to(
     policy: TransportPolicy,
     reply_to: &[TransportProtocol],
 ) -> Vec<TransportProtocol> {
-    reply_to
-        .iter()
-        .filter(|endpoint| policy.check_peer(endpoint).is_ok())
-        .cloned()
-        .collect()
+    if reply_to.is_empty() {
+        return Vec::new();
+    }
+    policy
+        .admit_peer_endpoints(reply_to.iter().collect())
+        .map(Transports::into_vec)
+        .unwrap_or_default()
 }
 
 /// Build and dispatch an encrypted channel-mode response envelope.
@@ -851,15 +858,17 @@ mod resolve_response_endpoints_tests {
         });
     }
 
-    /// Every `reply_to` entry allowed is used as-is, matching the
-    /// unfiltered behaviour this policy-aware path must preserve.
+    /// One endpoint per protocol, as a device serves, is used as-is.
     #[test]
-    fn all_allowed_reply_to_is_used_unfiltered() {
+    fn one_endpoint_per_protocol_is_used_as_is() {
         run_async(async {
             let store = seeded_store().await;
             let reply_to = vec![
-                endpoint("https://peer-a.example"),
-                endpoint("https://peer-b.example"),
+                TransportProtocol {
+                    uri: "grpcs://peer.example:443".to_owned(),
+                    protocol: Protocol::Grpc as i32,
+                },
+                endpoint("https://peer.example"),
             ];
 
             let resolved = store
@@ -868,6 +877,26 @@ mod resolve_response_endpoints_tests {
                 .expect("resolve");
 
             assert_eq!(resolved, reply_to);
+        });
+    }
+
+    /// Of several entries for one protocol only the first is kept, however
+    /// many the request lists: one answer never goes to more hosts than a
+    /// device serves.
+    #[test]
+    fn a_long_reply_to_keeps_the_first_entry_of_each_protocol() {
+        run_async(async {
+            let store = seeded_store().await;
+            let reply_to: Vec<_> = (0..10_000)
+                .map(|i| endpoint(&format!("https://10.0.{}.{}/", i / 256, i % 256)))
+                .collect();
+
+            let resolved = store
+                .resolve_response_endpoints(SECRET_ID, CHANNEL, STRICT, &reply_to)
+                .await
+                .expect("resolve");
+
+            assert_eq!(resolved, vec![endpoint("https://10.0.0.0/")]);
         });
     }
 }

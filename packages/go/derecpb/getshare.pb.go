@@ -85,7 +85,8 @@ type GetShareRequestMessage struct {
 	// Every ephemeral endpoint the requester wants this exchange's response
 	// delivered to, in its own preference order.
 	//
-	// See `StoreShareRequestMessage.replyToTransports` for full semantics.
+	// At most one endpoint per transport protocol. See
+	// `StoreShareRequestMessage.replyToTransports` for full semantics.
 	ReplyToTransports []*TransportProtocol `protobuf:"bytes,6,rep,name=replyToTransports,proto3" json:"replyToTransports,omitempty"`
 	// Identity of the replica-group member this message concerns.
 	//

@@ -3772,6 +3772,32 @@ mod refused_reply_to_tests {
             );
         });
     }
+
+    /// A device serves one address per protocol, so a `reply_to` listing
+    /// more is answered at the first of each: one answer never fans out to
+    /// the hosts a peer lists.
+    #[test]
+    fn a_long_reply_to_is_answered_at_one_address() {
+        run_async(async {
+            let listed: Vec<TransportProtocol> = (0..1_000)
+                .map(|i| TransportProtocol {
+                    uri: format!("https://10.0.{}.{}/", i / 256, i % 256),
+                    protocol: Protocol::Https as i32,
+                })
+                .collect();
+            let mut request = not_a_share();
+            request.reply_to_transports = listed.clone();
+            let (mut protocol, _shares, transport) = helper(AutoAcceptPolicy::all(), true).await;
+
+            let _ = protocol.process(&envelope(&request)).await;
+
+            assert_eq!(
+                transport.sent_endpoint_sets(),
+                vec![vec![listed[0].clone()]],
+                "one send, offered the first listed address only"
+            );
+        });
+    }
 }
 
 /// The Owner side of `keepVersion`: which version the Helpers are told to

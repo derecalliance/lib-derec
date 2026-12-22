@@ -806,6 +806,16 @@ impl RecordingTransport {
             .collect()
     }
 
+    /// Every endpoint offered on each send, in send order.
+    pub fn sent_endpoint_sets(&self) -> Vec<Vec<TransportProtocol>> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(endpoints, _)| endpoints.clone())
+            .collect()
+    }
+
     /// Raw envelopes sent so far, in send order.
     pub fn sent_envelopes(&self) -> Vec<Vec<u8>> {
         self.sent

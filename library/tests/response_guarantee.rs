@@ -1294,6 +1294,38 @@ fn a_replica_request_with_a_refused_reply_to_is_answered_on_the_member() {
     }
 }
 
+/// A replica-bound request naming more reply addresses than a device serves
+/// is answered at the first of each protocol, once.
+#[test]
+fn a_replica_request_with_a_long_reply_to_is_answered_at_one_address() {
+    run_async(async {
+        let rig = Rig::default();
+        rig.seed_group(ChannelStatus::Paired).await;
+        let mut protocol = rig.build(true, AutoAcceptPolicy::default(), true);
+        let listed: Vec<TransportProtocol> = (0..1_000)
+            .map(|i| TransportProtocol {
+                uri: format!("https://10.0.{}.{}/", i / 256, i % 256),
+                protocol: Protocol::Https as i32,
+            })
+            .collect();
+        let body = MessageBody::GetShareRequest(GetShareRequestMessage {
+            secret_id: SECRET_ID,
+            version: 1,
+            replica_id: Some(SOURCE_ID),
+            reply_to_transports: listed.clone(),
+            ..Default::default()
+        });
+
+        let _ = protocol.process(&wire(GROUP, &GROUP_KEY, body)).await;
+
+        assert_eq!(
+            rig.transport.sent_endpoint_sets(),
+            vec![vec![listed[0].clone()]],
+            "one send, offered the first listed address only"
+        );
+    });
+}
+
 /// The ephemeral pairing channel an admission handover arrives on, and its
 /// key.
 const EPHEMERAL: ChannelId = ChannelId(7171);
