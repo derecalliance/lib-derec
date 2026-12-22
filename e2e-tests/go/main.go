@@ -54,6 +54,7 @@ func main() {
 	runUnconfirmedDestination()
 	runAbandonedReplicaPairing()
 	runReplicaPairingWithTheSameID()
+	runRefusedRequestKeepsTheContact()
 	runContactOnTheGroupChannel()
 	runPairingExpiry()
 	runUnconfirmedJoiner()

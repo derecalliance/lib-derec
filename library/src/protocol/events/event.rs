@@ -939,6 +939,11 @@ pub enum DeRecEvent {
     /// refusal is the result of [`crate::protocol::DeRecProtocol::process`], not an error; a refusal
     /// that could not be sent fails `process` instead.
     ///
+    /// The contact stays open: another request on it, such as the intended
+    /// peer's, is still read. It closes when a pairing on it completes, when
+    /// the application rejects a request on it, or when it outlives
+    /// [`Timeouts::pairing`](crate::protocol::types::Timeouts::pairing).
+    ///
     /// `memo` is what the requester reads, written from its side. The local
     /// reason is carried by `error_code` and `message`, in the same shape as
     /// [`Self::RequestFailed`], so the application can log or render it.

@@ -3839,6 +3839,64 @@ async function runReplicaPairingWithTheSameIdFlow(): Promise<void> {
 }
 
 /**
+ * A pairing request is not authenticated, so anyone holding a contact can
+ * send one the creator refuses on its own. The refusal is sent and
+ * reported, and the contact stays open: the intended peer still pairs on it.
+ */
+async function runRefusedRequestKeepsTheContactFlow(): Promise<void> {
+  console.log("=== [Protocol] Refused Request Keeps The Contact Flow ===\n");
+
+  const creator = makeNode("creator", "https://helper-contact.example.com", { keyRotation: "required" });
+  const intruder = makeNode("intruder", "https://intruder.example.com");
+  const intended = makeNode("intended", "https://owner-contact.example.com", { keyRotation: "required" });
+  const contact = await creator.protocol.createContact(320n, ContactMode.InlineKeys);
+  for (const scanner of [intruder, intended]) {
+    await scanner.protocol.start(FlowKind.Pairing, { kind: SenderKind.Owner, contact });
+  }
+
+  const request = drainExactlyOne(intruder, "intruder");
+  const creatorEvents = await creator.protocol.process(request);
+  const refused = creatorEvents[0];
+  if (
+    creatorEvents.length !== 1 ||
+    refused?.type !== "PairingRefused" ||
+    refused.error_code !== "incompatible_key_rotation"
+  ) {
+    throw new Error(`the creator refuses the intruder on its own, got ${JSON.stringify(creatorEvents)}`);
+  }
+  const refusal = drainExactlyOne(creator, "creator");
+  let intruderError: unknown;
+  try {
+    await intruder.protocol.process(refusal);
+  } catch (e) {
+    intruderError = e;
+  }
+  if (intruderError === undefined) {
+    throw new Error("the intruder is told");
+  }
+  console.log("  a request refused on its own → PairingRefused, refusal sent  ✓");
+
+  const rounds: DeRecEvent[] = [];
+  for (const sent of intended.transport.drain()) {
+    rounds.push(...(await processAll(creator, sent.message)));
+  }
+  if (!rounds.some((e) => e.type === "PairingCompleted")) {
+    throw new Error(`the intended peer pairs on the same contact, got [${rounds.map((e) => e.type).join(", ")}]`);
+  }
+  for (const sent of creator.transport.drain()) {
+    await processAll(intended, sent.message);
+  }
+  for (const [label, node] of [["creator", creator], ["intended", intended]] as const) {
+    if ((await heldHelperChannels(node)).total === 0) {
+      throw new Error(`[${label}] holds the channel`);
+    }
+  }
+  console.log("  the intended peer then pairs on the same contact  ✓");
+
+  console.log("\n✓ Refused request keeps the contact flow passed.\n");
+}
+
+/**
  * A contact's channel identifier is chosen by whoever created it, and a
  * replica group's identifier travels in the clear on every envelope of the
  * group. A contact on the group channel must be refused, and a pending
@@ -7547,6 +7605,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runRestoreUnpairRefusedFlow();
   await runAbandonedReplicaPairingFlow();
   await runReplicaPairingWithTheSameIdFlow();
+  await runRefusedRequestKeepsTheContactFlow();
   await runContactOnTheGroupChannelFlow();
   await runPairingExpiryFlow();
   await runUnconfirmedJoinerFlow();

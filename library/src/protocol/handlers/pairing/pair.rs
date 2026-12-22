@@ -274,7 +274,9 @@ async fn drop_transient_material<S: StoreSet>(
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = trace_id, channel_id = channel_id.0))
 )]
-/// Refuse an inbound `PairRequest`.
+/// Refuse an inbound `PairRequest` the application rejected, then drop the
+/// pairing secret: the application declined this contact, so no later
+/// request on it is answered.
 ///
 /// The response carries no `communication_info`: this device is declining the
 /// pairing, so disclosing its own identity details to the peer would give away
@@ -288,20 +290,25 @@ pub(in crate::protocol) async fn reject<S: StoreSet>(
     memo: &str,
     trace_id: u64,
 ) -> Result<()> {
-    match send_refusal(stores, local, channel_id, request, status, memo, trace_id).await? {
-        None => Ok(()),
+    let sent = send_refusal(stores, local, channel_id, request, status, memo, trace_id).await?;
+    let cleaned = stores
+        .secrets
+        .remove(local.secret_id, channel_id, SecretKind::PairingSecret)
+        .await
+        .map_err(Error::from);
+    match sent {
+        None => cleaned,
         Some(error) => Err(error),
     }
 }
 
-/// Send the refusal of an inbound `PairRequest`, then drop the pairing
-/// secret.
+/// Send the refusal of an inbound `PairRequest`. The pairing secret is kept.
 ///
 /// `Err` when the refusal was never handed to the transport. Once it was, the
-/// requester may already hold the answer, so a failure of the send itself or
-/// of the cleanup after it is returned as `Ok(Some(error))`, for the caller to
-/// report after the refusal rather than as an error the application could
-/// answer with a second response.
+/// requester may already hold the answer, so a failure of the send itself is
+/// returned as `Ok(Some(error))`, for the caller to report after the refusal
+/// rather than as an error the application could answer with a second
+/// response.
 pub(super) async fn send_refusal<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
@@ -345,16 +352,10 @@ pub(super) async fn send_refusal<S: StoreSet>(
         .await
         .map_err(Error::from);
 
-    let cleaned = stores
-        .secrets
-        .remove(local.secret_id, channel_id, SecretKind::PairingSecret)
-        .await
-        .map_err(Error::from);
-
     #[cfg(feature = "logging")]
     tracing::info!("pairing request rejected");
 
-    Ok(sent.and(cleaned).err())
+    Ok(sent.err())
 }
 
 #[cfg_attr(

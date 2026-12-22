@@ -2118,10 +2118,11 @@ fn a_parameter_range_refusal_is_reported_as_pairing_refused() {
 }
 
 /// A pairing refusal handed to the transport is reported as
-/// `PairingRefused` even when dropping the pairing secret afterwards fails:
-/// the requester was answered, and the cleanup failure is reported after it.
+/// `PairingRefused` even when the transport reports the send as failed: the
+/// requester may have been answered, and the failure is reported after it.
+/// The contact stays open.
 #[test]
-fn a_pairing_refusal_whose_cleanup_fails_is_still_reported() {
+fn a_pairing_refusal_whose_send_fails_is_still_reported() {
     for respond in [true, false] {
         run_async(async move {
             let responder = Rig::default();
@@ -2129,9 +2130,7 @@ fn a_pairing_refusal_whose_cleanup_fails_is_still_reported() {
             let mut responder_protocol = responder.build(respond, AutoAcceptPolicy::all(), true);
             let joiner = Rig::default();
             let mut joiner_protocol = joiner.build(respond, AutoAcceptPolicy::default(), true);
-            responder
-                .secrets
-                .set_fail_remove(Some(SecretKind::PairingSecret));
+            responder.transport.set_fail_after_record(true);
 
             let (events, sent, channel) = refused_pairing(
                 &responder,
@@ -2172,6 +2171,15 @@ fn a_pairing_refusal_whose_cleanup_fails_is_still_reported() {
             assert_eq!(*failed_status, StatusEnum::ReplicaIdConflict as i32);
             assert!(action.is_none());
             assert_eq!(sent.len(), 1, "the refusal is sent once: respond={respond}");
+            assert!(
+                responder
+                    .secrets
+                    .load(SECRET_ID, channel, SecretKind::PairingSecret)
+                    .await
+                    .expect("load")
+                    .is_some(),
+                "the contact stays open: respond={respond}"
+            );
         });
     }
 }

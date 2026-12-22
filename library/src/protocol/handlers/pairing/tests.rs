@@ -2518,6 +2518,80 @@ mod refusal_tests {
         });
     }
 
+    /// A request is not authenticated, so anyone holding the contact can send
+    /// one that is refused. The refusal leaves the contact open: the intended
+    /// peer's request on it still pairs.
+    #[test]
+    fn a_refused_request_leaves_the_contact_open_for_the_intended_peer() {
+        run_async(async {
+            let mut creator = creator(KeyRotation::Required);
+            let mut intruder = scanner(KeyRotation::Off);
+            let mut intended = scanner(KeyRotation::Required);
+            let contact = contact(&mut creator).await;
+            scan(&mut intruder, contact.clone()).await;
+            scan(&mut intended, contact).await;
+
+            let refused = creator
+                .process(&last_sent(&intruder))
+                .await
+                .expect("refusal is reported");
+            refusal_status(&refused, "incompatible_key_rotation");
+
+            let events = creator
+                .process(&last_sent(&intended))
+                .await
+                .expect("the intended request is processed");
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
+                "the intended peer pairs on the same contact, got {events:?}"
+            );
+            assert!(!holds_no_channel(&creator).await, "the channel is stored");
+
+            intended
+                .process(&last_sent(&creator))
+                .await
+                .expect("the intended peer completes its side");
+            assert!(!holds_no_channel(&intended).await, "the scanner pairs too");
+        });
+    }
+
+    /// A request the application rejects closes the contact: no later
+    /// request on it can be read.
+    #[test]
+    fn a_request_the_application_rejects_closes_the_contact() {
+        run_async(async {
+            let mut creator = device("https://helper.example", KeyRotation::Required, false);
+            let mut scanner = scanner(KeyRotation::Required);
+            let contact = contact(&mut creator).await;
+            scan(&mut scanner, contact).await;
+
+            let events = creator
+                .process(&last_sent(&scanner))
+                .await
+                .expect("the request is surfaced");
+            let action = match events.as_slice() {
+                [DeRecEvent::ActionRequired { action, .. }] => action.clone(),
+                other => panic!("expected one ActionRequired, got {other:?}"),
+            };
+            creator
+                .reject(action, StatusEnum::Rejected, "declined")
+                .await
+                .expect("the rejection is sent");
+
+            assert!(
+                creator
+                    .secret_store
+                    .load(SECRET_ID, CONTACT_CHANNEL, SecretKind::PairingSecret)
+                    .await
+                    .expect("load")
+                    .is_none(),
+                "the pairing secret is dropped"
+            );
+        });
+    }
+
     #[test]
     fn required_refuses_a_0x_peer() {
         run_async(async {
@@ -2928,8 +3002,8 @@ mod refusal_tests {
                     .load(SECRET_ID, CONTACT_CHANNEL, SecretKind::PairingSecret)
                     .await
                     .expect("load")
-                    .is_none(),
-                "the pairing secret is dropped"
+                    .is_some(),
+                "the contact stays open for another request"
             );
         });
     }

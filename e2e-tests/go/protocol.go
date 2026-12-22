@@ -2853,6 +2853,61 @@ func runReplicaPairingWithTheSameID() {
 	fmt.Println("Protocol replica pairing with the same id test passed.")
 }
 
+// runRefusedRequestKeepsTheContact: a pairing request is not authenticated,
+// so anyone holding a contact can send one the creator refuses on its own.
+// The refusal is sent and reported, and the contact stays open: the intended
+// peer still pairs on it — mirroring
+// `run_refused_request_keeps_the_contact_flow` in e2e-tests/rust/src/protocol.rs.
+func runRefusedRequestKeepsTheContact() {
+	fmt.Println("=== Protocol refused request keeps the contact test ===")
+
+	creator := newRotationPeer("creator", "https://helper-contact.example.com", protocol.KeyRotationRequired)
+	intruder := newPeer("intruder", "https://intruder.example.com", 2)
+	intended := newRotationPeer("intended", "https://owner-contact.example.com", protocol.KeyRotationRequired)
+	defer creator.proto.Close()
+	defer intruder.proto.Close()
+	defer intended.proto.Close()
+
+	channelID := uint64(320)
+	contact, err := creator.proto.CreateContact(&channelID, protocol.ContactModeInlineKeys, nil)
+	must(err, "creator.CreateContact")
+	for _, scanner := range []*peer{intruder, intended} {
+		_, err := scanner.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{
+			Kind:    protocol.SenderKindOwner,
+			Contact: contact.ContactBytes,
+		})
+		must(err, fmt.Sprintf("[%s] Start(Pairing)", scanner.label))
+	}
+
+	request := intruder.drain()
+	assertTrue(len(request) == 1, "the intruder sends one pair request, got %d", len(request))
+	events := deliver(creator, request[0].message)
+	assertTrue(len(events) == 1 && events[0].Type == protocol.EventTypePairingRefused &&
+		events[0].ErrorCode == "incompatible_key_rotation",
+		"the creator refuses the intruder on its own, got %+v", events)
+	refusal := creator.drain()
+	assertTrue(len(refusal) == 1, "the refusal is sent, got %d", len(refusal))
+	_, err = intruder.proto.Process(refusal[0].message)
+	assertTrue(err != nil, "the intruder is told")
+	fmt.Println("  a request refused on its own → PairingRefused, refusal sent  ✓")
+
+	rounds := pump(intended, creator)
+	completed := false
+	for _, ev := range rounds {
+		if ev.Type == protocol.EventTypePairingCompleted {
+			completed = true
+		}
+	}
+	assertTrue(completed, "the intended peer pairs on the same contact, got %+v", rounds)
+	pump(creator, intended)
+	for _, p := range []*peer{creator, intended} {
+		assertTrue(len(channelsOf(p)) > 0, "[%s] holds the channel", p.label)
+	}
+	fmt.Println("  the intended peer then pairs on the same contact  ✓")
+
+	fmt.Println("Protocol refused request keeps the contact test passed.")
+}
+
 // runContactOnTheGroupChannel: a contact naming the replica group's channel
 // is refused before anything is sent, the group's traffic is still
 // processed, and an expired Pending pairing record on that channel does not

@@ -364,16 +364,6 @@ fn parameter_range_memo(err: &PairingError) -> String {
     }
 }
 
-/// Refuse a `PairRequest` under a protocol rule: send the requester a
-/// `PairResponse` carrying `status` and `memo`, and report the refusal as
-/// [`DeRecEvent::PairingRefused`]. No channel is created.
-///
-/// `error` is the local reason for the refusal. Its code and description
-/// are reported on the event and never sent to the requester.
-///
-/// Once the refusal was handed to the transport it is reported as sent. A
-/// failure of that send, or of dropping the pairing secret after it, follows
-/// as a [`DeRecEvent::RequestFailed`] with `responded: true`.
 /// Answer a `PairRequest` whose communication info the application's
 /// validator refused with `REJECTED` and the validator's reason as memo. Any
 /// other error is returned as it is.
@@ -402,6 +392,23 @@ pub(super) async fn refuse_rejected_info<S: StoreSet>(
     .await
 }
 
+/// Refuse a `PairRequest` under a protocol rule: send the requester a
+/// `PairResponse` carrying `status` and `memo`, and report the refusal as
+/// [`DeRecEvent::PairingRefused`]. No channel is created.
+///
+/// The contact stays open. A pairing request is not authenticated, so
+/// anyone holding the contact can send one that is refused; dropping the
+/// pairing secret here would leave the intended peer's request undecryptable.
+/// The contact still closes when a pairing on it completes, when the
+/// application rejects a request on it, or when it outlives
+/// [`Timeouts::pairing`](crate::protocol::types::Timeouts::pairing).
+///
+/// `error` is the local reason for the refusal. Its code and description
+/// are reported on the event and never sent to the requester.
+///
+/// Once the refusal was handed to the transport it is reported as sent. A
+/// failure of that send follows as a [`DeRecEvent::RequestFailed`] with
+/// `responded: true`.
 #[allow(clippy::too_many_arguments)]
 async fn refuse<S: StoreSet>(
     stores: &mut Stores<'_, S>,

@@ -94,6 +94,7 @@ pub async fn run_all() {
     run_restore_recovery_unpair_refused_flow().await;
     run_abandoned_replica_pairing_flow().await;
     run_replica_pairing_with_the_same_id_flow().await;
+    run_refused_request_keeps_the_contact_flow().await;
     run_contact_on_the_group_channel_flow().await;
     run_unpairing_flow().await;
     run_update_channel_info_flow().await;
@@ -7685,6 +7686,80 @@ async fn run_replica_pairing_with_the_same_id_flow() {
     }
 
     println!("Protocol replica pairing with the same id flow test passed.");
+}
+
+/// A pairing request is not authenticated, so anyone holding a contact can
+/// send one the creator refuses on its own. The refusal is sent and
+/// reported, and the contact stays open: the intended peer still pairs on it.
+async fn run_refused_request_keeps_the_contact_flow() {
+    println!("=== Protocol refused request keeps the contact flow test ===");
+
+    let mut creator = Peer::with_key_rotation(
+        "creator",
+        "https://helper-contact.example.com",
+        KeyRotation::Required,
+    );
+    let mut intruder = Peer::new("intruder", "https://intruder.example.com");
+    let mut intended = Peer::with_key_rotation(
+        "intended",
+        "https://owner-contact.example.com",
+        KeyRotation::Required,
+    );
+    let contact = creator
+        .protocol
+        .create_contact(Some(ChannelId(320)), ContactMode::InlineKeys, None)
+        .await
+        .expect("create_contact failed");
+    for scanner in [&mut intruder, &mut intended] {
+        scanner
+            .protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Owner,
+                contact: contact.clone(),
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("start(Pairing) failed");
+    }
+
+    let mut request = intruder.drain();
+    assert_eq!(request.len(), 1, "the intruder sends one pair request");
+    let events = deliver(&mut creator, &request.remove(0).1).await;
+    assert!(
+        matches!(
+            events.as_slice(),
+            [DeRecEvent::PairingRefused { error_code, .. }]
+                if error_code == "incompatible_key_rotation"
+        ),
+        "the creator refuses the intruder on its own, got {events:?}"
+    );
+    let mut refusal = creator.drain();
+    assert_eq!(refusal.len(), 1, "the refusal is sent");
+    intruder
+        .protocol
+        .process(&refusal.remove(0).1)
+        .await
+        .expect_err("the intruder is told");
+    println!("  a request refused on its own → PairingRefused, refusal sent  ✓");
+
+    let rounds = pump(&mut intended, &mut creator).await;
+    assert!(
+        rounds
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
+        "the intended peer pairs on the same contact, got {rounds:?}"
+    );
+    pump(&mut creator, &mut intended).await;
+    for peer in [&creator, &intended] {
+        assert!(
+            !stored_helper_rows(peer).await.is_empty(),
+            "[{}] holds the channel",
+            peer.label
+        );
+    }
+    println!("  the intended peer then pairs on the same contact  ✓");
+
+    println!("Protocol refused request keeps the contact flow test passed.");
 }
 
 /// A contact's channel identifier is chosen by whoever created it, and a

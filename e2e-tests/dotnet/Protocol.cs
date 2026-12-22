@@ -112,6 +112,7 @@ internal static class Protocol
         RunRestoreUnpairRejectedDropsChannelTest();
         RunAbandonedReplicaPairingTest();
         RunReplicaPairingWithTheSameIdTest();
+        RunRefusedRequestKeepsTheContactTest();
         RunContactOnTheGroupChannelTest();
         RunPairingExpiryTest();
         RunUnconfirmedJoinerTest();
@@ -3797,6 +3798,72 @@ internal static class Protocol
         Console.WriteLine("  neither device holds a replica member  ✓");
 
         Console.WriteLine("Orchestrator replica pairing with the same id test passed.\n");
+    }
+
+    /// <summary>
+    /// A pairing request is not authenticated, so anyone holding a contact
+    /// can send one the creator refuses on its own. The refusal is sent and
+    /// reported, and the contact stays open: the intended peer still pairs on
+    /// it.
+    /// </summary>
+    private static void RunRefusedRequestKeepsTheContactTest()
+    {
+        Console.WriteLine("=== Orchestrator refused request keeps the contact test ===");
+
+        using var creator = MakeNode("creator", "https://helper-contact.example.com", new NodeOptions(KeyRotation: KeyRotation.Required));
+        using var intruder = MakeNode("intruder", "https://intruder.example.com");
+        using var intended = MakeNode("intended", "https://owner-contact.example.com", new NodeOptions(KeyRotation: KeyRotation.Required));
+        byte[] contact = creator.Protocol.CreateContactAsync(320UL, ContactMode.InlineKeys).GetAwaiter().GetResult();
+        foreach (var scanner in new[] { intruder, intended })
+        {
+            scanner.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+            {
+                Kind = Pairing.SenderKind.Owner,
+                Contact = contact,
+            }).GetAwaiter().GetResult();
+        }
+
+        var request = intruder.Transport.DrainAll();
+        if (request.Count != 1)
+            throw new InvalidOperationException($"the intruder sends one pair request, got {request.Count}");
+        var events = creator.Protocol.ProcessAsync(request[0].Bytes).GetAwaiter().GetResult();
+        if (events.Count != 1
+            || events[0] is not PairingRefusedEvent refused
+            || refused.ErrorCode != DeRecCode.Name(DeRecCode.IncompatibleKeyRotation))
+            throw new InvalidOperationException(
+                $"the creator refuses the intruder on its own, got [{string.Join(", ", events)}]");
+        var refusal = creator.Transport.DrainAll();
+        if (refusal.Count != 1)
+            throw new InvalidOperationException($"the refusal is sent, got {refusal.Count}");
+        bool told = false;
+        try
+        {
+            intruder.Protocol.ProcessAsync(refusal[0].Bytes).GetAwaiter().GetResult();
+        }
+        catch (DeRecException)
+        {
+            told = true;
+        }
+        if (!told)
+            throw new InvalidOperationException("the intruder is told");
+        Console.WriteLine("  a request refused on its own → PairingRefused, refusal sent  ✓");
+
+        var rounds = new List<DeRecEvent>();
+        foreach (var sent in intended.Transport.DrainAll())
+            rounds.AddRange(creator.Protocol.ProcessAndAcceptAllAsync(sent.Bytes).GetAwaiter().GetResult());
+        if (!rounds.OfType<PairingCompletedEvent>().Any())
+            throw new InvalidOperationException(
+                $"the intended peer pairs on the same contact, got [{string.Join(", ", rounds)}]");
+        foreach (var sent in creator.Transport.DrainAll())
+            intended.Protocol.ProcessAndAcceptAllAsync(sent.Bytes).GetAwaiter().GetResult();
+        foreach (var (label, node) in new[] { ("creator", creator), ("intended", intended) })
+        {
+            if (!node.ChannelStore.ListHelpers(node.Protocol.SecretId, HelperFilter.Any).Any())
+                throw new InvalidOperationException($"[{label}] holds the channel");
+        }
+        Console.WriteLine("  the intended peer then pairs on the same contact  ✓");
+
+        Console.WriteLine("Orchestrator refused request keeps the contact test passed.\n");
     }
 
     /// <summary>

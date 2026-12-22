@@ -19,6 +19,18 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: a pairing request the library refuses on its own used up the
+  contact.** A refusal under a protocol rule (protocol version, parameter
+  range, key rotation, replica id) or by the communication-info validator
+  dropped the contact's pairing secret. A pairing request is not
+  authenticated, so anyone holding the contact could send one bad request
+  and leave the intended peer's request unreadable, until the user showed a
+  new contact. The refusal is still sent and reported as `PairingRefused`,
+  but the contact now stays open until a pairing on it completes, the
+  application rejects a request on it, or it outlives `Timeouts::pairing`.
+  An application's own `reject` still closes the contact. The
+  `RequestFailed` that may follow such a refusal now reports only a failed
+  send.
 - **Fixed: two devices configured with the same replica id could pair.**
   The collision check searched only the stored group members, and a device
   stores its own member row only once a pairing is confirmed. On a first
