@@ -6751,6 +6751,104 @@ async function runReplicaSecretRefusedFlow(): Promise<void> {
   console.log("\n✓ Replica copy refused flow passed.\n");
 }
 
+/**
+ * A channel store whose `listReplicas` returns no row once `listNone` is
+ * set, the shape of a store that lost the group's member rows.
+ */
+class NoReplicasListedChannelStore extends InMemoryChannelStore {
+  listNone = false;
+
+  override async listReplicas(secretId: string, filter: ReplicaFilter): Promise<Uint8Array> {
+    if (this.listNone) return new TextEncoder().encode("[]");
+    return super.listReplicas(secretId, filter);
+  }
+}
+
+/**
+ * A replica destination's library refuses a copy that carries helpers but
+ * no roster, and writes nothing. The copy here is a catch-up served by a
+ * source whose channel store lists no group member, so the roster it builds
+ * is empty while its helpers are still listed.
+ */
+async function runReplicaCopyWithoutRosterRefusedFlow(): Promise<void> {
+  console.log("=== [Protocol] Replica copy without a roster refused ===\n");
+
+  const secretId = 0x5ec8n;
+  const sourceReplicaId = 0x7373n;
+  const sourceChannelStore = new NoReplicasListedChannelStore();
+  const source = {
+    node: makeNode("Source", "https://rosterless-source.example.com", {
+      secretId,
+      replicaId: sourceReplicaId,
+      channelStore: sourceChannelStore,
+    }),
+    uri: "https://rosterless-source.example.com",
+  };
+  const helperA = {
+    node: makeNode("HelperA", "https://rosterless-helper-a.example.com", { secretId }),
+    uri: "https://rosterless-helper-a.example.com",
+  };
+  const helperB = {
+    node: makeNode("HelperB", "https://rosterless-helper-b.example.com", { secretId }),
+    uri: "https://rosterless-helper-b.example.com",
+  };
+  const destination = {
+    node: makeNode("Destination", "https://rosterless-destination.example.com", { secretId, replicaId: 0x7474n }),
+    uri: "https://rosterless-destination.example.com",
+  };
+  await doPair(helperA.node, source.node, 4441n, "Source↔HelperA");
+  await doPair(helperB.node, source.node, 4442n, "Source↔HelperB");
+
+  const { rekeyed } = await pairReplicaHandshake(source, destination, 4443n);
+  // The source confirms first, so its publish reaches the destination while
+  // the destination still shows the code and is ignored there.
+  const destinationFp = await destination.node.protocol.getFingerprint(rekeyed);
+  await source.node.protocol.verifyFingerprint(rekeyed, destinationFp);
+  await publishAfterConfirming(source.node);
+  await pumpAll([source, helperA, helperB, destination]);
+
+  const sid = secretId.toString();
+  const version = (await source.node.userSecretStore.loadLatest(sid))?.version;
+  if (version === undefined) throw new Error("the source must hold a snapshot");
+
+  const sourceFp = await source.node.protocol.getFingerprint(rekeyed);
+  await destination.node.protocol.verifyFingerprint(rekeyed, sourceFp);
+  sourceChannelStore.listNone = true;
+  await destination.node.protocol.start(FlowKind.ReplicaDiscovery);
+  const events = await pumpAll([destination, source]);
+  sourceChannelStore.listNone = false;
+  const refused = events.filter(
+    (e): e is Extract<DeRecEvent, { type: "ReplicaSecretRefused" }> => e.type === "ReplicaSecretRefused",
+  );
+  if (
+    refused.length !== 1 ||
+    BigInt(refused[0]!.from_replica_id) !== sourceReplicaId ||
+    refused[0]!.secret_id !== sid ||
+    refused[0]!.version !== version ||
+    refused[0]!.status !== StatusEnum.FormatError ||
+    refused[0]!.memo !== "a copy without a roster must carry no helper, secret or share"
+  ) {
+    throw new Error(`the destination must refuse the copy once, got ${JSON.stringify(events)}`);
+  }
+  if (events.some((e) => e.type === "ReplicaSecretInstalled" || e.type === "ReplicaSecretReceived")) {
+    throw new Error("a refused copy must not be installed");
+  }
+  if ((await destination.node.userSecretStore.loadLatest(sid)) !== null) {
+    throw new Error("a refused copy must write no snapshot");
+  }
+  const helpers = JSON.parse(
+    new TextDecoder().decode(await destination.node.channelStore.listHelpers(sid, ANY_HELPERS)),
+  );
+  if (helpers.length !== 0) {
+    throw new Error(`a refused copy must write no helper channel, got ${helpers.length}`);
+  }
+  console.log(
+    `  [Destination] catch-up with helpers and no roster → ReplicaSecretRefused(status=${refused[0]!.status}), nothing written  ✓`,
+  );
+
+  console.log("\n✓ Replica copy without a roster refused flow passed.\n");
+}
+
 /** `true` for either replica arrival event: an install or an update. */
 function isReplicaArrival(
   e: DeRecEvent,
@@ -8075,6 +8173,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runReplicaLateJoinerFlow();
   await runReplicaRemovalFlow();
   await runReplicaSecretRefusedFlow();
+  await runReplicaCopyWithoutRosterRefusedFlow();
   await runAutoAcceptFlow();
   await runStartPairingRejectsAlreadyPairedChannelFlow();
   await runScanOverOwnContactIsRefusedFlow();

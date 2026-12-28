@@ -89,6 +89,7 @@ pub async fn run_all() {
     run_restore_on_recovery_channels_flow().await;
     run_linked_unpair_before_reshare_is_refused_flow().await;
     run_replica_secret_refused_flow().await;
+    run_replica_copy_without_roster_refused_flow().await;
     run_corrupted_share_flow().await;
     run_silent_helper_recovery_flow().await;
     run_disputed_recovery_flow().await;
@@ -146,6 +147,9 @@ struct InMemoryChannelStore {
     /// When set, `helpers` returns every row twice, the shape a store built
     /// on a join produces.
     list_helpers_twice: bool,
+    /// When set, `replicas` returns no row, the shape of a store that lost
+    /// the group's member rows.
+    list_no_replicas: bool,
 }
 
 impl DeRecChannelStore for InMemoryChannelStore {
@@ -247,6 +251,9 @@ impl DeRecChannelStore for InMemoryChannelStore {
         secret_id: u64,
         filter: ReplicaFilter,
     ) -> ChannelStoreFuture<'_, Vec<ReplicaMember>> {
+        if self.list_no_replicas {
+            return Box::pin(future::ready(Ok(Vec::new())));
+        }
         let entries: Vec<ReplicaMember> = self
             .member_rows
             .iter()
@@ -6998,6 +7005,140 @@ async fn run_replica_secret_refused_flow() {
     );
 
     println!("Protocol replica copy refused flow test passed.");
+}
+
+/// A replica destination's library refuses a copy that carries helpers but
+/// no roster, and writes nothing. The copy here is a catch-up served by a
+/// source whose channel store lists no group member, so the roster it builds
+/// is empty while its helpers are still listed.
+async fn run_replica_copy_without_roster_refused_flow() {
+    println!("=== Protocol replica copy without a roster refused flow test ===");
+
+    const SECRET_ID: u64 = 0x5EC8;
+    const SOURCE_REPLICA_ID: u64 = 0x7373;
+    let mut source = Peer::with_secret_id_and_replica_id(
+        "source",
+        "https://rosterless-source.example.com",
+        SECRET_ID,
+        SOURCE_REPLICA_ID,
+    );
+    let mut helper_a = Peer::new("helper-a", "https://rosterless-helper-a.example.com");
+    let mut helper_b = Peer::new("helper-b", "https://rosterless-helper-b.example.com");
+    let mut destination = Peer::with_secret_id_and_replica_id(
+        "destination",
+        "https://rosterless-destination.example.com",
+        SECRET_ID,
+        0x7474,
+    );
+    pair(&mut source, &mut helper_a, ChannelId(4441)).await;
+    pair(&mut source, &mut helper_b, ChannelId(4442)).await;
+
+    let replica_channel =
+        pair_replica_handshake(&mut source, &mut destination, ChannelId(4443)).await;
+    // The source confirms first, so its publish reaches the destination while
+    // the destination still shows the code and is ignored there.
+    let destination_fp = destination
+        .protocol
+        .get_fingerprint(replica_channel)
+        .await
+        .expect("destination fingerprint");
+    source
+        .protocol
+        .verify_fingerprint(replica_channel, &destination_fp)
+        .await
+        .expect("the source must accept the matching fingerprint");
+    publish_after_confirming(&mut source).await;
+    pump_many(&mut [&mut source, &mut helper_a, &mut helper_b, &mut destination]).await;
+
+    let version = source
+        .protocol
+        .user_secret_store
+        .load_latest(SECRET_ID)
+        .await
+        .expect("source load_latest failed")
+        .expect("the source must hold a snapshot")
+        .version;
+
+    let source_fp = source
+        .protocol
+        .get_fingerprint(replica_channel)
+        .await
+        .expect("source fingerprint");
+    destination
+        .protocol
+        .verify_fingerprint(replica_channel, &source_fp)
+        .await
+        .expect("the destination must accept the matching fingerprint");
+    source.protocol.channel_store.list_no_replicas = true;
+    destination
+        .protocol
+        .start(DeRecFlow::ReplicaDiscovery)
+        .await
+        .expect("destination start(ReplicaDiscovery) failed");
+    let events = pump(&mut destination, &mut source).await;
+    source.protocol.channel_store.list_no_replicas = false;
+    let refused: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            DeRecEvent::ReplicaSecretRefused {
+                from_replica_id,
+                secret_id,
+                version,
+                status,
+                memo,
+                ..
+            } => Some((
+                *from_replica_id,
+                *secret_id,
+                *version,
+                *status,
+                memo.as_str(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        vec![(
+            SOURCE_REPLICA_ID,
+            SECRET_ID,
+            version,
+            StatusEnum::FormatError as i32,
+            "a copy without a roster must carry no helper, secret or share",
+        )],
+        "the destination must refuse the copy, got {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            DeRecEvent::ReplicaSecretInstalled { .. } | DeRecEvent::ReplicaSecretReceived { .. }
+        )),
+        "a refused copy must not be installed: {events:?}"
+    );
+    assert!(
+        destination
+            .protocol
+            .user_secret_store
+            .load_latest(SECRET_ID)
+            .await
+            .expect("destination load_latest failed")
+            .is_none(),
+        "a refused copy must write no snapshot"
+    );
+    assert!(
+        destination
+            .protocol
+            .channel_store
+            .helper_rows
+            .keys()
+            .all(|(s, _)| *s != SECRET_ID),
+        "a refused copy must write no helper channel"
+    );
+    println!(
+        "  [destination] catch-up with helpers and no roster → ReplicaSecretRefused(status=FORMAT_ERROR), nothing written  ✓"
+    );
+
+    println!("Protocol replica copy without a roster refused flow test passed.");
 }
 
 /// One of three helpers holds a tampered share: one byte of its `y`

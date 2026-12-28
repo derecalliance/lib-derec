@@ -336,6 +336,10 @@ struct CheckedMember {
 ///   protocol. The endpoints are otherwise taken as written, the transport
 ///   policy included: a copy comes from another device of the same user.
 /// - Each member carries a non-reserved id and a known role.
+/// - A copy without a roster (no group, or one with no member) carries no
+///   helper, user secret or share: the only such copy is the farewell sent
+///   to a departing member, and anything else in it could not be stored
+///   whole.
 /// - Each share map entry names a Helper the roster lists — the roster is
 ///   authoritative, and a share filed against a Helper this device has no
 ///   channel or key for is unreachable and unverifiable — and is a
@@ -418,6 +422,18 @@ pub(in crate::protocol) fn check<'a>(
             })
         }
     };
+
+    // Every member's copy names the group it belongs to. The one copy that
+    // names none is the farewell sent to a departing member, and it holds
+    // nothing; one that names no group yet carries data would be stored in
+    // part, since the snapshot is written only with a roster.
+    if group.is_none()
+        && !(secret.helpers.is_empty() && secret.secrets.is_empty() && shares.is_empty())
+    {
+        return Err(PayloadFault::format(
+            "a copy without a roster must carry no helper, secret or share",
+        ));
+    }
 
     Ok(Checked {
         secret,
@@ -615,6 +631,9 @@ pub(in crate::protocol) async fn hydrate<S: StoreSet>(
         stores.shares.save_many(secret_id, tracking).await?;
     }
 
+    // Only the farewell to a departing member names no group, and `check`
+    // let it through only because it holds nothing: there is no snapshot to
+    // store.
     let Some((group, _)) = group else {
         return Ok(None);
     };
@@ -1526,7 +1545,7 @@ mod tests {
     #[test]
     fn hydrate_writes_each_roster_weight_into_the_helper_channel() {
         run_async(async {
-            use crate::protocol::types::HelperInfo;
+            use crate::protocol::types::{HelperInfo, ReplicaInfo, Replicas};
             let lf = LocalFixture::new(SECRET_ID);
             let helper = |channel_id, weight| HelperInfo {
                 channel_id,
@@ -1539,7 +1558,17 @@ mod tests {
             let secret = Secret {
                 helpers: vec![helper(11, 2), helper(12, 0)],
                 secrets: Vec::new(),
-                replicas: None,
+                replicas: Some(Replicas {
+                    channel_id: 21,
+                    members: vec![ReplicaInfo {
+                        replica_id: 0xCAFE,
+                        transports: vec![endpoint("https://replica.example")],
+                        role: ReplicaRole::Destination as i32,
+                        communication_info: HashMap::new(),
+                    }],
+                    shared_key: vec![0xCC; 32],
+                    key_epoch: 0,
+                }),
                 threshold: None,
             };
             let mut rig = StoreRig::new();
@@ -1668,7 +1697,7 @@ mod tests {
     #[test]
     fn hydrate_records_the_subshare_count_of_each_mirrored_share() {
         run_async(async {
-            use crate::protocol::types::{ChannelShare, HelperInfo};
+            use crate::protocol::types::{ChannelShare, HelperInfo, ReplicaInfo, Replicas};
             use prost::Message as _;
             let lf = LocalFixture::new(SECRET_ID);
             let helper = |channel_id, weight| HelperInfo {
@@ -1686,7 +1715,17 @@ mod tests {
             let secret = Secret {
                 helpers: vec![helper(11, 1), helper(12, 1)],
                 secrets: Vec::new(),
-                replicas: None,
+                replicas: Some(Replicas {
+                    channel_id: 21,
+                    members: vec![ReplicaInfo {
+                        replica_id: 0xCAFE,
+                        transports: vec![endpoint("https://replica.example")],
+                        role: ReplicaRole::Destination as i32,
+                        communication_info: HashMap::new(),
+                    }],
+                    shared_key: vec![0xCC; 32],
+                    key_epoch: 0,
+                }),
                 threshold: None,
             };
             let split = request::split(
@@ -3285,6 +3324,80 @@ mod tests {
             }
             .encode_to_vec();
             run_async(assert_refused(share, StatusEnum::FormatError));
+        }
+
+        /// A copy without a roster carrying helpers and their share map is
+        /// refused before anything is written: the snapshot is stored only
+        /// with a roster, so the rest would be applied without it.
+        #[test]
+        fn a_copy_with_helpers_and_no_roster_is_refused_before_anything_is_written() {
+            let mut secret = roster(&[HELPER_CHANNEL, HELPER_CHANNEL + 1]);
+            secret.replicas = None;
+            let share = ReplicaSecretPayload {
+                secret: Some(secret),
+                shares: vec![ChannelShare {
+                    channel_id: HELPER_CHANNEL,
+                    committed_share: committed_share().encode_to_vec(),
+                }],
+                shared_key: Vec::new(),
+                version: VERSION,
+                author_replica_id: Some(SOURCE),
+            }
+            .encode_to_vec();
+            run_async(assert_refused(share, StatusEnum::FormatError));
+        }
+
+        /// A roster that lists no member is no roster.
+        #[test]
+        fn a_copy_with_helpers_and_an_empty_roster_is_refused() {
+            let mut secret = roster(&[HELPER_CHANNEL]);
+            if let Some(group) = secret.replicas.as_mut() {
+                group.members.clear();
+            }
+            let share = ReplicaSecretPayload {
+                secret: Some(secret),
+                shares: Vec::new(),
+                shared_key: Vec::new(),
+                version: VERSION,
+                author_replica_id: Some(SOURCE),
+            }
+            .encode_to_vec();
+            run_async(assert_refused(share, StatusEnum::FormatError));
+        }
+
+        /// User secrets without a roster are refused too: acknowledging them
+        /// would report a version that was never stored.
+        #[test]
+        fn a_copy_with_secrets_and_no_roster_is_refused() {
+            use crate::protocol::types::UserSecret;
+            let share = ReplicaSecretPayload {
+                secret: Some(Secret {
+                    helpers: Vec::new(),
+                    secrets: vec![UserSecret {
+                        id: vec![1],
+                        name: "vault".to_owned(),
+                        data: b"vault".to_vec(),
+                    }],
+                    replicas: None,
+                    threshold: None,
+                }),
+                shares: Vec::new(),
+                shared_key: Vec::new(),
+                version: VERSION,
+                author_replica_id: Some(SOURCE),
+            }
+            .encode_to_vec();
+            run_async(assert_refused(share, StatusEnum::FormatError));
+        }
+
+        /// The farewell to a departing member names no roster and holds
+        /// nothing, and it is still accepted.
+        #[test]
+        fn an_empty_copy_without_a_roster_passes_the_check() {
+            let secret = Secret::default();
+            let checked = super::super::check(&secret, &[]).expect("the farewell is accepted");
+            assert!(checked.group.is_none());
+            assert!(checked.helpers.is_empty());
         }
 
         /// Hydration stores the roster's threshold on the snapshot and on each

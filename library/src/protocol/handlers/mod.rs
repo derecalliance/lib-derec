@@ -912,8 +912,8 @@ mod replica_channel_binding_tests {
         InMemUserSecretStore, RecordingTransport, run_async,
     };
     use crate::protocol::types::{
-        ChannelRecord, ChannelStatus, HelperChannel, HelperInfo, ReplicaMember, ReplicaRole,
-        ReplicaSecretPayload, Secret, SecretValue, UserSecrets,
+        ChannelRecord, ChannelStatus, HelperChannel, HelperInfo, ReplicaInfo, ReplicaMember,
+        ReplicaRole, ReplicaSecretPayload, Replicas, Secret, SecretValue, UserSecrets,
     };
     use crate::protocol::{AutoAcceptPolicy, DeRecEvent, DeRecProtocol};
     use crate::protocol::{
@@ -1058,7 +1058,23 @@ mod replica_channel_binding_tests {
                     key_epoch: 0,
                 }],
                 secrets: Vec::new(),
-                replicas: None,
+                replicas: Some(Replicas {
+                    channel_id: GROUP_CHANNEL.0,
+                    members: [
+                        (MEMBER, ReplicaRole::Source),
+                        (OWN_ID, ReplicaRole::Destination),
+                    ]
+                    .into_iter()
+                    .map(|(replica_id, role)| ReplicaInfo {
+                        replica_id,
+                        transports: vec![endpoint("https://member.example")],
+                        role: role as i32,
+                        communication_info: HashMap::new(),
+                    })
+                    .collect(),
+                    shared_key: GROUP_KEY.as_bytes().to_vec(),
+                    key_epoch: 0,
+                }),
                 threshold: None,
             }),
             shares: Vec::new(),
@@ -1354,6 +1370,44 @@ mod replica_channel_binding_tests {
             });
             let result = rig.protocol.process(&message).await;
             assert!(result.is_err(), "expected a refusal, got {result:?}");
+        });
+    }
+
+    /// A served copy without a roster that still carries a helper is
+    /// refused, and nothing of it is written.
+    #[test]
+    fn a_catch_up_without_a_roster_is_refused_and_writes_nothing() {
+        run_async(async {
+            let mut rig = rig().await;
+            let mut payload =
+                ReplicaSecretPayload::decode(forged_payload().as_slice()).expect("decodes");
+            if let Some(secret) = payload.secret.as_mut() {
+                secret.replicas = None;
+            }
+            let message = envelope(GROUP_CHANNEL, &GROUP_KEY, |ts| {
+                MessageBody::GetShareResponse(GetShareResponseMessage {
+                    result: Some(DeRecResult {
+                        status: StatusEnum::Ok as i32,
+                        memo: String::new(),
+                    }),
+                    committed_de_rec_share: payload.encode_to_vec(),
+                    share_algorithm: SHARE_ALGORITHM_REPLICA_SECRET,
+                    timestamp: Some(ts),
+                    secret_id: SECRET_ID,
+                    version: 2,
+                    replica_id: Some(MEMBER),
+                })
+            });
+            let events = rig.protocol.process(&message).await.expect("processed");
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    DeRecEvent::ReplicaSecretRefused { status, .. }
+                        if *status == StatusEnum::FormatError as i32
+                )),
+                "{events:?}"
+            );
+            assert_untouched(&rig);
         });
     }
 

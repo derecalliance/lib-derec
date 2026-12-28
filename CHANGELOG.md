@@ -35,6 +35,15 @@ them unless it names a specific binding.
   chain that it does not already contain, for instance `secret store
   backend error: disk full`. Messages remain human-readable only; the
   category and code are unchanged.
+- **Fixed: a replica copy without a roster was applied in part.** A copy
+  of the secret that named no replica group but carried helpers, user
+  secrets or a share map had its helper channels, keys and tracking shares
+  written while its snapshot was not, and was still acknowledged and
+  reported as `ReplicaSecretReceived`. No current device sends one, short of
+  a channel store that lists no group member. Such a copy is now refused
+  before anything is written, as `ReplicaSecretRefused` with
+  `FORMAT_ERROR`. The farewell copy sent to a departing member, which names
+  no group and holds nothing, is accepted as before.
 - **Fixed: a store that listed a channel twice broke the flows.** A
   `helpers` or `replicas` answer that repeated a channel (for instance a
   query joining another table) made `ProtectSecret` fail with

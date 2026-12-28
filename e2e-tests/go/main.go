@@ -41,6 +41,7 @@ func main() {
 	runRecoverRestoreRepublish()
 	runRestoreOnRecoveryChannels()
 	runLinkedUnpairBeforeReshareIsRefused()
+	runReplicaCopyWithoutRosterRefused()
 	runRestoreRecoveryUnpairRefused()
 	runKeyRotation()
 	runBackwardCompatibility()

@@ -56,6 +56,9 @@ type memChannelStore struct {
 	// listHelpersTwice makes ListHelpers return every row twice, the shape
 	// a store built on a join produces.
 	listHelpersTwice bool
+	// listNoReplicas makes ListReplicas return no row, the shape of a store
+	// that lost the group's member rows.
+	listNoReplicas bool
 }
 
 func newMemChannelStore() *memChannelStore {
@@ -146,6 +149,9 @@ func (s *memChannelStore) ListHelpers(secretID uint64, filter protocol.HelperFil
 func (s *memChannelStore) ListReplicas(secretID uint64, filter protocol.ReplicaFilter) ([]protocol.ReplicaMember, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.listNoReplicas {
+		return nil, nil
+	}
 	var out []protocol.ReplicaMember
 	for key, m := range s.members {
 		if key[0] == secretID && filter.Matches(m.ReplicaID, m.Status, m.Role) {
@@ -3732,6 +3738,78 @@ func runLinkedUnpairBeforeReshareIsRefused() {
 	fmt.Println("  a linked unpair before the reshare → UnpairRejected(FAIL), old share kept  ✓")
 
 	fmt.Println("Protocol linked unpair before reshare is refused flow test passed.")
+}
+
+// runReplicaCopyWithoutRosterRefused: a replica destination's library refuses
+// a copy that carries helpers but no roster, and writes nothing. The copy
+// here is a catch-up served by a source whose channel store lists no group
+// member, so the roster it builds is empty while its helpers are still
+// listed — mirroring `run_replica_copy_without_roster_refused_flow` in
+// e2e-tests/rust/src/protocol.rs.
+func runReplicaCopyWithoutRosterRefused() {
+	fmt.Println("=== Protocol replica copy without a roster refused flow test ===")
+
+	const secretID uint64 = 0x5EC8
+	const sourceReplicaID uint64 = 0x7373
+	source := newReplicaPeer("source", "https://rosterless-source.example.com", secretID, sourceReplicaID, 2)
+	helperA := newPeer("helper-a", "https://rosterless-helper-a.example.com", 2)
+	helperB := newPeer("helper-b", "https://rosterless-helper-b.example.com", 2)
+	destination := newReplicaPeer("destination", "https://rosterless-destination.example.com", secretID, 0x7474, 2)
+	all := []*peer{source, helperA, helperB, destination}
+	for _, p := range all {
+		defer p.proto.Close()
+	}
+
+	pairPeers(source, helperA, 4441)
+	pairPeers(source, helperB, 4442)
+	replicaChannel := pairReplicaHandshake(source, destination, 4443)
+	// The source confirms first, so its publish reaches the destination while
+	// the destination still shows the code and is ignored there.
+	destinationFp, err := destination.proto.GetFingerprint(replicaChannel)
+	must(err, "destination.GetFingerprint")
+	must(source.proto.VerifyFingerprint(replicaChannel, destinationFp), "the source must accept the matching fingerprint")
+	publishAfterConfirming(source)
+	pumpMany(all)
+
+	latest, ok, err := source.userSecrets.LoadLatest(secretID)
+	must(err, "source.userSecrets.LoadLatest")
+	assertTrue(ok, "the source must hold a snapshot")
+	version := latest.Version
+
+	sourceFp, err := source.proto.GetFingerprint(replicaChannel)
+	must(err, "source.GetFingerprint")
+	must(destination.proto.VerifyFingerprint(replicaChannel, sourceFp), "the destination must accept the matching fingerprint")
+	source.channelStore.listNoReplicas = true
+	_, err = destination.proto.Start(protocol.FlowKindReplicaDiscovery, nil)
+	must(err, "destination.Start(ReplicaDiscovery)")
+	events := pump(destination, source)
+	source.channelStore.listNoReplicas = false
+
+	var refused []protocol.Event
+	for _, ev := range events {
+		switch ev.Type {
+		case protocol.EventTypeReplicaSecretRefused:
+			refused = append(refused, ev)
+		case protocol.EventTypeReplicaSecretInstalled, protocol.EventTypeReplicaSecretReceived:
+			fail("a refused copy must not be installed, got %s", ev.Type)
+		}
+	}
+	assertTrue(len(refused) == 1 &&
+		refused[0].FromReplicaID == sourceReplicaID &&
+		refused[0].SecretID == secretID &&
+		refused[0].Version != nil && *refused[0].Version == version &&
+		refused[0].Status == derecpb.StatusEnum_FORMAT_ERROR &&
+		refused[0].Memo == "a copy without a roster must carry no helper, secret or share",
+		"the destination must refuse the copy once, got %+v", events)
+	_, held, err := destination.userSecrets.LoadLatest(secretID)
+	must(err, "destination.userSecrets.LoadLatest")
+	assertTrue(!held, "a refused copy must write no snapshot")
+	helpers, err := destination.channelStore.ListHelpers(secretID, protocol.HelperFilter{})
+	must(err, "destination.channelStore.ListHelpers")
+	assertTrue(len(helpers) == 0, "a refused copy must write no helper channel, got %d", len(helpers))
+	fmt.Println("  [destination] catch-up with helpers and no roster → ReplicaSecretRefused(status=FORMAT_ERROR), nothing written  ✓")
+
+	fmt.Println("Protocol replica copy without a roster refused flow test passed.")
 }
 
 // pumpManyRefusingUnpair is pumpMany where refuser's app rejects every

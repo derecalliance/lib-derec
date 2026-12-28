@@ -112,6 +112,7 @@ internal static class Protocol
         RunRestoreKeepsHelperDutiesTest();
         RunRestoreOnRecoveryChannelsTest();
         RunLinkedUnpairBeforeReshareIsRefusedTest();
+        RunReplicaCopyWithoutRosterRefusedTest();
         RunRestoreUnpairRejectedDropsChannelTest();
         RunAbandonedReplicaPairingTest();
         RunReplicaPairingWithTheSameIdTest();
@@ -3614,6 +3615,77 @@ internal static class Protocol
         Console.WriteLine("  a linked unpair before the reshare → UnpairRejected(FAIL), old share kept  ✓");
 
         Console.WriteLine("Orchestrator linked unpair before reshare is refused test passed.\n");
+    }
+
+    /// <summary>
+    /// A replica destination's library refuses a copy that carries helpers
+    /// but no roster: it reports <see cref="ReplicaSecretRefusedEvent"/> and
+    /// writes nothing. The copy here is a catch-up served by a source whose
+    /// channel store lists no group member, so the roster it builds is empty
+    /// while its helpers are still listed.
+    /// Mirrors <c>run_replica_copy_without_roster_refused_flow</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunReplicaCopyWithoutRosterRefusedTest()
+    {
+        Console.WriteLine("=== Orchestrator replica copy without a roster refused test ===");
+
+        const ulong secretId = 0x5EC8UL;
+        const ulong sourceReplicaId = 0x7B7BUL;
+        const string sourceUri = "https://rosterless-source.example.com";
+        const string helperAUri = "https://rosterless-helper-a.example.com";
+        const string helperBUri = "https://rosterless-helper-b.example.com";
+        const string destinationUri = "https://rosterless-destination.example.com";
+        using var source = MakeNode("Source", sourceUri,
+            new NodeOptions(ReplicaId: sourceReplicaId, SecretId: secretId));
+        using var helperA = MakeNode("HelperA", helperAUri, new NodeOptions(SecretId: secretId));
+        using var helperB = MakeNode("HelperB", helperBUri, new NodeOptions(SecretId: secretId));
+        using var destination = MakeNode("Destination", destinationUri,
+            new NodeOptions(ReplicaId: 0x7C7CUL, SecretId: secretId));
+        DoOrchestratorPair(helperA, helperA.Transport, source, source.Transport, 4441UL);
+        DoOrchestratorPair(helperB, helperB.Transport, source, source.Transport, 4442UL);
+
+        ulong group = PairReplicaHandshake(source, destination, 4443UL);
+        // The source confirms first, so its publish reaches the destination
+        // while the destination still shows the code and is ignored there.
+        string destinationFp = destination.Protocol.GetFingerprintAsync(group).GetAwaiter().GetResult();
+        source.Protocol.VerifyFingerprintAsync(group, destinationFp).GetAwaiter().GetResult();
+        PublishAfterConfirming(source);
+        PumpAll(new[] { (source, sourceUri), (helperA, helperAUri), (helperB, helperBUri), (destination, destinationUri) });
+
+        uint version = source.UserSecretStore.LoadLatest(secretId)?.Version
+            ?? throw new InvalidOperationException("the source must hold a snapshot");
+
+        string sourceFp = source.Protocol.GetFingerprintAsync(group).GetAwaiter().GetResult();
+        destination.Protocol.VerifyFingerprintAsync(group, sourceFp).GetAwaiter().GetResult();
+        source.ChannelStore.ListNoReplicas = true;
+        destination.Protocol.StartAsync(FlowKind.ReplicaDiscovery, new ReplicaDiscoveryParams())
+            .GetAwaiter().GetResult();
+        var events = PumpAll(new[] { (destination, destinationUri), (source, sourceUri) });
+        source.ChannelStore.ListNoReplicas = false;
+
+        var refused = events.OfType<ReplicaSecretRefusedEvent>().ToList();
+        if (refused.Count != 1
+            || refused[0].FromReplicaId != sourceReplicaId
+            || refused[0].SecretId != secretId
+            || refused[0].Version != version
+            || refused[0].Status != Org.Derecalliance.Derec.Protobuf.StatusEnum.FormatError
+            || refused[0].Memo != "a copy without a roster must carry no helper, secret or share")
+        {
+            throw new InvalidOperationException(
+                "the destination must refuse the copy once, got ["
+                + string.Join(", ", events.Select(e => e.ToString())) + "]");
+        }
+        if (events.Any(e => e is ReplicaSecretInstalledEvent or ReplicaSecretReceivedEvent))
+            throw new InvalidOperationException("a refused copy must not be installed");
+        if (destination.UserSecretStore.LoadLatest(secretId) is not null)
+            throw new InvalidOperationException("a refused copy must write no snapshot");
+        if (destination.ChannelStore.ListHelpers(secretId, HelperFilter.Any).Any())
+            throw new InvalidOperationException("a refused copy must write no helper channel");
+        Console.WriteLine(
+            "  [destination] catch-up with helpers and no roster → ReplicaSecretRefused(status=FORMAT_ERROR), nothing written  ✓");
+
+        Console.WriteLine("Orchestrator replica copy without a roster refused test passed.\n");
     }
 
     /// <summary>

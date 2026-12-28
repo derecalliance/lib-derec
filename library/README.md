@@ -1725,7 +1725,8 @@ A member checks the whole of an incoming copy before writing any of it, so a
 copy is applied in full or not at all. One that does not decode or is not
 self-consistent (a share map naming a helper the roster does not list, a
 version or group key that disagrees with the request, a malformed key, id or
-role, a version of `u32::MAX` that nothing could follow) is refused with
+role, a version of `u32::MAX` that nothing could follow, a copy that names
+no replica group yet carries helpers, user secrets or shares) is refused with
 `FORMAT_ERROR`; one whose share map carries a share that
 does not verify against its commitment, with `VERIFICATION_FAILED`. The
 receiving member emits

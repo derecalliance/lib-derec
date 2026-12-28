@@ -29,6 +29,12 @@ internal sealed class InMemoryChannelStore : IChannelStore
     /// </summary>
     public bool ListHelpersTwice { get; set; }
 
+    /// <summary>
+    /// When set, <see cref="ListReplicas"/> returns no row, the shape of a
+    /// store that lost the group's member rows.
+    /// </summary>
+    public bool ListNoReplicas { get; set; }
+
     public ChannelRecord? Load(ulong secretId, ulong channelId, ulong replicaId)
     {
         if (replicaId == 0)
@@ -75,11 +81,14 @@ internal sealed class InMemoryChannelStore : IChannelStore
         return ListHelpersTwice ? rows.Concat(rows).ToList() : rows;
     }
 
-    public IEnumerable<ReplicaMember> ListReplicas(ulong secretId, ReplicaFilter filter) =>
-        _members
+    public IEnumerable<ReplicaMember> ListReplicas(ulong secretId, ReplicaFilter filter)
+    {
+        if (ListNoReplicas) return Enumerable.Empty<ReplicaMember>();
+        return _members
             .Where(kv => kv.Key.Item1 == secretId)
             .Select(kv => kv.Value)
             .Where(m => filter.Matches(m.ReplicaId, m.Status, m.Role));
+    }
 
     public void LinkChannel(ulong secretId, ulong a, ulong b)
     {
