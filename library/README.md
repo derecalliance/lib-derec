@@ -884,6 +884,15 @@ pairing secret after it, is not an error either: `process` returns
 `PairingCompleted` followed by `RequestFailed { action_kind: Pairing,
 responded: true }`.
 
+A helper answers an accepted unpair with `Ok` before it deletes the
+channel's shares, keys and record, so a failed deletion is not an error
+either: the call returns `Unpaired` followed by `RequestFailed {
+action_kind: Unpair, responded: true }`. The channel and its key outlive the
+failure, so processing the same request bytes again finishes the deletion
+and answers `Ok` once more. The owner has dropped the channel by then, so its
+`process` fails on that answer with an unknown-channel error the application
+can discard.
+
 ### Failed requests
 
 Every request that arrives on an authenticated channel gets exactly one
@@ -979,6 +988,19 @@ of who sent it, and replying would make this device a decryption oracle), an
 expired message (older than the `inbound_message` window, which is the
 library's replay bound), a message ignored as `MessageIgnored`, a
 response, the pairing handshake, or a replica-group removal notice.
+
+### Store availability
+
+The application owns every store, and the library assumes the stores it was
+built with work while it processes messages. A flow that stores or deletes
+part of its state and then hits a store error reports the error (see
+[Failed requests](#failed-requests)); finishing it is the application's
+part, usually by processing the same message again. Before maintenance that
+makes a store unavailable or rewrites it (a migration, a backup that locks
+it, a restore), stop handing messages to the library and resume once the
+store is back, as with any other service in maintenance mode. A message that
+arrives meanwhile is kept by the transport or the application and processed
+afterwards; it stays valid within the `inbound_message` window.
 
 ### Channel roles
 
@@ -3092,6 +3114,15 @@ channel. `UnpairRejected` is reported and `Unpaired` follows, so the
 teardown never depends on the helper's answer. `Unpaired`'s `acknowledged`
 is `true` when the helper confirmed, and `false` when the window elapsed or
 the helper refused.
+
+A helper's `Ok` is its word that it deleted the channel's state, not a
+proof: no remote deletion can be verified, and a helper that answers `Ok`
+could still keep a copy. The protocol does not depend on it. The owner drops
+the channel whether or not the helper confirms, and the republish below
+moves the remaining helpers to a new version, so a share the removed helper
+kept belongs to a version the others stop holding once it is confirmed. The helper answers before it
+deletes; a deletion that fails on its side is reported to its application
+(see [When `process` fails](#when-process-fails)).
 
 `UnpairAck::NotRequired` drops local state immediately on `start(Unpair)`.
 The peer still answers, and since the channel is gone, `process` fails on

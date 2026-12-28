@@ -222,6 +222,14 @@ pub(in crate::protocol) async fn send_request<S: StoreSet>(
     feature = "logging",
     tracing::instrument(skip_all, fields(trace_id = exchange.trace_id, channel_id = exchange.channel_id.0))
 )]
+/// Answer an accepted unpair request with `Ok`, then drop the named
+/// channel's state.
+///
+/// The answer goes first: the owner drops its side whether or not it is
+/// acknowledged, and an `Ok` is the helper's word that it deletes, which the
+/// owner cannot verify either way. A removal that fails after the answer is
+/// reported as a failure that was already answered; the store must be
+/// available while messages are processed.
 pub(in crate::protocol) async fn accept<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
@@ -258,7 +266,9 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
 
     // The acknowledgement is out, so the peer may already have dropped its
     // side: the local state goes too, and a failure from here on is
-    // reported after `Unpaired`, never answered a second time.
+    // reported after `Unpaired`, never answered a second time. The channel
+    // and its key outlive a failed removal, so processing the same request
+    // again finishes it.
     let dropped = drop_channels_state(stores, local, &[unpaired]).await;
 
     #[cfg(feature = "logging")]

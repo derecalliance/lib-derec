@@ -368,6 +368,10 @@ class InMemoryShareStore implements ShareStore {
   }
 
   async removeChannel(secretId: string, channelId: string): Promise<void> {
+    if (this.failNextRemoveChannel) {
+      this.failNextRemoveChannel = false;
+      throw new Error("share store unavailable");
+    }
     this.data.delete(this.key(secretId, channelId));
   }
 
@@ -394,6 +398,8 @@ class InMemoryShareStore implements ShareStore {
   refuseVerifications = false;
   /** Fail every save with a plain error, the way an unavailable backend would. */
   failSaves = false;
+  /** Fail the next `removeChannel` with a plain error, once. */
+  failNextRemoveChannel = false;
 
   async recordVerification(): Promise<void> {
     if (this.refuseVerifications) throw shareStoreRefusal("too_frequent");
@@ -4360,6 +4366,81 @@ async function runUnpairingFlow(): Promise<void> {
 
 
 /**
+ * A helper answers an accepted unpair with `OK` before it deletes. When the
+ * share store fails to remove the channel, the helper reports
+ * `RequestFailed(responded: true)` after `Unpaired` and keeps the channel;
+ * processing the same request again finishes the delete and answers `OK`
+ * once more, which the owner, already unpaired, can no longer open.
+ */
+async function runUnpairDeleteFailureRetryFlow(): Promise<void> {
+  console.log("=== [Protocol] Unpair delete failure retry ===\n");
+
+  const owner = makeNode("Owner", "https://owner.example.com");
+  const helperA = makeNode("HelperA", "https://helper-a.example.com", { autoAccept: { unpair: true } });
+  const helperB = makeNode("HelperB", "https://helper-b.example.com");
+  const { longTermChannelId: channelA } = await doPair(helperA, owner, 4431n, "Owner↔HelperA");
+  await doPair(helperB, owner, 4432n, "Owner↔HelperB");
+  await owner.protocol.start(FlowKind.ProtectSecret, {
+    secrets: [{ id: new Uint8Array([46]), name: "unpair retry", data: utf8Encode("payload") }],
+  });
+  await pumpAll([
+    { node: owner, uri: "https://owner.example.com" },
+    { node: helperA, uri: "https://helper-a.example.com" },
+    { node: helperB, uri: "https://helper-b.example.com" },
+  ]);
+  const helperSid = String(helperA.protocol.secretId());
+  const holdsShare = async () => (await helperA.shareStore.load(helperSid, channelA, [])).length > 0;
+  const holdsChannel = async () => (await helperA.channelStore.load(helperSid, channelA, "0")) !== null;
+  if (!(await holdsShare())) throw new Error("HelperA must hold a share before the unpair");
+
+  await owner.protocol.start(FlowKind.Unpair, { channel_id: channelA });
+  const request = drainExactlyOne(owner, "Owner");
+
+  helperA.shareStore.failNextRemoveChannel = true;
+  const first = await helperA.protocol.process(request);
+  const [unpaired, failed] = first.slice(-2);
+  if (
+    unpaired?.type !== "Unpaired" ||
+    unpaired.channel_id !== channelA ||
+    unpaired.acknowledged !== true ||
+    failed?.type !== "RequestFailed" ||
+    failed.channel_id !== channelA ||
+    failed.action_kind !== "Unpair" ||
+    failed.responded !== true ||
+    failed.error_code !== "store_error"
+  ) {
+    throw new Error(`expected Unpaired then RequestFailed(Unpair, responded, store_error), got ${JSON.stringify(first)}`);
+  }
+  if (!(await holdsShare())) throw new Error("HelperA must still hold its share after the failed delete");
+  if (!(await holdsChannel())) throw new Error("HelperA must still hold the channel after the failed delete");
+  console.log("  [HelperA] delete fails after OK → Unpaired + RequestFailed(store_error)  ✓");
+
+  const ownerEvents = await processAll(owner, drainExactlyOne(helperA, "HelperA"));
+  const ownerUnpaired = requireEvent(ownerEvents, "Unpaired", "Owner");
+  if (ownerUnpaired.channel_id !== channelA || ownerUnpaired.acknowledged !== true) {
+    throw new Error(`the owner must see the unpair acknowledged, got ${JSON.stringify(ownerUnpaired)}`);
+  }
+
+  const second = await helperA.protocol.process(request);
+  const again = requireEvent(second, "Unpaired", "HelperA");
+  if (again.channel_id !== channelA || again.acknowledged !== true) {
+    throw new Error(`processing the request again must report Unpaired, got ${JSON.stringify(again)}`);
+  }
+  if (second.some((e) => e.type === "RequestFailed")) {
+    throw new Error(`the second delete must succeed, got ${JSON.stringify(second)}`);
+  }
+  if (await holdsShare()) throw new Error("HelperA's share must be gone after the retry");
+  if (await holdsChannel()) throw new Error("HelperA's channel must be gone after the retry");
+  const lateOk = drainExactlyOne(helperA, "HelperA");
+  await expectChannelCode("the owner opening the second OK", "invalid_input", channelA, () =>
+    owner.protocol.process(lateOk),
+  );
+  console.log("  [HelperA] same request processed again → share and channel deleted  ✓");
+
+  console.log("\n✓ Unpair delete failure retry passed.\n");
+}
+
+/**
  * Asserts both halves of the `replyTo` contract: (1) with `autoReplyTo`
  * `true`, every outbound channel-mode request carries this node's own
  * transports in `request.reply_to` on the inner request body; (2) a request
@@ -7574,6 +7655,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runPairingExpiryFlow();
   await runUnconfirmedJoinerFlow();
   await runUnpairingFlow();
+  await runUnpairDeleteFailureRetryFlow();
   await runUpdateChannelInfoFlow();
   await runReplyToFlow();
   await runRestoreKeepsOneEndpointPerProtocolFlow();

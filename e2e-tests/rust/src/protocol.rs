@@ -102,6 +102,7 @@ pub async fn run_all() {
     run_pre_pair_response_with_another_commitment_flow().await;
     run_contact_on_the_group_channel_flow().await;
     run_unpairing_flow().await;
+    run_unpair_delete_failure_retry_flow().await;
     run_update_channel_info_flow().await;
     run_superseded_share_request_flow().await;
     run_reply_to_flow().await;
@@ -405,6 +406,8 @@ fn clone_secret_value(v: &SecretValue) -> SecretValue {
 /// `refuse_saves` / `refuse_verifications` make the store refuse with
 /// [`Refusal::TooFrequent`], the way an application's rate limit would.
 /// `fail_saves` makes `save` fail with a backend error instead.
+/// `fail_next_remove_channel` makes the next `remove_channel` fail with a
+/// backend error, once.
 ///
 /// `keep_version` answers `keep` when set and otherwise the version
 /// distributed before, recording every version it is asked about in
@@ -415,6 +418,7 @@ struct InMemoryShareStore {
     refuse_saves: bool,
     refuse_verifications: bool,
     fail_saves: bool,
+    fail_next_remove_channel: bool,
     removed: Vec<Vec<u32>>,
 }
 
@@ -541,6 +545,11 @@ impl DeRecShareStore for InMemoryShareStore {
         secret_id: u64,
         channel_id: ChannelId,
     ) -> ShareStoreFuture<'_, ()> {
+        if mem::take(&mut self.fail_next_remove_channel) {
+            return Box::pin(future::ready(Err(ShareStoreError::Backend(
+                "simulated backend failure".into(),
+            ))));
+        }
         let cid = channel_id.0;
         self.data
             .retain(|(c, s, _), _| !(*c == cid && *s == secret_id));
@@ -8509,6 +8518,152 @@ async fn run_unpairing_flow() {
     );
 
     println!("Protocol unpairing flow test passed.");
+}
+
+/// A helper answers an accepted unpair with `OK` before it deletes. When the
+/// share store fails to remove the channel, the helper reports
+/// `RequestFailed(responded: true)` after `Unpaired` and keeps the channel;
+/// processing the same request again finishes the delete and answers `OK`
+/// once more, which the owner, already unpaired, can no longer open.
+async fn run_unpair_delete_failure_retry_flow() {
+    println!("=== Protocol unpair delete failure retry flow ===");
+
+    let mut owner = Peer::new("owner", "https://owner.example.com");
+    let mut helper_a = Peer::with_auto_accept(
+        "helper-a",
+        "https://helper-a.example.com",
+        AutoAcceptPolicy::all(),
+    );
+    let mut helper_b = Peer::new("helper-b", "https://helper-b.example.com");
+    let channel_a = pair(&mut owner, &mut helper_a, ChannelId(4431)).await;
+    pair(&mut owner, &mut helper_b, ChannelId(4432)).await;
+    start_protect_round(&mut owner, 1).await;
+    pump_many(&mut [&mut owner, &mut helper_a, &mut helper_b]).await;
+    assert!(
+        !held_versions(&helper_a, channel_a).await.is_empty(),
+        "helper-a holds a share before the unpair"
+    );
+
+    owner
+        .protocol
+        .start(DeRecFlow::Unpair {
+            channel_id: channel_a,
+            memo: None,
+            linked_channel_id: None,
+        })
+        .await
+        .expect("owner start(Unpair) failed");
+    let outbound = owner.drain();
+    assert_eq!(outbound.len(), 1, "the owner sends one unpair request");
+    let request = outbound[0].1.clone();
+
+    helper_a.protocol.share_store.fail_next_remove_channel = true;
+    let first = helper_a
+        .protocol
+        .process(&request)
+        .await
+        .expect("a failed delete after the OK must not fail process");
+    assert!(
+        matches!(
+            first.as_slice(),
+            [
+                ..,
+                DeRecEvent::Unpaired { channel_id: u, acknowledged: true },
+                DeRecEvent::RequestFailed {
+                    channel_id: f,
+                    action_kind: PendingActionKind::Unpair,
+                    responded: true,
+                    error_code,
+                    ..
+                },
+            ] if *u == channel_a && *f == channel_a && error_code == "store_error"
+        ),
+        "expected Unpaired then RequestFailed(Unpair, responded, store_error), got {first:?}"
+    );
+    assert!(
+        !held_versions(&helper_a, channel_a).await.is_empty(),
+        "helper-a still holds its share after the failed delete"
+    );
+    let helper_sid = helper_a.protocol.secret_id();
+    assert!(
+        helper_a
+            .protocol
+            .channel_store
+            .load(
+                helper_sid,
+                ChannelQuery::Helper {
+                    channel_id: channel_a
+                }
+            )
+            .await
+            .expect("helper channel_store.load failed")
+            .is_some(),
+        "helper-a still holds the channel after the failed delete"
+    );
+    println!("  [helper-a] delete fails after OK → Unpaired + RequestFailed(store_error)  ✓");
+
+    let replies = helper_a.drain();
+    assert_eq!(replies.len(), 1, "helper-a answers the first request once");
+    let owner_events = deliver(&mut owner, &replies[0].1).await;
+    assert!(
+        owner_events.iter().any(|e| matches!(
+            e,
+            DeRecEvent::Unpaired { channel_id, acknowledged: true } if *channel_id == channel_a
+        )),
+        "the owner sees the unpair acknowledged, got {owner_events:?}"
+    );
+
+    let second = helper_a
+        .protocol
+        .process(&request)
+        .await
+        .expect("processing the same request again must succeed");
+    assert!(
+        second.iter().any(|e| matches!(
+            e,
+            DeRecEvent::Unpaired { channel_id, acknowledged: true } if *channel_id == channel_a
+        )),
+        "processing the request again reports Unpaired, got {second:?}"
+    );
+    assert!(
+        !second
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::RequestFailed { .. })),
+        "the second delete succeeds, got {second:?}"
+    );
+    assert!(
+        held_versions(&helper_a, channel_a).await.is_empty(),
+        "helper-a's share is gone after the retry"
+    );
+    assert!(
+        helper_a
+            .protocol
+            .channel_store
+            .load(
+                helper_sid,
+                ChannelQuery::Helper {
+                    channel_id: channel_a
+                }
+            )
+            .await
+            .expect("helper channel_store.load failed")
+            .is_none(),
+        "helper-a's channel is gone after the retry"
+    );
+    let replies = helper_a.drain();
+    assert_eq!(
+        replies.len(),
+        1,
+        "helper-a answers the retried request again"
+    );
+    let late = owner.protocol.process(&replies[0].1).await;
+    assert!(
+        matches!(&late, Err(err) if err.channel_id == Some(channel_a)),
+        "the owner no longer holds the channel's key, so the second OK is refused, got {late:?}"
+    );
+    println!("  [helper-a] same request processed again → share and channel deleted  ✓");
+
+    println!("Protocol unpair delete failure retry flow test passed.");
 }
 
 /// Drives a full `UpdateChannelInfo` round-trip: Owner mutates local state via

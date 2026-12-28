@@ -221,8 +221,16 @@ internal sealed class InMemoryShareStore : IShareStore
             Save(secretId, channelId, share);
     }
 
+    /// <summary>Fail the next <see cref="RemoveChannel"/>, once.</summary>
+    public bool FailNextRemoveChannel { get; set; }
+
     public void RemoveChannel(ulong secretId, ulong channelId)
     {
+        if (FailNextRemoveChannel)
+        {
+            FailNextRemoveChannel = false;
+            throw new InvalidOperationException("share backend unavailable");
+        }
         var keys = _data.Keys
             .Where(k => k.Item1 == secretId && k.Item2 == channelId)
             .ToList();

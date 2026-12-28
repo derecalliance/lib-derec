@@ -876,15 +876,24 @@ pub enum DeRecEvent {
     ///   refused the unpair of a recovery channel torn down by
     ///   [`crate::protocol::DeRecProtocol::restore`], right after
     ///   [`Self::UnpairRejected`]. Only case (b) is `acknowledged`.
-    /// - Responder: emitted by [`crate::protocol::DeRecProtocol::accept`] after the
-    ///   channel/share/secret state for the requesting peer has been removed,
-    ///   having answered `Ok`, so always `acknowledged`.
+    /// - Responder: emitted by [`crate::protocol::DeRecProtocol::accept`] once
+    ///   it has answered `Ok` and removed the channel/share/secret state for
+    ///   the requesting peer, so always `acknowledged`. The answer goes out
+    ///   before the removal; a removal that fails is reported right after,
+    ///   as a [`Self::RequestFailed`] with `responded: true`, and processing
+    ///   the same request again finishes it.
     Unpaired {
         channel_id: ChannelId,
         /// Whether both sides agreed to the unpair: the peer answered `Ok`
         /// on the initiator, or this device answered `Ok` on the responder.
         /// `false` when no acknowledgement was asked for, when it timed out,
         /// or when the peer refused a restore's teardown.
+        ///
+        /// On the initiator, `true` is the peer's word that it deleted the
+        /// channel's state, not a proof: a remote deletion cannot be
+        /// verified. The channel is dropped locally either way, and the
+        /// sharing round that follows an unpair leaves any share the peer
+        /// kept on a version the other helpers no longer hold.
         acknowledged: bool,
     },
 

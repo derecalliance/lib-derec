@@ -122,6 +122,7 @@ internal static class Protocol
         RunPairingExpiryTest();
         RunUnconfirmedJoinerTest();
         RunOrchestratorUnpairingFlowTest();
+        RunUnpairDeleteFailureRetryTest();
         RunOrchestratorUpdateChannelInfoFlowTest();
         RunOrchestratorReplyToFlowTest();
         RunRestoreKeepsOneEndpointPerProtocolTest();
@@ -5672,6 +5673,89 @@ internal static class Protocol
 
         Console.WriteLine($"  unpair channel_id={rekeyedId} → Unpaired on both sides + channel records dropped  ✓");
         Console.WriteLine("Orchestrator unpair flow test passed.");
+    }
+
+    /// <summary>
+    /// A helper answers an accepted unpair with <c>OK</c> before it deletes.
+    /// When the share store fails to remove the channel, the helper reports
+    /// <see cref="RequestFailedEvent"/> (responded) after
+    /// <see cref="UnpairedEvent"/> and keeps the channel; processing the same
+    /// request again finishes the delete and answers <c>OK</c> once more,
+    /// which the owner, already unpaired, can no longer open.
+    /// </summary>
+    private static void RunUnpairDeleteFailureRetryTest()
+    {
+        Console.WriteLine("=== Unpair delete failure retry test ===");
+
+        const ulong secretId = 0x4430UL;
+        using var owner = MakeNode("Owner", "https://owner.example.com", new NodeOptions(SecretId: secretId));
+        using var helperA = MakeNode("HelperA", "https://helper-a.example.com",
+            new NodeOptions(SecretId: secretId, AutoAccept: new AutoAcceptPolicy { Unpair = true }));
+        using var helperB = MakeNode("HelperB", "https://helper-b.example.com", new NodeOptions(SecretId: secretId));
+        ulong channelA = DoOrchestratorPair(helperA, helperA.Transport, owner, owner.Transport, 4431UL);
+        DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 4432UL);
+        owner.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+        {
+            Secrets = new[]
+            {
+                new UserSecret { Id = new byte[] { 46 }, Name = "unpair retry", Data = Encoding.UTF8.GetBytes("payload") },
+            },
+        }).GetAwaiter().GetResult();
+        PumpAll(new[]
+        {
+            (owner, "https://owner.example.com"),
+            (helperA, "https://helper-a.example.com"),
+            (helperB, "https://helper-b.example.com"),
+        });
+        ulong helperSid = helperA.Protocol.SecretId;
+        bool HoldsShare() => helperA.ShareStore.Load(helperSid, channelA, Array.Empty<uint>()).Any();
+        bool HoldsChannel() => helperA.ChannelStore.Load(helperSid, channelA, 0) is not null;
+        if (!HoldsShare())
+            throw new InvalidOperationException("HelperA must hold a share before the unpair");
+
+        owner.Protocol.StartAsync(FlowKind.Unpair, new UnpairParams { ChannelId = channelA }).GetAwaiter().GetResult();
+        byte[] request = owner.Transport.DrainOne();
+
+        helperA.ShareStore.FailNextRemoveChannel = true;
+        var first = helperA.Protocol.ProcessAsync(request).GetAwaiter().GetResult().ToList();
+        if (first.Count < 2
+            || first[^2] is not UnpairedEvent { Acknowledged: true } unpaired || unpaired.ChannelId != channelA
+            || first[^1] is not RequestFailedEvent failed || failed.ChannelId != channelA
+            || failed.ActionKind != PendingActionKind.Unpair || !failed.Responded
+            || failed.ErrorCode != "store_error")
+            throw new InvalidOperationException(
+                $"expected Unpaired then RequestFailed(Unpair, responded, store_error); got [{string.Join(", ", first)}]");
+        if (!HoldsShare())
+            throw new InvalidOperationException("HelperA must still hold its share after the failed delete");
+        if (!HoldsChannel())
+            throw new InvalidOperationException("HelperA must still hold the channel after the failed delete");
+        Console.WriteLine("  [HelperA] delete fails after OK → Unpaired + RequestFailed(store_error)  ✓");
+
+        var ownerEvents = owner.Protocol.ProcessAndAcceptAllAsync(helperA.Transport.DrainOne()).GetAwaiter().GetResult();
+        if (!ownerEvents.OfType<UnpairedEvent>().Any(e => e.ChannelId == channelA && e.Acknowledged))
+            throw new InvalidOperationException(
+                $"the owner must see the unpair acknowledged; got [{string.Join(", ", ownerEvents)}]");
+
+        var second = helperA.Protocol.ProcessAsync(request).GetAwaiter().GetResult().ToList();
+        if (!second.OfType<UnpairedEvent>().Any(e => e.ChannelId == channelA && e.Acknowledged))
+            throw new InvalidOperationException(
+                $"processing the request again must report Unpaired; got [{string.Join(", ", second)}]");
+        if (second.OfType<RequestFailedEvent>().Any())
+            throw new InvalidOperationException($"the second delete must succeed; got [{string.Join(", ", second)}]");
+        if (HoldsShare())
+            throw new InvalidOperationException("HelperA's share must be gone after the retry");
+        if (HoldsChannel())
+            throw new InvalidOperationException("HelperA's channel must be gone after the retry");
+        byte[] lateOk = helperA.Transport.DrainOne();
+        try
+        {
+            owner.Protocol.ProcessAsync(lateOk).GetAwaiter().GetResult();
+            throw new InvalidOperationException("the owner no longer holds the channel's key, so the second OK must be refused");
+        }
+        catch (DeRecException e) when (e.Code == DeRecCode.InvalidInput && e.ChannelId == channelA) { }
+        Console.WriteLine("  [HelperA] same request processed again → share and channel deleted  ✓");
+
+        Console.WriteLine("Unpair delete failure retry test passed.\n");
     }
 
     private static readonly string[] ReservedInfoKeys =

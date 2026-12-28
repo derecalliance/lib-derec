@@ -380,6 +380,46 @@ fn a_repeated_linked_unpair_is_answered_ok() {
     });
 }
 
+/// The helper answers `OK` before it deletes. When the delete fails, the
+/// helper application is told after `Unpaired`, and processing the same
+/// request again finishes the delete and answers `OK` once more.
+#[test]
+fn a_failed_delete_after_the_ok_is_finished_by_processing_the_request_again() {
+    run_async(async {
+        let mut rig = helper_rig(true).await;
+        *rig.shares.fail_remove_channel.lock().unwrap() = true;
+        let request = unpair_request(NEW, &NEW_KEY, NEW.0, None);
+
+        let first = rig.protocol.process(&request).await.expect("processed");
+
+        assert_eq!(unpaired(&first), vec![NEW]);
+        assert!(first.iter().any(|e| matches!(
+            e,
+            DeRecEvent::RequestFailed { channel_id, responded: true, error_code, .. }
+                if *channel_id == NEW && error_code == "store_error"
+        )));
+        let (_, response) = sent_response(&rig.transport, &NEW_KEY);
+        assert_eq!(status_of(&response), StatusEnum::Ok as i32);
+        assert!(holds_share(&rig, NEW));
+        assert!(holds_key(&rig, NEW));
+        assert!(holds_channel(&rig, NEW));
+
+        let events = rig
+            .protocol
+            .process(&request)
+            .await
+            .expect("processed again");
+
+        assert_eq!(unpaired(&events), vec![NEW]);
+        assert!(!holds_share(&rig, NEW));
+        assert!(!holds_key(&rig, NEW));
+        assert!(!holds_channel(&rig, NEW));
+        assert_eq!(rig.transport.sent_envelopes().len(), 2);
+        let (_, response) = sent_response(&rig.transport, &NEW_KEY);
+        assert_eq!(status_of(&response), StatusEnum::Ok as i32);
+    });
+}
+
 /// A peer before 1.0 has no channel field, so `0` means the channel the
 /// request travels on: the ordinary unpair of it.
 #[test]

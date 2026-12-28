@@ -32,6 +32,7 @@ use prost::Message;
 use std::collections::HashMap;
 use std::future;
 use std::future::Future;
+use std::mem;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Builder;
 
@@ -339,6 +340,9 @@ pub(crate) struct InMemShareStore {
     /// When set, every [`DeRecShareStore::load_many`] fails with a backend
     /// error.
     pub(crate) fail_load_many: Arc<Mutex<bool>>,
+    /// When set, the next [`DeRecShareStore::remove_channel`] fails with a
+    /// backend error and clears the switch.
+    pub(crate) fail_remove_channel: Arc<Mutex<bool>>,
 }
 
 impl InMemShareStore {
@@ -420,6 +424,11 @@ impl DeRecShareStore for InMemShareStore {
         Box::pin(future::ready(Ok(())))
     }
     fn remove_channel(&mut self, sid: u64, cid: ChannelId) -> ShareStoreFuture<'_, ()> {
+        if mem::take(&mut *self.fail_remove_channel.lock().unwrap()) {
+            return Box::pin(future::ready(Err(ShareStoreError::Backend(
+                "share store backend unavailable".into(),
+            ))));
+        }
         self.data
             .lock()
             .unwrap()

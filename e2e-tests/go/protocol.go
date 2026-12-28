@@ -299,6 +299,10 @@ type memShareStore struct {
 	// storage backend would.
 	failSaves bool
 
+	// failNextRemoveChannel fails the next RemoveChannel with a plain error,
+	// once.
+	failNextRemoveChannel bool
+
 	removeVersionsCalls []removeVersionsCall
 }
 
@@ -417,6 +421,10 @@ func (s *memShareStore) SaveMany(secretID uint64, entries []protocol.ShareEntry)
 func (s *memShareStore) RemoveChannel(secretID, channelID uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.failNextRemoveChannel {
+		s.failNextRemoveChannel = false
+		return errors.New("share backend unavailable")
+	}
 	for k := range s.data {
 		if k.channelID == channelID && k.secretID == secretID {
 			delete(s.data, k)
@@ -5480,6 +5488,96 @@ func runUnpairing() {
 	fmt.Println("  helper Start(Unpair) → CodeRoleMismatch  ✓")
 
 	fmt.Println("Protocol unpairing test passed.")
+}
+
+// runUnpairDeleteFailureRetry: a helper answers an accepted unpair with OK
+// before it deletes. When the share store fails to remove the channel, the
+// helper reports RequestFailed(responded) after Unpaired and keeps the
+// channel; processing the same request again finishes the delete and answers
+// OK once more, which the owner, already unpaired, can no longer open.
+func runUnpairDeleteFailureRetry() {
+	fmt.Println("=== Protocol unpair delete failure retry test ===")
+
+	owner := newPeer("owner", "https://owner-unpair-retry.example.com", 2)
+	helperA, err := newPeerWithConfig("helper-a", "https://helper-a-unpair-retry.example.com", protocol.Config{
+		DeRecProtocolConfig: protocol.DeRecProtocolConfig{
+			Threshold:  proto.Uint32(2),
+			AutoAccept: &protocol.AutoAcceptPolicy{Unpair: true},
+		},
+	})
+	must(err, "protocol.New(helper-a, auto-accept unpair)")
+	helperB := newPeer("helper-b", "https://helper-b-unpair-retry.example.com", 2)
+	defer owner.proto.Close()
+	defer helperA.proto.Close()
+	defer helperB.proto.Close()
+	channelA := pairPeers(owner, helperA, 4431)
+	pairPeers(owner, helperB, 4432)
+	_, err = owner.proto.Start(protocol.FlowKindProtectSecret, protocol.ProtectSecretParams{
+		Secrets: []protocol.UserSecret{{ID: []byte{46}, Name: "unpair retry", Data: []byte("payload")}},
+	})
+	must(err, "owner.Start(ProtectSecret)")
+	pumpMany([]*peer{owner, helperA, helperB})
+	holdsShare := func() bool {
+		shares, err := helperA.shareStore.Load(protocolSecretID, channelA, nil)
+		must(err, "helper-a share load")
+		return len(shares) > 0
+	}
+	assertTrue(holdsShare(), "helper-a must hold a share before the unpair")
+
+	_, err = owner.proto.Start(protocol.FlowKindUnpair, protocol.UnpairParams{ChannelID: channelA})
+	must(err, "owner.Start(Unpair)")
+	outbound := owner.drain()
+	assertTrue(len(outbound) == 1, "the owner must send one unpair request, sent %d", len(outbound))
+	request := outbound[0].message
+
+	helperA.shareStore.mu.Lock()
+	helperA.shareStore.failNextRemoveChannel = true
+	helperA.shareStore.mu.Unlock()
+	first, err := helperA.proto.Process(request)
+	must(err, "a failed delete after the OK must not fail Process")
+	n := len(first)
+	assertTrue(n >= 2 &&
+		first[n-2].Type == protocol.EventTypeUnpaired && first[n-2].ChannelID == channelA && first[n-2].Acknowledged &&
+		first[n-1].Type == protocol.EventTypeRequestFailed && first[n-1].ChannelID == channelA &&
+		first[n-1].ActionKind == protocol.ActionKindUnpair && first[n-1].Responded &&
+		first[n-1].ErrorCode == "store_error",
+		"expected Unpaired then RequestFailed(Unpair, responded, store_error), got %+v", first)
+	assertTrue(holdsShare(), "helper-a must still hold its share after the failed delete")
+	assertTrue(hasChannelRecord(helperA, channelA, 0), "helper-a must still hold the channel after the failed delete")
+	fmt.Println("  [helper-a] delete fails after OK → Unpaired + RequestFailed(store_error)  ✓")
+
+	replies := helperA.drain()
+	assertTrue(len(replies) == 1, "helper-a must answer the first request once, sent %d", len(replies))
+	ownerAcked := false
+	for _, ev := range deliver(owner, replies[0].message) {
+		if ev.Type == protocol.EventTypeUnpaired && ev.ChannelID == channelA && ev.Acknowledged {
+			ownerAcked = true
+		}
+	}
+	assertTrue(ownerAcked, "the owner must see the unpair acknowledged")
+
+	second, err := helperA.proto.Process(request)
+	must(err, "processing the same request again")
+	unpairedAgain := false
+	for _, ev := range second {
+		assertTrue(ev.Type != protocol.EventTypeRequestFailed, "the second delete must succeed, got %+v", second)
+		if ev.Type == protocol.EventTypeUnpaired && ev.ChannelID == channelA && ev.Acknowledged {
+			unpairedAgain = true
+		}
+	}
+	assertTrue(unpairedAgain, "processing the request again must report Unpaired, got %+v", second)
+	assertTrue(!holdsShare(), "helper-a's share must be gone after the retry")
+	assertTrue(!hasChannelRecord(helperA, channelA, 0), "helper-a's channel must be gone after the retry")
+	replies = helperA.drain()
+	assertTrue(len(replies) == 1, "helper-a must answer the retried request again, sent %d", len(replies))
+	_, err = owner.proto.Process(replies[0].message)
+	var lateErr *derec.Error
+	assertTrue(errors.As(err, &lateErr) && lateErr.Code == derec.CodeInvalidInput,
+		"the owner no longer holds the channel's key, so the second OK must be refused with CodeInvalidInput, got %v", err)
+	assertChannelID(lateErr, channelA, "the refused second OK")
+	fmt.Println("  [helper-a] same request processed again → share and channel deleted  ✓")
+
+	fmt.Println("Protocol unpair delete failure retry test passed.")
 }
 
 // runUpdateChannelInfo: the owner changes its communication info and

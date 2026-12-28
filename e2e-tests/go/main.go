@@ -77,6 +77,7 @@ func main() {
 	runHelperWithoutTheVersion()
 	runCorruptedShare()
 	runUnpairing()
+	runUnpairDeleteFailureRetry()
 	runUpdateChannelInfo()
 	runReplyTo()
 	runRestoreKeepsOneEndpointPerProtocol()
