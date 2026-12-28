@@ -2190,6 +2190,61 @@ async function runWeightedHelpersStringIdFlow(): Promise<void> {
   console.log("\n✓ Weighted helpers flow (string channel ids) passed.\n");
 }
 
+/**
+ * A sharing round whose stored threshold reads below 2 never counts as met,
+ * even when every helper confirms: no round writes such a value, so its
+ * version must not become the `keepVersion` that drops older shares.
+ */
+async function runStoredRoundThresholdBelowTwoFlow(): Promise<void> {
+  console.log("=== [Protocol] Stored Round Threshold Below 2 ===\n");
+
+  const owner = makeNode("Owner", "https://owner.example.com");
+  const helper0 = makeNode("Helper0", "https://helper-0.example.com");
+  const helper1 = makeNode("Helper1", "https://helper-1.example.com");
+  await doPair(helper0, owner, 4401n, "Owner↔Helper0");
+  await doPair(helper1, owner, 4402n, "Owner↔Helper1");
+  console.log();
+
+  const protectEvents = await owner.protocol.start(FlowKind.ProtectSecret, {
+    secrets: [
+      {
+        id: new Uint8Array([44]),
+        name: "stored threshold",
+        data: new TextEncoder().encode("a round read back with threshold 0"),
+      },
+    ],
+  });
+  const version = requireEvent(protectEvents, "ProtectSecretStarted", "Owner").version;
+
+  const ownerSid = String(owner.protocol.secretId());
+  const round = (await owner.stateStore.loadAll(ownerSid, 3))
+    .map((bytes) => JSON.parse(new TextDecoder().decode(bytes)) as { version?: number; threshold?: number })
+    .find((r) => r.version === version);
+  if (!round) {
+    throw new Error(`the published version ${version} has an open round`);
+  }
+  round.threshold = 0;
+  await owner.stateStore.save(ownerSid, new TextEncoder().encode(JSON.stringify(round)));
+
+  const events = await pumpAll([
+    { node: owner, uri: "https://owner.example.com" },
+    { node: helper0, uri: "https://helper-0.example.com" },
+    { node: helper1, uri: "https://helper-1.example.com" },
+  ]);
+  const complete = events.find(
+    (e): e is Extract<DeRecEvent, { type: "SharingComplete" }> => e.type === "SharingComplete",
+  );
+  if (!complete) {
+    throw new Error(`the round completes once every helper confirms; got ${JSON.stringify(events)}`);
+  }
+  if (complete.threshold_met !== false) {
+    throw new Error("a round stored with threshold 0 must not count as met");
+  }
+  console.log("  [Owner]  a round stored with threshold 0 is not met  ✓");
+
+  console.log("\n✓ Stored round threshold below 2 passed.\n");
+}
+
 // VSS sharing requires threshold ≥ 2, so this scenario pairs the Owner with
 // TWO helpers and reconstructs the secret from both shares. Mirrors the Rust
 // `e2e-tests/rust/src/protocol.rs::run_discovery_and_recovery_flow`.
@@ -7604,6 +7659,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runSharingFlow();
   await runWeightedHelpersFlow();
   await runWeightedHelpersStringIdFlow();
+  await runStoredRoundThresholdBelowTwoFlow();
   await runStickyWeightsFlow();
   await runShareSubsharesFlow();
   await runStickyThresholdFlow();

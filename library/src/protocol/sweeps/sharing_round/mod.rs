@@ -266,6 +266,12 @@ impl<
 
     /// Whether the confirmed helpers of each of `rounds` hold at least its
     /// threshold of subshares between them, in order.
+    ///
+    /// A round is judged against the threshold it recorded. A round with none
+    /// (written before 0.0.9) is judged against the builder's. A recorded
+    /// threshold below 2 is never written by a round, which refuses to split
+    /// below 2, so such a round is not met: its version must not become the
+    /// `keepVersion` that lets the helpers drop older shares.
     async fn thresholds_met(&self, rounds: &[&SharingRoundState]) -> Result<Vec<bool>> {
         let weights = self.tracked_weights(rounds).await?;
         Ok(rounds
@@ -281,10 +287,19 @@ impl<
                             .unwrap_or(1)
                     })
                     .sum();
-                // A round written before its threshold was recorded is judged
-                // against the builder's.
-                let round_threshold = round.threshold.map_or(self.threshold as u64, u64::from);
-                confirmed_weight >= round_threshold
+                match round.threshold {
+                    Some(threshold) if threshold < 2 => {
+                        #[cfg(feature = "logging")]
+                        tracing::warn!(
+                            version = round.version,
+                            threshold,
+                            "stored sharing round threshold is below 2; the round is not met"
+                        );
+                        false
+                    }
+                    Some(threshold) => confirmed_weight >= u64::from(threshold),
+                    None => confirmed_weight >= self.threshold as u64,
+                }
             })
             .collect())
     }

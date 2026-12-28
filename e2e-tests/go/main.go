@@ -24,6 +24,7 @@ func main() {
 	runProtocol()
 	runPairingRefusal()
 	runProtocolWeightedProtectSecret()
+	runStoredRoundThresholdBelowTwo()
 	runProtocolStickyThreshold()
 	runProtocolMaxSubshares()
 	runShareStoreRefusal()

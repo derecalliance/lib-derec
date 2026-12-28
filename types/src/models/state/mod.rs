@@ -259,7 +259,8 @@ pub struct SharingRoundState {
     pub keep_version: Option<u32>,
     /// The threshold `t` this round split at, which `SharingComplete.threshold_met`
     /// is judged against. `None` on a round written before the threshold was
-    /// recorded; the builder's threshold then applies.
+    /// recorded; the builder's threshold then applies. A round never splits
+    /// below 2, so a value below 2 closes the round as not met.
     pub threshold: Option<u32>,
     /// `None` while the round is open. Once it closes, whether its confirmed
     /// Helpers held the threshold, as `SharingComplete.threshold_met`

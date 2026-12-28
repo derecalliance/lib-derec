@@ -70,6 +70,7 @@ pub async fn run_all() {
     run_discovery_and_recovery_flow().await;
     run_helper_without_the_version_flow().await;
     run_weighted_helpers_flow().await;
+    run_stored_round_threshold_below_two_flow().await;
     run_sticky_threshold_flow().await;
     run_key_rotation_flow().await;
     run_backward_compatibility_flow().await;
@@ -4269,6 +4270,73 @@ async fn run_weighted_helpers_flow() {
     );
 
     println!("Protocol weighted helpers flow test passed.");
+}
+
+/// A sharing round whose stored threshold reads below 2 never counts as met,
+/// even when every helper confirms: no round writes such a value, so its
+/// version must not become the `keepVersion` that drops older shares.
+async fn run_stored_round_threshold_below_two_flow() {
+    println!("=== Protocol stored round threshold below 2 flow test ===");
+
+    let mut owner = Peer::new("owner", "https://owner.example.com");
+    let mut helper_0 = Peer::new("helper-0", "https://helper-0.example.com");
+    let mut helper_1 = Peer::new("helper-1", "https://helper-1.example.com");
+    pair(&mut owner, &mut helper_0, ChannelId(4401)).await;
+    pair(&mut owner, &mut helper_1, ChannelId(4402)).await;
+
+    let protect_events = owner
+        .protocol
+        .start(DeRecFlow::ProtectSecret {
+            secrets: vec![UserSecret {
+                id: vec![44],
+                name: "stored threshold".to_owned(),
+                data: b"a round read back with threshold 0".to_vec(),
+            }],
+            description: None,
+            weights: HashMap::new(),
+            threshold: None,
+        })
+        .await
+        .expect("owner start(ProtectSecret) failed");
+    let version = protect_events
+        .iter()
+        .find_map(|e| match e {
+            DeRecEvent::ProtectSecretStarted { version, .. } => Some(*version),
+            _ => None,
+        })
+        .expect("the round must report the version it published");
+
+    let owner_sid = owner.protocol.secret_id();
+    let Some(StateItem::SharingRound(mut round)) = owner
+        .protocol
+        .state_store
+        .load(owner_sid, StateKey::SharingRound { version })
+        .await
+        .expect("the open round loads")
+    else {
+        panic!("the published version has an open round");
+    };
+    round.threshold = Some(0);
+    owner
+        .protocol
+        .state_store
+        .save(owner_sid, StateItem::SharingRound(round))
+        .await
+        .expect("the round saves");
+
+    let share_events = pump_many(&mut [&mut owner, &mut helper_0, &mut helper_1]).await;
+    let threshold_met = share_events
+        .iter()
+        .find_map(|e| match e {
+            DeRecEvent::SharingComplete { threshold_met, .. } => Some(*threshold_met),
+            _ => None,
+        })
+        .expect("the round completes once every helper confirms");
+    assert!(
+        !threshold_met,
+        "a round stored with threshold 0 must not count as met"
+    );
+    println!("  [owner] a round stored with threshold 0 is not met  ✓");
 }
 
 /// The threshold is sticky: each version's `t` is recorded on the owner's

@@ -1360,6 +1360,54 @@ func runProtocolWeightedProtectSecret() {
 	fmt.Println("Protocol weighted protect-secret test passed.")
 }
 
+// runStoredRoundThresholdBelowTwo checks that a sharing round whose stored
+// threshold reads below 2 never counts as met, even when every helper
+// confirms: no round writes such a value, so its version must not become the
+// keepVersion that drops older shares.
+func runStoredRoundThresholdBelowTwo() {
+	fmt.Println("=== Protocol stored round threshold below 2 test ===")
+
+	const threshold = 2
+	owner := newPeer("owner", "https://owner-round-threshold.example.com", threshold)
+	helperA := newPeer("helper-a", "https://helper-a-round-threshold.example.com", threshold)
+	helperB := newPeer("helper-b", "https://helper-b-round-threshold.example.com", threshold)
+	defer owner.proto.Close()
+	defer helperA.proto.Close()
+	defer helperB.proto.Close()
+	pairPeers(owner, helperA, 4401)
+	pairPeers(owner, helperB, 4402)
+
+	events, err := owner.proto.Start(protocol.FlowKindProtectSecret, protocol.ProtectSecretParams{
+		Secrets: []protocol.UserSecret{{ID: []byte{44}, Name: "stored threshold", Data: []byte("a round read back with threshold 0")}},
+	})
+	must(err, "owner.Start(ProtectSecret)")
+	var version *uint32
+	for _, ev := range events {
+		if ev.Type == protocol.EventTypeProtectSecretStarted && ev.Version != nil {
+			version = ev.Version
+		}
+	}
+	assertTrue(version != nil, "the round must report the version it published, got %+v", events)
+
+	round, ok, err := owner.stateStore.Load(protocolSecretID, protocol.StateKey{Kind: protocol.StateKindSharingRound, Version: version})
+	must(err, "owner.stateStore.Load(SharingRound)")
+	assertTrue(ok, "the published version %d has an open round", *version)
+	zero := uint32(0)
+	round.Threshold = &zero
+	must(owner.stateStore.Save(protocolSecretID, round), "owner.stateStore.Save(SharingRound)")
+
+	var complete *protocol.Event
+	shareEvents := pumpMany([]*peer{owner, helperA, helperB})
+	for i := range shareEvents {
+		if shareEvents[i].Type == protocol.EventTypeSharingComplete {
+			complete = &shareEvents[i]
+		}
+	}
+	assertTrue(complete != nil, "the round completes once every helper confirms, got %+v", shareEvents)
+	assertTrue(!complete.ThresholdMet, "a round stored with threshold 0 must not count as met")
+	fmt.Println("  [owner] a round stored with threshold 0 is not met  ✓")
+}
+
 // runProtocolStickyThreshold checks that the threshold is sticky: each
 // version's threshold is recorded on the owner's shares and reported by
 // ShareVerified after a later round changed it, helpers record none, and the

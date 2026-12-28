@@ -951,6 +951,38 @@ mod weighted_tally {
         });
     }
 
+    /// A stored threshold below 2 is never written by a round, so a round
+    /// carrying one is not met, however many helpers confirmed.
+    #[test]
+    fn a_round_with_a_stored_threshold_below_two_is_not_met() {
+        run_async(async {
+            for stored in [0, 1] {
+                let (mut protocol, _) = rig_with(THRESHOLD, Some(stored)).await;
+                let mut events = answers(&[A, B, C, D], &[]);
+                protocol
+                    .update_sharing_round(&mut events)
+                    .await
+                    .expect("the rounds are settled");
+                assert!(
+                    !threshold_met(&events),
+                    "stored threshold {stored}; got {events:?}"
+                );
+                let stored_round = protocol
+                    .state_store
+                    .load(SECRET_ID, StateKey::SharingRound { version: VERSION })
+                    .await
+                    .expect("the round loads");
+                assert!(
+                    matches!(
+                        stored_round,
+                        Some(StateItem::SharingRound(ref round)) if round.threshold_met == Some(false)
+                    ),
+                    "stored threshold {stored}: the round closes as not met; got {stored_round:?}"
+                );
+            }
+        });
+    }
+
     /// Completing a round reads every confirmed helper's tracking share in a
     /// single call, not one call per helper.
     #[test]

@@ -173,7 +173,9 @@ pub struct StateItemRecord {
     pub keep_version: Option<u32>,
     /// SharingRound only: the threshold the round split at. Absent on a row
     /// written before 0.0.9, or by a round with no recorded threshold; such a
-    /// round is judged against the builder's threshold.
+    /// round is judged against the builder's threshold. A round never splits
+    /// below 2, so a value below 2 means the row was altered after it was
+    /// written: that round closes as not met, whatever its Helpers answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<u32>,
     /// SharingRound only: the outcome of a closed round. Absent while the

@@ -19,6 +19,16 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed: a sharing round stored with a threshold below 2 counted as
+  met.** A round is judged against the threshold saved on its state record.
+  If the application's store returned `0` or `1` there (for instance a
+  column that turns a missing value into `0`), every round closed as
+  `threshold_met: true` after a single confirmation, and the next
+  `keepVersion` told the Helpers to drop the older versions although the
+  new one did not reach the threshold. The library never writes a
+  threshold below 2, so such a round now closes as not met: the older
+  versions stay with the Helpers and the application republishes. A
+  missing threshold is unchanged: the builder's threshold applies.
 - **Fixed: a channel record stored without a status loaded as `Paired`.**
   The library read a missing `status` on a stored helper or replica-member
   record as `Paired`, so a channel whose fingerprint the user never

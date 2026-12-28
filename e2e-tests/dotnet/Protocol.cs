@@ -76,6 +76,7 @@ internal static class Protocol
         RunStateKeyVersionTest();
         RunOrchestratorSharingRoundKeyTest();
         RunOrchestratorProtectSecretWeightTest();
+        RunStoredRoundThresholdBelowTwoTest();
         RunProtectSecretPerTargetFailureTest();
         RunShareSubsharesTest();
         RunStickyThresholdTest();
@@ -1000,6 +1001,52 @@ internal static class Protocol
         Console.WriteLine("  HelperChannelDto round-trips weight  ✓");
 
         Console.WriteLine("Orchestrator ProtectSecret weight test passed.\n");
+    }
+
+    /// <summary>
+    /// A sharing round whose stored threshold reads below 2 never counts as
+    /// met, even when every helper confirms: no round writes such a value, so
+    /// its version must not become the <c>keepVersion</c> that drops older
+    /// shares.
+    /// </summary>
+    private static void RunStoredRoundThresholdBelowTwoTest()
+    {
+        Console.WriteLine("=== Stored round threshold below 2 test ===");
+
+        const ulong secretId = 0x4400UL;
+        using var owner = MakeNode("Owner", "https://owner.example.com", new NodeOptions(SecretId: secretId));
+        using var helperA = MakeNode("HelperA", "https://helper-a.example.com", new NodeOptions(SecretId: secretId));
+        using var helperB = MakeNode("HelperB", "https://helper-b.example.com", new NodeOptions(SecretId: secretId));
+        DoOrchestratorPair(helperA, helperA.Transport, owner, owner.Transport, 4401UL);
+        DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 4402UL);
+
+        var startEvents = owner.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+        {
+            Secrets = new[]
+            {
+                new UserSecret { Id = new byte[] { 44 }, Name = "stored threshold", Data = Encoding.UTF8.GetBytes("a round read back with threshold 0") },
+            },
+        }).GetAwaiter().GetResult();
+        uint version = startEvents.OfType<ProtectSecretStartedEvent>().FirstOrDefault()?.Version
+            ?? throw new InvalidOperationException("the round must report the version it published");
+
+        var round = owner.StateStore.Load(secretId, StateKey.SharingRound(version))
+            ?? throw new InvalidOperationException($"the published version {version} has an open round");
+        owner.StateStore.Save(secretId, round with { Threshold = 0 });
+
+        var events = PumpAll(new[]
+        {
+            (owner, "https://owner.example.com"),
+            (helperA, "https://helper-a.example.com"),
+            (helperB, "https://helper-b.example.com"),
+        });
+        var complete = events.OfType<SharingCompleteEvent>().FirstOrDefault()
+            ?? throw new InvalidOperationException($"the round completes once every helper confirms; got [{string.Join(", ", events)}]");
+        if (complete.ThresholdMet)
+            throw new InvalidOperationException("a round stored with threshold 0 must not count as met");
+        Console.WriteLine("  [Owner] a round stored with threshold 0 is not met  ✓");
+
+        Console.WriteLine("Stored round threshold below 2 test passed.\n");
     }
 
     /// <summary>
