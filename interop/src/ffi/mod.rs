@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod envelope;
 pub mod error;
 pub mod error_names;
+pub(crate) mod guard;
 pub mod message_json;
 pub mod pairing;
 pub mod protocol;

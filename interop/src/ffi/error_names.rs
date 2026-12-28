@@ -11,6 +11,7 @@
 
 use std::ffi::c_char;
 
+use crate::ffi::guard::guard_or;
 use derec_library::interop_support::{Category, Code};
 
 /// Static NUL-terminated name for a `DEREC_CATEGORY_*` value.
@@ -19,8 +20,13 @@ use derec_library::interop_support::{Category, Code};
 /// static lifetime and must **not** be freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_error_category_name(category: i32) -> *const c_char {
-    let name = Category::from_i32(category).map_or("unknown\0", Category::c_name);
-    name.as_ptr() as *const c_char
+    guard_or(
+        || {
+            let name = Category::from_i32(category).map_or("unknown\0", Category::c_name);
+            name.as_ptr() as *const c_char
+        },
+        |_message| c"unknown".as_ptr(),
+    )
 }
 
 /// Static NUL-terminated name for a `DEREC_CODE_*` value.
@@ -29,8 +35,13 @@ pub extern "C" fn derec_error_category_name(category: i32) -> *const c_char {
 /// static lifetime and must **not** be freed.
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_error_code_name(code: i32) -> *const c_char {
-    let name = Code::from_i32(code).map_or("unknown\0", Code::c_name);
-    name.as_ptr() as *const c_char
+    guard_or(
+        || {
+            let name = Code::from_i32(code).map_or("unknown\0", Code::c_name);
+            name.as_ptr() as *const c_char
+        },
+        |_message| c"unknown".as_ptr(),
+    )
 }
 
 #[cfg(test)]

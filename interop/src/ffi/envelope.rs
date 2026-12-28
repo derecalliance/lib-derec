@@ -16,6 +16,7 @@ use crate::ffi::common::{DeRecBuffer, empty_buffer, vec_into_buffer};
 use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, success,
 };
+use crate::ffi::guard::guard;
 use derec_library::derec_message::{
     apply_trace_id, encrypted_payload, read_sequence, read_trace_id,
 };
@@ -27,11 +28,29 @@ pub struct ApplyTraceIdResult {
     pub wire_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for ApplyTraceIdResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            wire_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct EncryptedPayloadResult {
     pub error: DeRecError,
     /// The envelope's encrypted `message` field. Empty on error.
     pub payload: DeRecBuffer,
+}
+
+impl From<DeRecError> for EncryptedPayloadResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            payload: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -42,11 +61,23 @@ pub struct ReadTraceIdResult {
     pub trace_id: u64,
 }
 
+impl From<DeRecError> for ReadTraceIdResult {
+    fn from(error: DeRecError) -> Self {
+        Self { error, trace_id: 0 }
+    }
+}
+
 #[repr(C)]
 pub struct ReadSequenceResult {
     pub error: DeRecError,
     /// Epoch of the channel key that encrypted the payload. Zero on error.
     pub sequence: u32,
+}
+
+impl From<DeRecError> for ReadSequenceResult {
+    fn from(error: DeRecError) -> Self {
+        Self { error, sequence: 0 }
+    }
 }
 
 /// Overwrite `trace_id` on an already-produced envelope and return the
@@ -66,30 +97,32 @@ pub extern "C" fn apply_trace_id_to_envelope(
     envelope_len: usize,
     trace_id: u64,
 ) -> ApplyTraceIdResult {
-    let with_err = |error| ApplyTraceIdResult {
-        error,
-        wire_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ApplyTraceIdResult {
+            error,
+            wire_bytes: empty_buffer(),
+        };
 
-    if envelope_ptr.is_null() && envelope_len > 0 {
-        return with_err(ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"));
-    }
-    let bytes = if envelope_len == 0 {
-        &[][..]
-    } else {
-        unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
-    };
+        if envelope_ptr.is_null() && envelope_len > 0 {
+            return with_err(ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"));
+        }
+        let bytes = if envelope_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
+        };
 
-    match apply_trace_id(bytes, trace_id) {
-        Ok(out) => ApplyTraceIdResult {
-            error: success(),
-            wire_bytes: vec_into_buffer(out),
-        },
-        Err(_) => with_err(ffi_error(
-            DEREC_CODE_FFI_BAD_PROTO,
-            "failed to decode DeRecMessage envelope",
-        )),
-    }
+        match apply_trace_id(bytes, trace_id) {
+            Ok(out) => ApplyTraceIdResult {
+                error: success(),
+                wire_bytes: vec_into_buffer(out),
+            },
+            Err(_) => with_err(ffi_error(
+                DEREC_CODE_FFI_BAD_PROTO,
+                "failed to decode DeRecMessage envelope",
+            )),
+        }
+    })
 }
 
 /// Read `trace_id` off an envelope without touching the encrypted inner
@@ -104,31 +137,33 @@ pub extern "C" fn read_trace_id_from_envelope(
     envelope_ptr: *const u8,
     envelope_len: usize,
 ) -> ReadTraceIdResult {
-    if envelope_ptr.is_null() && envelope_len > 0 {
-        return ReadTraceIdResult {
-            error: ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"),
-            trace_id: 0,
+    guard(|| {
+        if envelope_ptr.is_null() && envelope_len > 0 {
+            return ReadTraceIdResult {
+                error: ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"),
+                trace_id: 0,
+            };
+        }
+        let bytes = if envelope_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
         };
-    }
-    let bytes = if envelope_len == 0 {
-        &[][..]
-    } else {
-        unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
-    };
 
-    match read_trace_id(bytes) {
-        Ok(trace_id) => ReadTraceIdResult {
-            error: success(),
-            trace_id,
-        },
-        Err(_) => ReadTraceIdResult {
-            error: ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "failed to decode DeRecMessage envelope",
-            ),
-            trace_id: 0,
-        },
-    }
+        match read_trace_id(bytes) {
+            Ok(trace_id) => ReadTraceIdResult {
+                error: success(),
+                trace_id,
+            },
+            Err(_) => ReadTraceIdResult {
+                error: ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "failed to decode DeRecMessage envelope",
+                ),
+                trace_id: 0,
+            },
+        }
+    })
 }
 
 /// Read `sequence` off an envelope without touching the encrypted inner
@@ -147,31 +182,33 @@ pub extern "C" fn read_sequence_from_envelope(
     envelope_ptr: *const u8,
     envelope_len: usize,
 ) -> ReadSequenceResult {
-    if envelope_ptr.is_null() && envelope_len > 0 {
-        return ReadSequenceResult {
-            error: ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"),
-            sequence: 0,
+    guard(|| {
+        if envelope_ptr.is_null() && envelope_len > 0 {
+            return ReadSequenceResult {
+                error: ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"),
+                sequence: 0,
+            };
+        }
+        let bytes = if envelope_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
         };
-    }
-    let bytes = if envelope_len == 0 {
-        &[][..]
-    } else {
-        unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
-    };
 
-    match read_sequence(bytes) {
-        Ok(sequence) => ReadSequenceResult {
-            error: success(),
-            sequence,
-        },
-        Err(_) => ReadSequenceResult {
-            error: ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "failed to decode DeRecMessage envelope",
-            ),
-            sequence: 0,
-        },
-    }
+        match read_sequence(bytes) {
+            Ok(sequence) => ReadSequenceResult {
+                error: success(),
+                sequence,
+            },
+            Err(_) => ReadSequenceResult {
+                error: ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "failed to decode DeRecMessage envelope",
+                ),
+                sequence: 0,
+            },
+        }
+    })
 }
 
 /// Read the encrypted `message` field off an envelope, without the channel
@@ -188,28 +225,30 @@ pub extern "C" fn encrypted_payload_from_envelope(
     envelope_ptr: *const u8,
     envelope_len: usize,
 ) -> EncryptedPayloadResult {
-    let with_err = |error| EncryptedPayloadResult {
-        error,
-        payload: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| EncryptedPayloadResult {
+            error,
+            payload: empty_buffer(),
+        };
 
-    if envelope_ptr.is_null() && envelope_len > 0 {
-        return with_err(ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"));
-    }
-    let bytes = if envelope_len == 0 {
-        &[][..]
-    } else {
-        unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
-    };
+        if envelope_ptr.is_null() && envelope_len > 0 {
+            return with_err(ffi_error(DEREC_CODE_FFI_NULL_PTR, "envelope_ptr is null"));
+        }
+        let bytes = if envelope_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(envelope_ptr, envelope_len) }
+        };
 
-    match encrypted_payload(bytes) {
-        Ok(payload) => EncryptedPayloadResult {
-            error: success(),
-            payload: vec_into_buffer(payload),
-        },
-        Err(_) => with_err(ffi_error(
-            DEREC_CODE_FFI_BAD_PROTO,
-            "failed to decode DeRecMessage envelope",
-        )),
-    }
+        match encrypted_payload(bytes) {
+            Ok(payload) => EncryptedPayloadResult {
+                error: success(),
+                payload: vec_into_buffer(payload),
+            },
+            Err(_) => with_err(ffi_error(
+                DEREC_CODE_FFI_BAD_PROTO,
+                "failed to decode DeRecMessage envelope",
+            )),
+        }
+    })
 }

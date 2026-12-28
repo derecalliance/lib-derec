@@ -13,6 +13,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error,
     success,
 };
+use crate::ffi::guard::guard;
 use crate::ffi::protocol::stores::{
     CommunicationInfoValidatorCallbacks, DotnetCommunicationInfoValidator,
 };
@@ -37,29 +38,31 @@ pub unsafe extern "C" fn derec_protocol_set_communication_info(
     info_json_ptr: *const u8,
     info_json_len: usize,
 ) -> DeRecError {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
-    }
-    let info: HashMap<String, String> = if info_json_len == 0 {
-        HashMap::new()
-    } else if info_json_ptr.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "info_json_ptr null with len > 0");
-    } else {
-        let bytes = unsafe { slice::from_raw_parts(info_json_ptr, info_json_len) };
-        match serde_json::from_slice(bytes) {
-            Ok(m) => m,
-            Err(e) => {
-                return ffi_error(
-                    DEREC_CODE_FFI_BAD_PROTO,
-                    format!("invalid communication_info JSON: {e}"),
-                );
-            }
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
         }
-    };
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    inner.set_communication_info(info);
-    success()
+        let info: HashMap<String, String> = if info_json_len == 0 {
+            HashMap::new()
+        } else if info_json_ptr.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "info_json_ptr null with len > 0");
+        } else {
+            let bytes = unsafe { slice::from_raw_parts(info_json_ptr, info_json_len) };
+            match serde_json::from_slice(bytes) {
+                Ok(m) => m,
+                Err(e) => {
+                    return ffi_error(
+                        DEREC_CODE_FFI_BAD_PROTO,
+                        format!("invalid communication_info JSON: {e}"),
+                    );
+                }
+            }
+        };
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        inner.set_communication_info(info);
+        success()
+    })
 }
 
 /// Install, replace or, with a null `callbacks`, remove the check on the
@@ -82,19 +85,21 @@ pub unsafe extern "C" fn derec_protocol_set_communication_info_validator(
     handle: *mut DeRecProtocolHandle,
     callbacks: *const CommunicationInfoValidatorCallbacks,
 ) -> DeRecError {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
-    }
-    let validator: Option<Box<dyn DeRecCommunicationInfoValidator>> = if callbacks.is_null() {
-        None
-    } else {
-        Some(Box::new(DotnetCommunicationInfoValidator {
-            cb: unsafe { ptr::read(callbacks) },
-        }))
-    };
-    let h = unsafe { &*handle };
-    h.lock_inner().set_communication_info_validator(validator);
-    success()
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
+        }
+        let validator: Option<Box<dyn DeRecCommunicationInfoValidator>> = if callbacks.is_null() {
+            None
+        } else {
+            Some(Box::new(DotnetCommunicationInfoValidator {
+                cb: unsafe { ptr::read(callbacks) },
+            }))
+        };
+        let h = unsafe { &*handle };
+        h.lock_inner().set_communication_info_validator(validator);
+        success()
+    })
 }
 
 /// Replace every endpoint this node advertises, in preference order.
@@ -122,35 +127,37 @@ pub unsafe extern "C" fn derec_protocol_set_own_transports(
     json_ptr: *const u8,
     json_len: usize,
 ) -> DeRecError {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
-    }
-    if json_len == 0 || json_ptr.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "json_ptr null or len == 0");
-    }
-    let bytes = unsafe { slice::from_raw_parts(json_ptr, json_len) };
-    let entries: Vec<OwnTransportEntry> = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            return ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("invalid own_transports JSON: {e}"),
-            );
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
         }
-    };
-    let mut validated = Vec::with_capacity(entries.len());
-    for entry in entries {
-        match super::validate_transport(&entry.uri, entry.protocol) {
-            Ok(tp) => validated.push(tp),
-            Err(e) => return e,
+        if json_len == 0 || json_ptr.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "json_ptr null or len == 0");
         }
-    }
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match inner.set_own_transports(validated) {
-        Ok(()) => success(),
-        Err(e) => from_lib_error(e),
-    }
+        let bytes = unsafe { slice::from_raw_parts(json_ptr, json_len) };
+        let entries: Vec<OwnTransportEntry> = match serde_json::from_slice(bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                return ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("invalid own_transports JSON: {e}"),
+                );
+            }
+        };
+        let mut validated = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match super::validate_transport(&entry.uri, entry.protocol) {
+                Ok(tp) => validated.push(tp),
+                Err(e) => return e,
+            }
+        }
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match inner.set_own_transports(validated) {
+            Ok(()) => success(),
+            Err(e) => from_lib_error(e),
+        }
+    })
 }
 
 /// One entry of the array [`derec_protocol_set_own_transports`] accepts.
@@ -177,15 +184,17 @@ struct OwnTransportEntry {
 pub unsafe extern "C" fn derec_protocol_effective_min_protocol_version(
     handle: *mut DeRecProtocolHandle,
 ) -> DeRecProtocolVersionResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    let h = unsafe { &*handle };
-    let inner = h.lock_inner();
-    DeRecProtocolVersionResult {
-        error: success(),
-        version: inner.effective_min_protocol_version().into(),
-    }
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
+        }
+        let h = unsafe { &*handle };
+        let inner = h.lock_inner();
+        DeRecProtocolVersionResult {
+            error: success(),
+            version: inner.effective_min_protocol_version().into(),
+        }
+    })
 }
 
 /// Result type for [`derec_protocol_remove_expired_channels`].
@@ -224,29 +233,31 @@ pub unsafe extern "C" fn derec_protocol_remove_expired_channels(
     handle: *mut DeRecProtocolHandle,
     older_than_secs: u64,
 ) -> DeRecRemovedChannelsResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h
-        .runtime
-        .block_on(inner.remove_expired_channels(older_than_secs))
-    {
-        Ok(ids) => {
-            let decimal: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
-            match serde_json::to_vec(&decimal) {
-                Ok(bytes) => DeRecRemovedChannelsResult {
-                    error: success(),
-                    channels: vec_into_buffer(bytes),
-                },
-                Err(e) => ffi_error(
-                    DEREC_CODE_FFI_BAD_PROTO,
-                    format!("failed to encode removed channel ids: {e}"),
-                )
-                .into(),
-            }
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
         }
-        Err(e) => from_lib_error(e).into(),
-    }
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h
+            .runtime
+            .block_on(inner.remove_expired_channels(older_than_secs))
+        {
+            Ok(ids) => {
+                let decimal: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
+                match serde_json::to_vec(&decimal) {
+                    Ok(bytes) => DeRecRemovedChannelsResult {
+                        error: success(),
+                        channels: vec_into_buffer(bytes),
+                    },
+                    Err(e) => ffi_error(
+                        DEREC_CODE_FFI_BAD_PROTO,
+                        format!("failed to encode removed channel ids: {e}"),
+                    )
+                    .into(),
+                }
+            }
+            Err(e) => from_lib_error(e).into(),
+        }
+    })
 }

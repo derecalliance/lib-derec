@@ -2597,7 +2597,9 @@ struct RecoverFromShareResponsesResult recover_from_share_responses(const uint8_
 /**
  * A fresh replica identity. See [`derec_library::generate_replica_id`]: the caller
  * persists it once per device and passes the same value on every protocol
- * init. Never `0`.
+ * init. Never `0`, unless the library panicked (for instance when the
+ * operating system's random source fails): `0` is not a valid replica id,
+ * so a protocol init given it fails.
  */
 uint64_t derec_generate_replica_id(void);
 
@@ -2607,7 +2609,8 @@ uint64_t derec_generate_replica_id(void);
  * `deprecated_below`, `key_rotation`, `replica_id`) to its key string.
  *
  * Returns an owned, NUL-terminated string; the caller releases it with
- * [`derec_free_string`](crate::ffi::common::derec_free_string).
+ * [`derec_free_string`](crate::ffi::common::derec_free_string). Null only
+ * if the library panicked.
  */
 char *derec_reserved_keys(void);
 

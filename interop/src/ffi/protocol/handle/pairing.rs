@@ -17,6 +17,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_INVALID_ENUM, DEREC_CODE_FFI_NULL_PTR, DeRecError,
     ffi_error, from_lib_error, success,
 };
+use crate::ffi::guard::guard;
 use derec_library::types::ChannelId;
 
 /// Result type for fingerprint accessors.
@@ -51,24 +52,28 @@ pub unsafe extern "C" fn derec_protocol_get_fingerprint(
     handle: *mut DeRecProtocolHandle,
     channel_id: u64,
 ) -> DeRecProtocolFingerprintResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    let h = unsafe { &*handle };
-    let inner = h.lock_inner();
-    let result = h
-        .runtime
-        .block_on(inner.get_fingerprint(ChannelId(channel_id)));
-    match result {
-        Ok(s) => match CString::new(s) {
-            Ok(c) => DeRecProtocolFingerprintResult {
-                error: success(),
-                fingerprint: c.into_raw(),
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
+        }
+        let h = unsafe { &*handle };
+        let inner = h.lock_inner();
+        let result = h
+            .runtime
+            .block_on(inner.get_fingerprint(ChannelId(channel_id)));
+        match result {
+            Ok(s) => match CString::new(s) {
+                Ok(c) => DeRecProtocolFingerprintResult {
+                    error: success(),
+                    fingerprint: c.into_raw(),
+                },
+                Err(_) => {
+                    ffi_error(DEREC_CODE_FFI_BAD_PROTO, "fingerprint contains NUL byte").into()
+                }
             },
-            Err(_) => ffi_error(DEREC_CODE_FFI_BAD_PROTO, "fingerprint contains NUL byte").into(),
-        },
-        Err(e) => from_lib_error(e).into(),
-    }
+            Err(e) => from_lib_error(e).into(),
+        }
+    })
 }
 
 /// Verify a fingerprint against the channel's locally-derived one. See
@@ -101,23 +106,25 @@ pub unsafe extern "C" fn derec_protocol_verify_fingerprint(
     fingerprint_ptr: *const u8,
     fingerprint_len: usize,
 ) -> DeRecError {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
-    }
-    let fingerprint = match unsafe { utf8_arg(fingerprint_ptr, fingerprint_len, "fingerprint_ptr") }
-    {
-        Ok(fingerprint) => fingerprint,
-        Err(error) => return error,
-    };
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h
-        .runtime
-        .block_on(inner.verify_fingerprint(ChannelId(channel_id), fingerprint))
-    {
-        Ok(()) => success(),
-        Err(e) => from_lib_error(e),
-    }
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
+        }
+        let fingerprint =
+            match unsafe { utf8_arg(fingerprint_ptr, fingerprint_len, "fingerprint_ptr") } {
+                Ok(fingerprint) => fingerprint,
+                Err(error) => return error,
+            };
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h
+            .runtime
+            .block_on(inner.verify_fingerprint(ChannelId(channel_id), fingerprint))
+        {
+            Ok(()) => success(),
+            Err(e) => from_lib_error(e),
+        }
+    })
 }
 
 /// Result type for [`derec_protocol_create_contact`].
@@ -159,35 +166,37 @@ pub unsafe extern "C" fn derec_protocol_create_contact(
     has_nonce: u32,
     nonce: u64,
 ) -> DeRecProtocolCreateContactResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    let mode = match ContactMode::try_from(contact_mode) {
-        Ok(m) => m,
-        Err(_) => {
-            return ffi_error(
-                DEREC_CODE_FFI_INVALID_ENUM,
-                format!("invalid ContactMode: {contact_mode}"),
-            )
-            .into();
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
         }
-    };
-    let id_arg: Option<ChannelId> = if has_channel_id != 0 {
-        Some(ChannelId(channel_id))
-    } else {
-        None
-    };
-    let nonce_arg: Option<u64> = if has_nonce != 0 { Some(nonce) } else { None };
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h
-        .runtime
-        .block_on(inner.create_contact(id_arg, mode, nonce_arg))
-    {
-        Ok(contact) => DeRecProtocolCreateContactResult {
-            error: success(),
-            contact_wire_bytes: vec_into_buffer(contact.encode_to_vec()),
-        },
-        Err(e) => from_lib_error(e).into(),
-    }
+        let mode = match ContactMode::try_from(contact_mode) {
+            Ok(m) => m,
+            Err(_) => {
+                return ffi_error(
+                    DEREC_CODE_FFI_INVALID_ENUM,
+                    format!("invalid ContactMode: {contact_mode}"),
+                )
+                .into();
+            }
+        };
+        let id_arg: Option<ChannelId> = if has_channel_id != 0 {
+            Some(ChannelId(channel_id))
+        } else {
+            None
+        };
+        let nonce_arg: Option<u64> = if has_nonce != 0 { Some(nonce) } else { None };
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h
+            .runtime
+            .block_on(inner.create_contact(id_arg, mode, nonce_arg))
+        {
+            Ok(contact) => DeRecProtocolCreateContactResult {
+                error: success(),
+                contact_wire_bytes: vec_into_buffer(contact.encode_to_vec()),
+            },
+            Err(e) => from_lib_error(e).into(),
+        }
+    })
 }

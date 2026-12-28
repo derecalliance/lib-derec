@@ -4,6 +4,9 @@
 //! C FFI accessor for the reserved `derec.` keys of `communication_info`.
 
 use std::ffi::{CString, c_char};
+use std::ptr;
+
+use crate::ffi::guard::guard_or;
 
 use crate::protocol_names::RESERVED_KEY_NAMES;
 
@@ -12,13 +15,20 @@ use crate::protocol_names::RESERVED_KEY_NAMES;
 /// `deprecated_below`, `key_rotation`, `replica_id`) to its key string.
 ///
 /// Returns an owned, NUL-terminated string; the caller releases it with
-/// [`derec_free_string`](crate::ffi::common::derec_free_string).
+/// [`derec_free_string`](crate::ffi::common::derec_free_string). Null only
+/// if the library panicked.
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_reserved_keys() -> *mut c_char {
-    let json = serde_json::to_string(&RESERVED_KEY_NAMES).expect("reserved key names serialize");
-    CString::new(json)
-        .expect("reserved key names contain no NUL")
-        .into_raw()
+    guard_or(
+        || {
+            let json =
+                serde_json::to_string(&RESERVED_KEY_NAMES).expect("reserved key names serialize");
+            CString::new(json)
+                .expect("reserved key names contain no NUL")
+                .into_raw()
+        },
+        |_message| ptr::null_mut(),
+    )
 }
 
 #[cfg(test)]

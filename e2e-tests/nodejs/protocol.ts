@@ -2285,6 +2285,69 @@ async function runStoredRoundThresholdBelowTwoFlow(): Promise<void> {
 }
 
 /**
+ * A channel store whose `listHelpers` returns every row twice once
+ * `listTwice` is set, the shape a store built on a join produces. The rows
+ * are duplicated as text so their u64 ids are never re-encoded.
+ */
+class HelpersListedTwiceChannelStore extends InMemoryChannelStore {
+  listTwice = false;
+
+  override async listHelpers(secretId: string, filter: HelperFilter): Promise<Uint8Array> {
+    const bytes = await super.listHelpers(secretId, filter);
+    if (!this.listTwice) return bytes;
+    const inner = new TextDecoder().decode(bytes).slice(1, -1);
+    return new TextEncoder().encode(inner === "" ? "[]" : `[${inner},${inner}]`);
+  }
+}
+
+async function runHelperListedTwiceFlow(): Promise<void> {
+  console.log("=== [Protocol] Helper Listed Twice ===\n");
+
+  const channelStore = new HelpersListedTwiceChannelStore();
+  const owner = makeNode("Owner", "https://owner.example.com", { channelStore });
+  const helper0 = makeNode("Helper0", "https://helper-0.example.com");
+  const helper1 = makeNode("Helper1", "https://helper-1.example.com");
+  const pair0 = await doPair(helper0, owner, 4411n, "Owner↔Helper0");
+  const pair1 = await doPair(helper1, owner, 4412n, "Owner↔Helper1");
+  console.log();
+  channelStore.listTwice = true;
+
+  const protectEvents = await owner.protocol.start(FlowKind.ProtectSecret, {
+    secrets: [
+      {
+        id: new Uint8Array([45]),
+        name: "listed twice",
+        data: new TextEncoder().encode("a helper the store lists twice"),
+      },
+    ],
+  });
+  const started = protectEvents.flatMap((e) => (e.type === "ProtectSecretStarted" ? [e.channel_id] : []));
+  expectSame(
+    "one ProtectSecretStarted per helper",
+    [...started].sort(),
+    [pair0.longTermChannelId, pair1.longTermChannelId].sort(),
+  );
+
+  const events = await pumpAll([
+    { node: owner, uri: "https://owner.example.com" },
+    { node: helper0, uri: "https://helper-0.example.com" },
+    { node: helper1, uri: "https://helper-1.example.com" },
+  ]);
+  const complete = events.find(
+    (e): e is Extract<DeRecEvent, { type: "SharingComplete" }> => e.type === "SharingComplete",
+  );
+  if (!complete) {
+    throw new Error(`the round completes once every helper confirms; got ${JSON.stringify(events)}`);
+  }
+  if (complete.threshold_met !== true) {
+    throw new Error("two helpers must meet the default threshold of 2");
+  }
+  console.log("  [Owner]  a helper listed twice by the store is used once  ✓");
+
+  console.log("\n✓ Helper listed twice passed.\n");
+}
+
+/**
  * Pairs an owner with HelperA and HelperB under `secretId` and returns the
  * helpers keyed by the endpoint the owner addresses them on.
  */
@@ -7873,6 +7936,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runWeightedHelpersFlow();
   await runWeightedHelpersStringIdFlow();
   await runStoredRoundThresholdBelowTwoFlow();
+  await runHelperListedTwiceFlow();
   await runStickyWeightsFlow();
   await runShareSubsharesFlow();
   await runStickyThresholdFlow();

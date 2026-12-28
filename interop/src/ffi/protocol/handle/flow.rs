@@ -15,6 +15,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_BAD_UTF8, DEREC_CODE_FFI_INVALID_ENUM,
     DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error, success,
 };
+use crate::ffi::guard::guard;
 use crate::ffi::protocol::events::encode_events;
 use crate::ffi::protocol::flow as flow_params;
 use crate::pending_action_wire;
@@ -38,39 +39,41 @@ pub unsafe extern "C" fn derec_protocol_start(
     params_json_ptr: *const u8,
     params_json_len: usize,
 ) -> DeRecProtocolEventsResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    if params_json_len > 0 && params_json_ptr.is_null() {
-        return ffi_error(
-            DEREC_CODE_FFI_NULL_PTR,
-            "params_json_ptr is null but len > 0",
-        )
-        .into();
-    }
-    let params_bytes = if params_json_len == 0 {
-        b""[..].to_vec()
-    } else {
-        unsafe { slice::from_raw_parts(params_json_ptr, params_json_len) }.to_vec()
-    };
-
-    let flow = match flow_params::parse_flow(flow_kind, &params_bytes) {
-        Ok(f) => f,
-        Err(e) => return ffi_error(DEREC_CODE_FFI_BAD_PROTO, e).into(),
-    };
-
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h.runtime.block_on(inner.start(flow)) {
-        Ok(events) => {
-            let json = encode_events(events);
-            DeRecProtocolEventsResult {
-                error: success(),
-                events_json: vec_into_buffer(json),
-            }
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
         }
-        Err(e) => from_lib_error(e).into(),
-    }
+        if params_json_len > 0 && params_json_ptr.is_null() {
+            return ffi_error(
+                DEREC_CODE_FFI_NULL_PTR,
+                "params_json_ptr is null but len > 0",
+            )
+            .into();
+        }
+        let params_bytes = if params_json_len == 0 {
+            b""[..].to_vec()
+        } else {
+            unsafe { slice::from_raw_parts(params_json_ptr, params_json_len) }.to_vec()
+        };
+
+        let flow = match flow_params::parse_flow(flow_kind, &params_bytes) {
+            Ok(f) => f,
+            Err(e) => return ffi_error(DEREC_CODE_FFI_BAD_PROTO, e).into(),
+        };
+
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h.runtime.block_on(inner.start(flow)) {
+            Ok(events) => {
+                let json = encode_events(events);
+                DeRecProtocolEventsResult {
+                    error: success(),
+                    events_json: vec_into_buffer(json),
+                }
+            }
+            Err(e) => from_lib_error(e).into(),
+        }
+    })
 }
 
 /// Result type for entry points that return a `Vec<DeRecEvent>`.
@@ -161,34 +164,36 @@ pub unsafe extern "C" fn derec_protocol_process(
     message_ptr: *const u8,
     message_len: usize,
 ) -> DeRecProtocolProcessResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    if message_len > 0 && message_ptr.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "message_ptr is null but len > 0").into();
-    }
-    let bytes = if message_len == 0 {
-        Vec::new()
-    } else {
-        unsafe { slice::from_raw_parts(message_ptr, message_len) }.to_vec()
-    };
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
+        }
+        if message_len > 0 && message_ptr.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "message_ptr is null but len > 0").into();
+        }
+        let bytes = if message_len == 0 {
+            Vec::new()
+        } else {
+            unsafe { slice::from_raw_parts(message_ptr, message_len) }.to_vec()
+        };
 
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h.runtime.block_on(inner.process(&bytes)) {
-        Ok(events) => DeRecProtocolProcessResult {
-            error: success(),
-            events_json: vec_into_buffer(encode_events(events)),
-            has_channel_id: false,
-            channel_id: 0,
-        },
-        Err(e) => DeRecProtocolProcessResult {
-            error: from_lib_error(e.source),
-            events_json: vec_into_buffer(encode_events(e.events)),
-            has_channel_id: e.channel_id.is_some(),
-            channel_id: e.channel_id.map_or(0, |id| id.0),
-        },
-    }
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h.runtime.block_on(inner.process(&bytes)) {
+            Ok(events) => DeRecProtocolProcessResult {
+                error: success(),
+                events_json: vec_into_buffer(encode_events(events)),
+                has_channel_id: false,
+                channel_id: 0,
+            },
+            Err(e) => DeRecProtocolProcessResult {
+                error: from_lib_error(e.source),
+                events_json: vec_into_buffer(encode_events(e.events)),
+                has_channel_id: e.channel_id.is_some(),
+                channel_id: e.channel_id.map_or(0, |id| id.0),
+            },
+        }
+    })
 }
 
 /// Advance time-driven state without an inbound message. See
@@ -206,17 +211,19 @@ pub unsafe extern "C" fn derec_protocol_process(
 pub unsafe extern "C" fn derec_protocol_tick(
     handle: *mut DeRecProtocolHandle,
 ) -> DeRecProtocolEventsResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
+        }
 
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    let events = h.runtime.block_on(inner.tick());
-    DeRecProtocolEventsResult {
-        error: success(),
-        events_json: vec_into_buffer(encode_events(events)),
-    }
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        let events = h.runtime.block_on(inner.tick());
+        DeRecProtocolEventsResult {
+            error: success(),
+            events_json: vec_into_buffer(encode_events(events)),
+        }
+    })
 }
 
 /// Accept a pending action from an `ActionRequired` event. See
@@ -236,35 +243,37 @@ pub unsafe extern "C" fn derec_protocol_accept(
     action_ptr: *const u8,
     action_len: usize,
 ) -> DeRecProtocolEventsResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    if action_len == 0 || action_ptr.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "action_ptr is null or len == 0").into();
-    }
-    let bytes = unsafe { slice::from_raw_parts(action_ptr, action_len) };
-    let action = match pending_action_wire::deserialize(bytes) {
-        Ok(a) => a,
-        Err(e) => {
-            return ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("PendingAction decode: {e}"),
-            )
-            .into();
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
         }
-    };
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h.runtime.block_on(inner.accept(action)) {
-        Ok(events) => {
-            let json = encode_events(events);
-            DeRecProtocolEventsResult {
-                error: success(),
-                events_json: vec_into_buffer(json),
+        if action_len == 0 || action_ptr.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "action_ptr is null or len == 0").into();
+        }
+        let bytes = unsafe { slice::from_raw_parts(action_ptr, action_len) };
+        let action = match pending_action_wire::deserialize(bytes) {
+            Ok(a) => a,
+            Err(e) => {
+                return ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("PendingAction decode: {e}"),
+                )
+                .into();
             }
+        };
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h.runtime.block_on(inner.accept(action)) {
+            Ok(events) => {
+                let json = encode_events(events);
+                DeRecProtocolEventsResult {
+                    error: success(),
+                    events_json: vec_into_buffer(json),
+                }
+            }
+            Err(e) => from_lib_error(e).into(),
         }
-        Err(e) => from_lib_error(e).into(),
-    }
+    })
 }
 
 /// Reject a pending action from an `ActionRequired` event. See
@@ -287,43 +296,45 @@ pub unsafe extern "C" fn derec_protocol_reject(
     memo_ptr: *const u8,
     memo_len: usize,
 ) -> DeRecError {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
-    }
-    if action_len == 0 || action_ptr.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "action_ptr is null or len == 0");
-    }
-    let bytes = unsafe { slice::from_raw_parts(action_ptr, action_len) };
-    let action = match pending_action_wire::deserialize(bytes) {
-        Ok(a) => a,
-        Err(e) => {
-            return ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("PendingAction decode: {e}"),
-            );
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null");
         }
-    };
-    let memo = match unsafe { utf8_arg(memo_ptr, memo_len, "memo_ptr") } {
-        Ok(memo) => memo,
-        Err(error) => return error,
-    };
-
-    let status_enum = match StatusEnum::try_from(status) {
-        Ok(s) => s,
-        Err(_) => {
-            return ffi_error(
-                DEREC_CODE_FFI_INVALID_ENUM,
-                format!("invalid StatusEnum: {status}"),
-            );
+        if action_len == 0 || action_ptr.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "action_ptr is null or len == 0");
         }
-    };
+        let bytes = unsafe { slice::from_raw_parts(action_ptr, action_len) };
+        let action = match pending_action_wire::deserialize(bytes) {
+            Ok(a) => a,
+            Err(e) => {
+                return ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("PendingAction decode: {e}"),
+                );
+            }
+        };
+        let memo = match unsafe { utf8_arg(memo_ptr, memo_len, "memo_ptr") } {
+            Ok(memo) => memo,
+            Err(error) => return error,
+        };
 
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h.runtime.block_on(inner.reject(action, status_enum, memo)) {
-        Ok(()) => success(),
-        Err(e) => from_lib_error(e),
-    }
+        let status_enum = match StatusEnum::try_from(status) {
+            Ok(s) => s,
+            Err(_) => {
+                return ffi_error(
+                    DEREC_CODE_FFI_INVALID_ENUM,
+                    format!("invalid StatusEnum: {status}"),
+                );
+            }
+        };
+
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h.runtime.block_on(inner.reject(action, status_enum, memo)) {
+            Ok(()) => success(),
+            Err(e) => from_lib_error(e),
+        }
+    })
 }
 
 /// Rebuild this protocol's `secret_id` namespace from a recovered
@@ -397,78 +408,84 @@ pub unsafe extern "C" fn derec_protocol_restore(
     params_json_ptr: *const u8,
     params_json_len: usize,
 ) -> DeRecProtocolRestoreResult {
-    if handle.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
-    }
-    if params_json_len == 0 || params_json_ptr.is_null() {
-        return ffi_error(
-            DEREC_CODE_FFI_NULL_PTR,
-            "params_json_ptr is null or len == 0",
-        )
-        .into();
-    }
-    let bytes = unsafe { slice::from_raw_parts(params_json_ptr, params_json_len) };
-    let json = match str::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(_) => {
-            return ffi_error(DEREC_CODE_FFI_BAD_UTF8, "params_json is not valid UTF-8").into();
+    guard(|| {
+        if handle.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "handle is null").into();
         }
-    };
-
-    let params: RestoreParamsJson = match serde_json::from_str(json) {
-        Ok(p) => p,
-        Err(e) => {
+        if params_json_len == 0 || params_json_ptr.is_null() {
             return ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("restore params JSON: {e}"),
+                DEREC_CODE_FFI_NULL_PTR,
+                "params_json_ptr is null or len == 0",
             )
             .into();
         }
-    };
-
-    let secret = match params.recovered_secret.into_secret() {
-        Ok(s) => s,
-        Err(e) => return ffi_error(DEREC_CODE_FFI_BAD_PROTO, e).into(),
-    };
-    let keep = match params
-        .keep_recovery_channels
-        .into_iter()
-        .map(KeepRecoveryChannelIn::into_keep)
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(k) => k,
-        Err(e) => return ffi_error(DEREC_CODE_FFI_BAD_PROTO, e).into(),
-    };
-
-    let h = unsafe { &*handle };
-    let mut inner = h.lock_inner();
-    match h
-        .runtime
-        .block_on(inner.restore(&secret, params.version, params.newest_version, &keep))
-    {
-        Ok(events) => {
-            let json = encode_events(events);
-            DeRecProtocolRestoreResult {
-                error: success(),
-                events_json: vec_into_buffer(json),
-                conflicting_channel_ids_json: empty_buffer(),
+        let bytes = unsafe { slice::from_raw_parts(params_json_ptr, params_json_len) };
+        let json = match str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                return ffi_error(DEREC_CODE_FFI_BAD_UTF8, "params_json is not valid UTF-8").into();
             }
-        }
-        Err(e) => {
-            let conflicting = match &e {
-                Error::Restore(RestoreError::Conflict(ids)) => {
-                    let ids: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
-                    vec_into_buffer(serde_json::to_vec(&ids).expect("a list of strings serializes"))
+        };
+
+        let params: RestoreParamsJson = match serde_json::from_str(json) {
+            Ok(p) => p,
+            Err(e) => {
+                return ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("restore params JSON: {e}"),
+                )
+                .into();
+            }
+        };
+
+        let secret = match params.recovered_secret.into_secret() {
+            Ok(s) => s,
+            Err(e) => return ffi_error(DEREC_CODE_FFI_BAD_PROTO, e).into(),
+        };
+        let keep = match params
+            .keep_recovery_channels
+            .into_iter()
+            .map(KeepRecoveryChannelIn::into_keep)
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(k) => k,
+            Err(e) => return ffi_error(DEREC_CODE_FFI_BAD_PROTO, e).into(),
+        };
+
+        let h = unsafe { &*handle };
+        let mut inner = h.lock_inner();
+        match h.runtime.block_on(inner.restore(
+            &secret,
+            params.version,
+            params.newest_version,
+            &keep,
+        )) {
+            Ok(events) => {
+                let json = encode_events(events);
+                DeRecProtocolRestoreResult {
+                    error: success(),
+                    events_json: vec_into_buffer(json),
+                    conflicting_channel_ids_json: empty_buffer(),
                 }
-                _ => empty_buffer(),
-            };
-            DeRecProtocolRestoreResult {
-                error: from_lib_error(e),
-                events_json: empty_buffer(),
-                conflicting_channel_ids_json: conflicting,
+            }
+            Err(e) => {
+                let conflicting = match &e {
+                    Error::Restore(RestoreError::Conflict(ids)) => {
+                        let ids: Vec<String> = ids.iter().map(|c| c.to_string()).collect();
+                        vec_into_buffer(
+                            serde_json::to_vec(&ids).expect("a list of strings serializes"),
+                        )
+                    }
+                    _ => empty_buffer(),
+                };
+                DeRecProtocolRestoreResult {
+                    error: from_lib_error(e),
+                    events_json: empty_buffer(),
+                    conflicting_channel_ids_json: conflicting,
+                }
             }
         }
-    }
+    })
 }
 
 #[derive(serde::Deserialize)]

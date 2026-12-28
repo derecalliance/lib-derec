@@ -35,6 +35,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_BAD_SHARED_KEY, DEREC_CODE_FFI_BAD_UTF8,
     DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error, success,
 };
+use crate::ffi::guard::guard;
 use derec_library::primitives::sharing::{request, response};
 use derec_library::types::{ChannelId, WeightedChannel};
 use derec_library::types::{ChannelKey, SharedKey};
@@ -52,10 +53,28 @@ pub struct ProtectSecretResult {
     pub shares_wire_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for ProtectSecretResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            shares_wire_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ProduceStoreShareRequestMessageResult {
     pub error: DeRecError,
     pub wire_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ProduceStoreShareRequestMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            wire_bytes: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -65,6 +84,16 @@ pub struct ExtractStoreShareRequestResult {
     /// Inner `StoreShareRequestMessage` proto bytes for chaining into
     /// [`produce_store_share_response_message`].
     pub request_proto_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ExtractStoreShareRequestResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
+        }
+    }
 }
 
 /// `committed_share_bytes` is the serialized [`CommittedDeRecShare`] the
@@ -78,6 +107,18 @@ pub struct ProduceStoreShareResponseMessageResult {
     pub version: u32,
 }
 
+impl From<DeRecError> for ProduceStoreShareResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            wire_bytes: empty_buffer(),
+            committed_share_bytes: empty_buffer(),
+            secret_id: 0,
+            version: 0,
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ExtractStoreShareResponseResult {
     pub error: DeRecError,
@@ -87,9 +128,25 @@ pub struct ExtractStoreShareResponseResult {
     pub response_proto_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for ExtractStoreShareResponseResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ProcessStoreShareResponseMessageResult {
     pub error: DeRecError,
+}
+
+impl From<DeRecError> for ProcessStoreShareResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self { error }
+    }
 }
 
 /// Splits `secret_data` into one committed share per weighted channel; see
@@ -115,27 +172,29 @@ pub extern "C" fn protect_secret(
     threshold: usize,
     version: u32,
 ) -> ProtectSecretResult {
-    let with_err = |error| ProtectSecretResult {
-        error,
-        shares_wire_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProtectSecretResult {
+            error,
+            shares_wire_bytes: empty_buffer(),
+        };
 
-    let secret_data = match parse_buffer(secret_data_ptr, secret_data_len, "secret_data_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let channels = match parse_weighted_channels(channels_ptr, weights_ptr, channels_len) {
-        Ok(c) => c,
-        Err(e) => return with_err(e),
-    };
+        let secret_data = match parse_buffer(secret_data_ptr, secret_data_len, "secret_data_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let channels = match parse_weighted_channels(channels_ptr, weights_ptr, channels_len) {
+            Ok(c) => c,
+            Err(e) => return with_err(e),
+        };
 
-    match request::split(&channels, secret_id, version, secret_data, threshold) {
-        Ok(r) => ProtectSecretResult {
-            error: success(),
-            shares_wire_bytes: vec_into_buffer(serialize_committed_shares(&r.shares)),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match request::split(&channels, secret_id, version, secret_data, threshold) {
+            Ok(r) => ProtectSecretResult {
+                error: success(),
+                shares_wire_bytes: vec_into_buffer(serialize_committed_shares(&r.shares)),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// # Safety
@@ -166,69 +225,72 @@ pub extern "C" fn produce_store_share_request_message(
     reply_to_ptr: *const u8,
     reply_to_len: usize,
 ) -> ProduceStoreShareRequestMessageResult {
-    let with_err = |error| ProduceStoreShareRequestMessageResult {
-        error,
-        wire_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProduceStoreShareRequestMessageResult {
+            error,
+            wire_bytes: empty_buffer(),
+        };
 
-    let committed_share_bytes = match parse_buffer(
-        committed_share_ptr,
-        committed_share_len,
-        "committed_share_ptr",
-    ) {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let description_bytes = match parse_buffer(description_ptr, description_len, "description_ptr")
-    {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let description = match str::from_utf8(description_bytes) {
-        Ok(s) => s,
-        Err(_) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_UTF8,
-                "description is not valid UTF-8",
-            ));
+        let committed_share_bytes = match parse_buffer(
+            committed_share_ptr,
+            committed_share_len,
+            "committed_share_ptr",
+        ) {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let description_bytes =
+            match parse_buffer(description_ptr, description_len, "description_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+        let description = match str::from_utf8(description_bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_UTF8,
+                    "description is not valid UTF-8",
+                ));
+            }
+        };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
+
+        let committed_share = match CommittedDeRecShare::decode(committed_share_bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode CommittedDeRecShare: {e}"),
+                ));
+            }
+        };
+
+        let reply_to =
+            match parse_transport_protocol_list(reply_to_ptr, reply_to_len, "reply_to_ptr") {
+                Ok(rt) => rt,
+                Err(e) => return with_err(e),
+            };
+
+        match request::produce(
+            ChannelId(channel_id),
+            version,
+            secret_id,
+            &committed_share,
+            keep_version,
+            description,
+            &ChannelKey::new(epoch, shared_key),
+            &reply_to,
+        ) {
+            Ok(r) => ProduceStoreShareRequestMessageResult {
+                error: success(),
+                wire_bytes: vec_into_buffer(r.envelope),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
-
-    let committed_share = match CommittedDeRecShare::decode(committed_share_bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode CommittedDeRecShare: {e}"),
-            ));
-        }
-    };
-
-    let reply_to = match parse_transport_protocol_list(reply_to_ptr, reply_to_len, "reply_to_ptr") {
-        Ok(rt) => rt,
-        Err(e) => return with_err(e),
-    };
-
-    match request::produce(
-        ChannelId(channel_id),
-        version,
-        secret_id,
-        &committed_share,
-        keep_version,
-        description,
-        &ChannelKey::new(epoch, shared_key),
-        &reply_to,
-    ) {
-        Ok(r) => ProduceStoreShareRequestMessageResult {
-            error: success(),
-            wire_bytes: vec_into_buffer(r.envelope),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// # Safety
@@ -241,39 +303,41 @@ pub extern "C" fn extract_store_share_request(
     shared_key_ptr: *const u8,
     shared_key_len: usize,
 ) -> ExtractStoreShareRequestResult {
-    let with_err = |error| ExtractStoreShareRequestResult {
-        error,
-        channel_id: 0,
-        request_proto_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ExtractStoreShareRequestResult {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
+        };
 
-    let request_bytes = match parse_buffer(request_ptr, request_len, "request_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
+        let request_bytes = match parse_buffer(request_ptr, request_len, "request_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
 
-    let channel_id = match DeRecMessage::decode(request_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
+        let channel_id = match DeRecMessage::decode(request_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match request::extract(request_bytes, &shared_key) {
+            Ok(r) => ExtractStoreShareRequestResult {
+                error: success(),
+                channel_id,
+                request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match request::extract(request_bytes, &shared_key) {
-        Ok(r) => ExtractStoreShareRequestResult {
-            error: success(),
-            channel_id,
-            request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// `request_proto_ptr` / `request_proto_len` must be the `request_proto_bytes`
@@ -293,48 +357,50 @@ pub extern "C" fn produce_store_share_response_message(
     // the envelope's `sequence` so the receiver can pick the key.
     epoch: u32,
 ) -> ProduceStoreShareResponseMessageResult {
-    let with_err = |error| ProduceStoreShareResponseMessageResult {
-        error,
-        wire_bytes: empty_buffer(),
-        committed_share_bytes: empty_buffer(),
-        secret_id: 0,
-        version: 0,
-    };
+    guard(|| {
+        let with_err = |error| ProduceStoreShareResponseMessageResult {
+            error,
+            wire_bytes: empty_buffer(),
+            committed_share_bytes: empty_buffer(),
+            secret_id: 0,
+            version: 0,
+        };
 
-    let request_bytes =
-        match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
-            Ok(b) => b,
+        let request_bytes =
+            match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
             Err(e) => return with_err(e),
         };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
 
-    let request = match StoreShareRequestMessage::decode(request_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode request: {e}"),
-            ));
+        let request = match StoreShareRequestMessage::decode(request_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode request: {e}"),
+                ));
+            }
+        };
+
+        match response::produce(
+            ChannelId(channel_id),
+            &request,
+            &ChannelKey::new(epoch, shared_key),
+        ) {
+            Ok(r) => ProduceStoreShareResponseMessageResult {
+                error: success(),
+                wire_bytes: vec_into_buffer(r.envelope),
+                committed_share_bytes: vec_into_buffer(r.committed_share.encode_to_vec()),
+                secret_id: r.secret_id,
+                version: r.version,
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match response::produce(
-        ChannelId(channel_id),
-        &request,
-        &ChannelKey::new(epoch, shared_key),
-    ) {
-        Ok(r) => ProduceStoreShareResponseMessageResult {
-            error: success(),
-            wire_bytes: vec_into_buffer(r.envelope),
-            committed_share_bytes: vec_into_buffer(r.committed_share.encode_to_vec()),
-            secret_id: r.secret_id,
-            version: r.version,
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// # Safety
@@ -347,39 +413,41 @@ pub extern "C" fn extract_store_share_response(
     shared_key_ptr: *const u8,
     shared_key_len: usize,
 ) -> ExtractStoreShareResponseResult {
-    let with_err = |error| ExtractStoreShareResponseResult {
-        error,
-        channel_id: 0,
-        response_proto_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ExtractStoreShareResponseResult {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
+        };
 
-    let response_bytes = match parse_buffer(response_ptr, response_len, "response_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
+        let response_bytes = match parse_buffer(response_ptr, response_len, "response_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
 
-    let channel_id = match DeRecMessage::decode(response_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
+        let channel_id = match DeRecMessage::decode(response_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match response::extract(response_bytes, &shared_key) {
+            Ok(r) => ExtractStoreShareResponseResult {
+                error: success(),
+                channel_id,
+                response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match response::extract(response_bytes, &shared_key) {
-        Ok(r) => ExtractStoreShareResponseResult {
-            error: success(),
-            channel_id,
-            response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// `response_proto_ptr` / `response_proto_len` must be the
@@ -394,28 +462,30 @@ pub extern "C" fn process_store_share_response_message(
     response_proto_ptr: *const u8,
     response_proto_len: usize,
 ) -> ProcessStoreShareResponseMessageResult {
-    let with_err = |error| ProcessStoreShareResponseMessageResult { error };
+    guard(|| {
+        let with_err = |error| ProcessStoreShareResponseMessageResult { error };
 
-    let response_bytes =
-        match parse_buffer(response_proto_ptr, response_proto_len, "response_proto_ptr") {
-            Ok(b) => b,
-            Err(e) => return with_err(e),
+        let response_bytes =
+            match parse_buffer(response_proto_ptr, response_proto_len, "response_proto_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+
+        let response = match StoreShareResponseMessage::decode(response_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode response: {e}"),
+                ));
+            }
         };
 
-    let response = match StoreShareResponseMessage::decode(response_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode response: {e}"),
-            ));
+        match response::process(version, &response) {
+            Ok(()) => ProcessStoreShareResponseMessageResult { error: success() },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match response::process(version, &response) {
-        Ok(()) => ProcessStoreShareResponseMessageResult { error: success() },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 fn serialize_committed_shares(shares: &HashMap<ChannelId, CommittedDeRecShare>) -> Vec<u8> {

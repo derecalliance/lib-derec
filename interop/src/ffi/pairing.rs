@@ -25,6 +25,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_BAD_SHARED_KEY, DEREC_CODE_FFI_INVALID_ENUM,
     DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error, success,
 };
+use crate::ffi::guard::guard;
 use derec_cryptography::pairing::PairingSecretKeyMaterial;
 use derec_library::Error;
 use derec_library::extensions::transport_protocol::TransportProtocolExt as _;
@@ -49,6 +50,16 @@ pub struct CreateContactMessageResult {
     pub secret_key_material: DeRecBuffer,
 }
 
+impl From<DeRecError> for CreateContactMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            contact_wire_bytes: empty_buffer(),
+            secret_key_material: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct EncodeContactMessageResult {
     pub error: DeRecError,
@@ -56,11 +67,29 @@ pub struct EncodeContactMessageResult {
     pub wire_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for EncodeContactMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            wire_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct DecodeContactMessageResult {
     pub error: DeRecError,
     /// UTF-8 JSON object. See [`encode_contact_message`] for the shape.
     pub contact_json: DeRecBuffer,
+}
+
+impl From<DeRecError> for DecodeContactMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            contact_json: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -72,6 +101,17 @@ pub struct ProducePairRequestMessageResult {
     pub secret_key_material: DeRecBuffer,
 }
 
+impl From<DeRecError> for ProducePairRequestMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            request_wire_bytes: empty_buffer(),
+            initiator_contact_message_wire_bytes: empty_buffer(),
+            secret_key_material: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ExtractPairRequestResult {
     pub error: DeRecError,
@@ -79,6 +119,16 @@ pub struct ExtractPairRequestResult {
     /// Inner `PairRequestMessage` proto bytes for chaining into
     /// [`produce_pair_response_message`].
     pub request_proto_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ExtractPairRequestResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -94,6 +144,18 @@ pub struct ProducePairResponseMessageResult {
     pub channel_id: u64,
 }
 
+impl From<DeRecError> for ProducePairResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            response_wire_bytes: empty_buffer(),
+            peer_transports: empty_buffer(),
+            shared_key: empty_buffer(),
+            channel_id: 0,
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ExtractPairResponseResult {
     pub error: DeRecError,
@@ -101,6 +163,16 @@ pub struct ExtractPairResponseResult {
     /// Inner `PairResponseMessage` proto bytes for chaining into
     /// [`process_pair_response_message`].
     pub response_proto_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ExtractPairResponseResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
+        }
+    }
 }
 
 /// `shared_key` is populated only on success; empty on peer rejection (see
@@ -116,12 +188,31 @@ pub struct ProcessPairResponseMessageResult {
     pub channel_id: u64,
 }
 
+impl From<DeRecError> for ProcessPairResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            shared_key: empty_buffer(),
+            channel_id: 0,
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ProducePrePairRequestMessageResult {
     pub error: DeRecError,
     /// Serialized outer plaintext `DeRecMessage` envelope carrying a
     /// `PrePairRequestMessage`. Ready to send over transport.
     pub envelope_wire_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ProducePrePairRequestMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            envelope_wire_bytes: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -134,12 +225,31 @@ pub struct ExtractPrePairRequestResult {
     pub request_proto_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for ExtractPrePairRequestResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ProducePrePairResponseMessageResult {
     pub error: DeRecError,
     /// Serialized outer plaintext `DeRecMessage` envelope carrying a
     /// `PrePairResponseMessage`. Ready to send over transport.
     pub envelope_wire_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ProducePrePairResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            envelope_wire_bytes: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -150,6 +260,16 @@ pub struct ExtractPrePairResponseResult {
     /// Inner `PrePairResponseMessage` proto bytes for chaining into
     /// [`process_pre_pair_response_message`].
     pub response_proto_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ExtractPrePairResponseResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -163,12 +283,31 @@ pub struct ProducePrePairNoKeysResponseMessageResult {
     pub secret_key_material: DeRecBuffer,
 }
 
+impl From<DeRecError> for ProducePrePairNoKeysResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            envelope_wire_bytes: empty_buffer(),
+            secret_key_material: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct PairingFingerprintResult {
     pub error: DeRecError,
     /// NUL-terminated UTF-8 fingerprint. Free with
     /// [`crate::ffi::common::derec_free_string`]. Null on failure.
     pub fingerprint: *mut c_char,
+}
+
+impl From<DeRecError> for PairingFingerprintResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            fingerprint: ptr::null_mut(),
+        }
+    }
 }
 
 /// On success the two key buffers hold the validated public keys republished
@@ -185,6 +324,18 @@ pub struct ProcessPrePairResponseMessageResult {
     /// into the contact the pair request is built from, in
     /// `fingerprint_commitment`, alongside the two keys.
     pub fingerprint_commitment: DeRecBuffer,
+}
+
+impl From<DeRecError> for ProcessPrePairResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            mlkem_encapsulation_key: empty_buffer(),
+            ecies_public_key: empty_buffer(),
+            nonce: 0,
+            fingerprint_commitment: empty_buffer(),
+        }
+    }
 }
 
 /// Single entry point for all three modes:
@@ -213,41 +364,45 @@ pub extern "C" fn create_contact_message(
     has_nonce: u32,
     nonce: u64,
 ) -> CreateContactMessageResult {
-    let with_err = |error| CreateContactMessageResult {
-        error,
-        contact_wire_bytes: empty_buffer(),
-        secret_key_material: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| CreateContactMessageResult {
+            error,
+            contact_wire_bytes: empty_buffer(),
+            secret_key_material: empty_buffer(),
+        };
 
-    let contact_mode = match ContactMode::try_from(contact_mode) {
-        Ok(m) => m,
-        Err(_) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_INVALID_ENUM,
-                format!("invalid ContactMode value: {contact_mode}"),
-            ));
-        }
-    };
+        let contact_mode = match ContactMode::try_from(contact_mode) {
+            Ok(m) => m,
+            Err(_) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_INVALID_ENUM,
+                    format!("invalid ContactMode value: {contact_mode}"),
+                ));
+            }
+        };
 
-    let own = match decode_transport_protocol_list(transport_protocols_ptr, transport_protocols_len)
-    {
-        Ok(t) => t,
-        Err(e) => return with_err(e),
-    };
+        let own = match decode_transport_protocol_list(
+            transport_protocols_ptr,
+            transport_protocols_len,
+        ) {
+            Ok(t) => t,
+            Err(e) => return with_err(e),
+        };
 
-    let nonce = if has_nonce != 0 { Some(nonce) } else { None };
+        let nonce = if has_nonce != 0 { Some(nonce) } else { None };
 
-    match request::create_contact(channel_id.into(), contact_mode, own, nonce) {
-        Ok(r) => CreateContactMessageResult {
-            error: success(),
-            contact_wire_bytes: vec_into_buffer(r.contact_message.encode_to_vec()),
-            secret_key_material: match r.secret_key {
-                Some(k) => vec_into_buffer(serialize_pairing_secret_key_material(&k)),
-                None => empty_buffer(),
+        match request::create_contact(channel_id.into(), contact_mode, own, nonce) {
+            Ok(r) => CreateContactMessageResult {
+                error: success(),
+                contact_wire_bytes: vec_into_buffer(r.contact_message.encode_to_vec()),
+                secret_key_material: match r.secret_key {
+                    Some(k) => vec_into_buffer(serialize_pairing_secret_key_material(&k)),
+                    None => empty_buffer(),
+                },
             },
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// Encodes a JSON [`ContactMessageDto`] to `ContactMessage` proto wire bytes.
@@ -269,45 +424,48 @@ pub extern "C" fn encode_contact_message(
     contact_json_ptr: *const u8,
     contact_json_len: usize,
 ) -> EncodeContactMessageResult {
-    let with_err = |error| EncodeContactMessageResult {
-        error,
-        wire_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| EncodeContactMessageResult {
+            error,
+            wire_bytes: empty_buffer(),
+        };
 
-    let json_bytes = match parse_buffer(contact_json_ptr, contact_json_len, "contact_json_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let mut json: Value = match serde_json::from_slice(json_bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("contact_json is not valid JSON: {e}"),
-            ));
+        let json_bytes = match parse_buffer(contact_json_ptr, contact_json_len, "contact_json_ptr")
+        {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let mut json: Value = match serde_json::from_slice(json_bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("contact_json is not valid JSON: {e}"),
+                ));
+            }
+        };
+        if let Err(e) = u64_id_fields_to_numbers(&mut json) {
+            return with_err(ffi_error(DEREC_CODE_FFI_BAD_PROTO, e));
         }
-    };
-    if let Err(e) = u64_id_fields_to_numbers(&mut json) {
-        return with_err(ffi_error(DEREC_CODE_FFI_BAD_PROTO, e));
-    }
-    let dto: ContactMessageDto = match serde_json::from_value(json) {
-        Ok(d) => d,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("contact_json is not a valid ContactMessage: {e}"),
-            ));
-        }
-    };
+        let dto: ContactMessageDto = match serde_json::from_value(json) {
+            Ok(d) => d,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("contact_json is not a valid ContactMessage: {e}"),
+                ));
+            }
+        };
 
-    let contact_message: ContactMessage = dto.into();
-    match request::encode_contact(&contact_message) {
-        Ok(bytes) => EncodeContactMessageResult {
-            error: success(),
-            wire_bytes: vec_into_buffer(bytes),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        let contact_message: ContactMessage = dto.into();
+        match request::encode_contact(&contact_message) {
+            Ok(bytes) => EncodeContactMessageResult {
+                error: success(),
+                wire_bytes: vec_into_buffer(bytes),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// Decodes proto-encoded `ContactMessage` wire bytes into the JSON
@@ -323,41 +481,44 @@ pub extern "C" fn decode_contact_message(
     contact_wire_ptr: *const u8,
     contact_wire_len: usize,
 ) -> DecodeContactMessageResult {
-    let with_err = |error| DecodeContactMessageResult {
-        error,
-        contact_json: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| DecodeContactMessageResult {
+            error,
+            contact_json: empty_buffer(),
+        };
 
-    let wire_bytes = match parse_buffer(contact_wire_ptr, contact_wire_len, "contact_wire_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let contact_message = match request::decode_contact(wire_bytes) {
-        Ok(c) => c,
-        Err(e) => return with_err(from_lib_error(e)),
-    };
+        let wire_bytes = match parse_buffer(contact_wire_ptr, contact_wire_len, "contact_wire_ptr")
+        {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let contact_message = match request::decode_contact(wire_bytes) {
+            Ok(c) => c,
+            Err(e) => return with_err(from_lib_error(e)),
+        };
 
-    let dto: ContactMessageDto = contact_message.into();
-    let mut json = match serde_json::to_value(&dto) {
-        Ok(v) => v,
-        Err(e) => {
-            return with_err(ffi_error(
+        let dto: ContactMessageDto = contact_message.into();
+        let mut json = match serde_json::to_value(&dto) {
+            Ok(v) => v,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to encode ContactMessage as JSON: {e}"),
+                ));
+            }
+        };
+        u64_id_fields_to_strings(&mut json);
+        match serde_json::to_vec(&json) {
+            Ok(bytes) => DecodeContactMessageResult {
+                error: success(),
+                contact_json: vec_into_buffer(bytes),
+            },
+            Err(e) => with_err(ffi_error(
                 DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to encode ContactMessage as JSON: {e}"),
-            ));
+                format!("failed to serialize ContactMessage JSON: {e}"),
+            )),
         }
-    };
-    u64_id_fields_to_strings(&mut json);
-    match serde_json::to_vec(&json) {
-        Ok(bytes) => DecodeContactMessageResult {
-            error: success(),
-            contact_json: vec_into_buffer(bytes),
-        },
-        Err(e) => with_err(ffi_error(
-            DEREC_CODE_FFI_BAD_PROTO,
-            format!("failed to serialize ContactMessage JSON: {e}"),
-        )),
-    }
+    })
 }
 
 /// The `ContactMessage` fields that cross this seam as decimal strings.
@@ -384,74 +545,80 @@ pub extern "C" fn produce_pair_request_message(
     parameter_range_ptr: *const u8,
     parameter_range_len: usize,
 ) -> ProducePairRequestMessageResult {
-    let with_err = |error| ProducePairRequestMessageResult {
-        error,
-        request_wire_bytes: empty_buffer(),
-        initiator_contact_message_wire_bytes: empty_buffer(),
-        secret_key_material: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProducePairRequestMessageResult {
+            error,
+            request_wire_bytes: empty_buffer(),
+            initiator_contact_message_wire_bytes: empty_buffer(),
+            secret_key_material: empty_buffer(),
+        };
 
-    let sender_kind = match SenderKind::try_from(sender_kind) {
-        Ok(v) => v,
-        Err(_) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_INVALID_ENUM,
-                format!("invalid SenderKind value: {sender_kind}"),
-            ));
-        }
-    };
-    let own = match decode_transport_protocol_list(transport_protocols_ptr, transport_protocols_len)
-    {
-        Ok(t) => t,
-        Err(e) => return with_err(e),
-    };
-    let contact_message_bytes = match parse_buffer(
-        contact_message_ptr,
-        contact_message_len,
-        "contact_message_ptr",
-    ) {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let contact_message = match ContactMessage::decode(contact_message_bytes) {
-        Ok(c) => c,
-        Err(_) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "contact_message_bytes is not a valid ContactMessage",
-            ));
-        }
-    };
-    let communication_info =
-        match decode_optional_communication_info(communication_info_ptr, communication_info_len) {
+        let sender_kind = match SenderKind::try_from(sender_kind) {
+            Ok(v) => v,
+            Err(_) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_INVALID_ENUM,
+                    format!("invalid SenderKind value: {sender_kind}"),
+                ));
+            }
+        };
+        let own = match decode_transport_protocol_list(
+            transport_protocols_ptr,
+            transport_protocols_len,
+        ) {
+            Ok(t) => t,
+            Err(e) => return with_err(e),
+        };
+        let contact_message_bytes = match parse_buffer(
+            contact_message_ptr,
+            contact_message_len,
+            "contact_message_ptr",
+        ) {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let contact_message = match ContactMessage::decode(contact_message_bytes) {
+            Ok(c) => c,
+            Err(_) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "contact_message_bytes is not a valid ContactMessage",
+                ));
+            }
+        };
+        let communication_info = match decode_optional_communication_info(
+            communication_info_ptr,
+            communication_info_len,
+        ) {
             Ok(c) => c,
             Err(e) => return with_err(e),
         };
-    let parameter_range =
-        match decode_optional_parameter_range(parameter_range_ptr, parameter_range_len) {
-            Ok(p) => p,
-            Err(e) => return with_err(e),
-        };
+        let parameter_range =
+            match decode_optional_parameter_range(parameter_range_ptr, parameter_range_len) {
+                Ok(p) => p,
+                Err(e) => return with_err(e),
+            };
 
-    match request::produce(
-        sender_kind,
-        own,
-        &contact_message,
-        communication_info,
-        parameter_range,
-    ) {
-        Ok(r) => ProducePairRequestMessageResult {
-            error: success(),
-            request_wire_bytes: vec_into_buffer(r.envelope),
-            initiator_contact_message_wire_bytes: vec_into_buffer(
-                r.initiator_contact_message.encode_to_vec(),
-            ),
-            secret_key_material: vec_into_buffer(serialize_pairing_secret_key_material(
-                &r.secret_key,
-            )),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match request::produce(
+            sender_kind,
+            own,
+            &contact_message,
+            communication_info,
+            parameter_range,
+        ) {
+            Ok(r) => ProducePairRequestMessageResult {
+                error: success(),
+                request_wire_bytes: vec_into_buffer(r.envelope),
+                initiator_contact_message_wire_bytes: vec_into_buffer(
+                    r.initiator_contact_message.encode_to_vec(),
+                ),
+                secret_key_material: vec_into_buffer(serialize_pairing_secret_key_material(
+                    &r.secret_key,
+                )),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// `parameter_range_ptr` may be null / zero-length to declare no parameter
@@ -470,50 +637,52 @@ pub extern "C" fn extract_pair_request(
     parameter_range_ptr: *const u8,
     parameter_range_len: usize,
 ) -> ExtractPairRequestResult {
-    let with_err = |error| ExtractPairRequestResult {
-        error,
-        channel_id: 0,
-        request_proto_bytes: empty_buffer(),
-    };
-
-    let request_bytes = match parse_buffer(request_ptr, request_len, "request_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let pairing_secret_key_material =
-        match decode_secret_key_material(secret_key_material_ptr, secret_key_material_len) {
-            Ok(m) => m,
-            Err(e) => return with_err(e),
+    guard(|| {
+        let with_err = |error| ExtractPairRequestResult {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
         };
 
-    let parameter_range =
-        match decode_optional_parameter_range(parameter_range_ptr, parameter_range_len) {
-            Ok(p) => p,
+        let request_bytes = match parse_buffer(request_ptr, request_len, "request_ptr") {
+            Ok(b) => b,
             Err(e) => return with_err(e),
         };
+        let pairing_secret_key_material =
+            match decode_secret_key_material(secret_key_material_ptr, secret_key_material_len) {
+                Ok(m) => m,
+                Err(e) => return with_err(e),
+            };
 
-    let channel_id = match DeRecMessage::decode(request_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
+        let parameter_range =
+            match decode_optional_parameter_range(parameter_range_ptr, parameter_range_len) {
+                Ok(p) => p,
+                Err(e) => return with_err(e),
+            };
+
+        let channel_id = match DeRecMessage::decode(request_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match request::extract(
+            request_bytes,
+            pairing_secret_key_material.ecies_secret_key(),
+            parameter_range.as_ref(),
+        ) {
+            Ok(r) => ExtractPairRequestResult {
+                error: success(),
+                channel_id,
+                request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match request::extract(
-        request_bytes,
-        pairing_secret_key_material.ecies_secret_key(),
-        parameter_range.as_ref(),
-    ) {
-        Ok(r) => ExtractPairRequestResult {
-            error: success(),
-            channel_id,
-            request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// `request_proto_ptr` / `request_proto_len` must be the `request_proto_bytes`
@@ -546,19 +715,21 @@ pub extern "C" fn produce_pair_response_message(
     parameter_range_len: usize,
     unsafe_connection: u32,
 ) -> ProducePairResponseMessageResult {
-    produce_pair_response_with(
-        response::produce,
-        channel_id,
-        request_proto_ptr,
-        request_proto_len,
-        secret_key_material_ptr,
-        secret_key_material_len,
-        communication_info_ptr,
-        communication_info_len,
-        parameter_range_ptr,
-        parameter_range_len,
-        unsafe_connection,
-    )
+    guard(|| {
+        produce_pair_response_with(
+            response::produce,
+            channel_id,
+            request_proto_ptr,
+            request_proto_len,
+            secret_key_material_ptr,
+            secret_key_material_len,
+            communication_info_ptr,
+            communication_info_len,
+            parameter_range_ptr,
+            parameter_range_len,
+            unsafe_connection,
+        )
+    })
 }
 
 /// [`produce_pair_response_message`] for a requester that speaks a protocol
@@ -586,21 +757,23 @@ pub extern "C" fn produce_pair_response_message_legacy(
     parameter_range_len: usize,
     unsafe_connection: u32,
 ) -> ProducePairResponseMessageResult {
-    #[allow(deprecated)]
-    let produce: ProduceResponse = response::produce_legacy;
-    produce_pair_response_with(
-        produce,
-        channel_id,
-        request_proto_ptr,
-        request_proto_len,
-        secret_key_material_ptr,
-        secret_key_material_len,
-        communication_info_ptr,
-        communication_info_len,
-        parameter_range_ptr,
-        parameter_range_len,
-        unsafe_connection,
-    )
+    guard(|| {
+        #[allow(deprecated)]
+        let produce: ProduceResponse = response::produce_legacy;
+        produce_pair_response_with(
+            produce,
+            channel_id,
+            request_proto_ptr,
+            request_proto_len,
+            secret_key_material_ptr,
+            secret_key_material_len,
+            communication_info_ptr,
+            communication_info_len,
+            parameter_range_ptr,
+            parameter_range_len,
+            unsafe_connection,
+        )
+    })
 }
 
 /// [`response::produce`] or its legacy twin.
@@ -702,43 +875,45 @@ pub extern "C" fn extract_pair_response(
     secret_key_material_ptr: *const u8,
     secret_key_material_len: usize,
 ) -> ExtractPairResponseResult {
-    let with_err = |error| ExtractPairResponseResult {
-        error,
-        channel_id: 0,
-        response_proto_bytes: empty_buffer(),
-    };
-
-    let response_bytes = match parse_buffer(response_ptr, response_len, "response_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let pairing_secret_key_material =
-        match decode_secret_key_material(secret_key_material_ptr, secret_key_material_len) {
-            Ok(m) => m,
-            Err(e) => return with_err(e),
+    guard(|| {
+        let with_err = |error| ExtractPairResponseResult {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
         };
 
-    let channel_id = match DeRecMessage::decode(response_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
-        }
-    };
+        let response_bytes = match parse_buffer(response_ptr, response_len, "response_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let pairing_secret_key_material =
+            match decode_secret_key_material(secret_key_material_ptr, secret_key_material_len) {
+                Ok(m) => m,
+                Err(e) => return with_err(e),
+            };
 
-    match response::extract(
-        response_bytes,
-        pairing_secret_key_material.ecies_secret_key(),
-    ) {
-        Ok(r) => ExtractPairResponseResult {
-            error: success(),
-            channel_id,
-            response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        let channel_id = match DeRecMessage::decode(response_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match response::extract(
+            response_bytes,
+            pairing_secret_key_material.ecies_secret_key(),
+        ) {
+            Ok(r) => ExtractPairResponseResult {
+                error: success(),
+                channel_id,
+                response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// `response_proto_ptr` / `response_proto_len` must be the
@@ -767,17 +942,19 @@ pub extern "C" fn process_pair_response_message(
     parameter_range_ptr: *const u8,
     parameter_range_len: usize,
 ) -> ProcessPairResponseMessageResult {
-    process_pair_response_with(
-        response::process,
-        contact_message_ptr,
-        contact_message_len,
-        response_proto_ptr,
-        response_proto_len,
-        secret_key_material_ptr,
-        secret_key_material_len,
-        parameter_range_ptr,
-        parameter_range_len,
-    )
+    guard(|| {
+        process_pair_response_with(
+            response::process,
+            contact_message_ptr,
+            contact_message_len,
+            response_proto_ptr,
+            response_proto_len,
+            secret_key_material_ptr,
+            secret_key_material_len,
+            parameter_range_ptr,
+            parameter_range_len,
+        )
+    })
 }
 
 /// [`process_pair_response_message`] for a contact creator that speaks a
@@ -803,19 +980,21 @@ pub extern "C" fn process_pair_response_message_legacy(
     parameter_range_ptr: *const u8,
     parameter_range_len: usize,
 ) -> ProcessPairResponseMessageResult {
-    #[allow(deprecated)]
-    let process: ProcessResponse = response::process_legacy;
-    process_pair_response_with(
-        process,
-        contact_message_ptr,
-        contact_message_len,
-        response_proto_ptr,
-        response_proto_len,
-        secret_key_material_ptr,
-        secret_key_material_len,
-        parameter_range_ptr,
-        parameter_range_len,
-    )
+    guard(|| {
+        #[allow(deprecated)]
+        let process: ProcessResponse = response::process_legacy;
+        process_pair_response_with(
+            process,
+            contact_message_ptr,
+            contact_message_len,
+            response_proto_ptr,
+            response_proto_len,
+            secret_key_material_ptr,
+            secret_key_material_len,
+            parameter_range_ptr,
+            parameter_range_len,
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -909,41 +1088,45 @@ pub extern "C" fn produce_pre_pair_request_message(
     contact_message_ptr: *const u8,
     contact_message_len: usize,
 ) -> ProducePrePairRequestMessageResult {
-    let with_err = |error| ProducePrePairRequestMessageResult {
-        error,
-        envelope_wire_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProducePrePairRequestMessageResult {
+            error,
+            envelope_wire_bytes: empty_buffer(),
+        };
 
-    let transport_protocols =
-        match decode_transport_protocol_list(transport_protocols_ptr, transport_protocols_len) {
+        let transport_protocols = match decode_transport_protocol_list(
+            transport_protocols_ptr,
+            transport_protocols_len,
+        ) {
             Ok(t) => t,
             Err(e) => return with_err(e),
         };
-    let contact_message_bytes = match parse_buffer(
-        contact_message_ptr,
-        contact_message_len,
-        "contact_message_ptr",
-    ) {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let contact_message = match ContactMessage::decode(contact_message_bytes) {
-        Ok(c) => c,
-        Err(_) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "contact_message_bytes is not a valid ContactMessage",
-            ));
-        }
-    };
+        let contact_message_bytes = match parse_buffer(
+            contact_message_ptr,
+            contact_message_len,
+            "contact_message_ptr",
+        ) {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let contact_message = match ContactMessage::decode(contact_message_bytes) {
+            Ok(c) => c,
+            Err(_) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "contact_message_bytes is not a valid ContactMessage",
+                ));
+            }
+        };
 
-    match request::produce_pre_pair_request(transport_protocols, &contact_message) {
-        Ok(r) => ProducePrePairRequestMessageResult {
-            error: success(),
-            envelope_wire_bytes: vec_into_buffer(r.envelope),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match request::produce_pre_pair_request(transport_protocols, &contact_message) {
+            Ok(r) => ProducePrePairRequestMessageResult {
+                error: success(),
+                envelope_wire_bytes: vec_into_buffer(r.envelope),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// Decodes a plaintext `PrePairRequestMessage` envelope.
@@ -956,35 +1139,37 @@ pub extern "C" fn extract_pre_pair_request(
     envelope_ptr: *const u8,
     envelope_len: usize,
 ) -> ExtractPrePairRequestResult {
-    let with_err = |error| ExtractPrePairRequestResult {
-        error,
-        channel_id: 0,
-        request_proto_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ExtractPrePairRequestResult {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
+        };
 
-    let envelope_bytes = match parse_buffer(envelope_ptr, envelope_len, "envelope_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
+        let envelope_bytes = match parse_buffer(envelope_ptr, envelope_len, "envelope_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
 
-    let channel_id = match DeRecMessage::decode(envelope_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
+        let channel_id = match DeRecMessage::decode(envelope_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match request::extract_pre_pair(envelope_bytes) {
+            Ok(r) => ExtractPrePairRequestResult {
+                error: success(),
+                channel_id,
+                request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match request::extract_pre_pair(envelope_bytes) {
-        Ok(r) => ExtractPrePairRequestResult {
-            error: success(),
-            channel_id,
-            request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// Builds a plaintext `PrePairResponseMessage` envelope republishing the
@@ -1005,42 +1190,44 @@ pub extern "C" fn produce_pre_pair_response_message(
     secret_key_material_ptr: *const u8,
     secret_key_material_len: usize,
 ) -> ProducePrePairResponseMessageResult {
-    let with_err = |error| ProducePrePairResponseMessageResult {
-        error,
-        envelope_wire_bytes: empty_buffer(),
-    };
-
-    let request_bytes =
-        match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
-            Ok(b) => b,
-            Err(e) => return with_err(e),
+    guard(|| {
+        let with_err = |error| ProducePrePairResponseMessageResult {
+            error,
+            envelope_wire_bytes: empty_buffer(),
         };
-    let request = match PrePairRequestMessage::decode(request_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode PrePairRequestMessage: {e}"),
-            ));
+
+        let request_bytes =
+            match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+        let request = match PrePairRequestMessage::decode(request_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode PrePairRequestMessage: {e}"),
+                ));
+            }
+        };
+        let pairing_secret_key_material =
+            match decode_secret_key_material(secret_key_material_ptr, secret_key_material_len) {
+                Ok(m) => m,
+                Err(e) => return with_err(e),
+            };
+
+        match response::produce_pre_pair(
+            ChannelId(channel_id),
+            &request,
+            &pairing_secret_key_material,
+        ) {
+            Ok(r) => ProducePrePairResponseMessageResult {
+                error: success(),
+                envelope_wire_bytes: vec_into_buffer(r.envelope),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-    let pairing_secret_key_material =
-        match decode_secret_key_material(secret_key_material_ptr, secret_key_material_len) {
-            Ok(m) => m,
-            Err(e) => return with_err(e),
-        };
-
-    match response::produce_pre_pair(
-        ChannelId(channel_id),
-        &request,
-        &pairing_secret_key_material,
-    ) {
-        Ok(r) => ProducePrePairResponseMessageResult {
-            error: success(),
-            envelope_wire_bytes: vec_into_buffer(r.envelope),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// Decodes a plaintext `PrePairResponseMessage` envelope.
@@ -1053,35 +1240,37 @@ pub extern "C" fn extract_pre_pair_response(
     envelope_ptr: *const u8,
     envelope_len: usize,
 ) -> ExtractPrePairResponseResult {
-    let with_err = |error| ExtractPrePairResponseResult {
-        error,
-        channel_id: 0,
-        response_proto_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ExtractPrePairResponseResult {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
+        };
 
-    let envelope_bytes = match parse_buffer(envelope_ptr, envelope_len, "envelope_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
+        let envelope_bytes = match parse_buffer(envelope_ptr, envelope_len, "envelope_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
 
-    let channel_id = match DeRecMessage::decode(envelope_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
+        let channel_id = match DeRecMessage::decode(envelope_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match response::extract_pre_pair(envelope_bytes) {
+            Ok(r) => ExtractPrePairResponseResult {
+                error: success(),
+                channel_id,
+                response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match response::extract_pre_pair(envelope_bytes) {
-        Ok(r) => ExtractPrePairResponseResult {
-            error: success(),
-            channel_id,
-            response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// Contact-creator side of a `NO_KEYS` pairing: generates key material and
@@ -1104,37 +1293,39 @@ pub extern "C" fn produce_pre_pair_no_keys_response_message(
     request_proto_ptr: *const u8,
     request_proto_len: usize,
 ) -> ProducePrePairNoKeysResponseMessageResult {
-    let with_err = |error| ProducePrePairNoKeysResponseMessageResult {
-        error,
-        envelope_wire_bytes: empty_buffer(),
-        secret_key_material: empty_buffer(),
-    };
-
-    let request_bytes =
-        match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
-            Ok(b) => b,
-            Err(e) => return with_err(e),
+    guard(|| {
+        let with_err = |error| ProducePrePairNoKeysResponseMessageResult {
+            error,
+            envelope_wire_bytes: empty_buffer(),
+            secret_key_material: empty_buffer(),
         };
-    let request = match PrePairRequestMessage::decode(request_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode PrePairRequestMessage: {e}"),
-            ));
-        }
-    };
 
-    match response::produce_pre_pair_no_keys(ChannelId(channel_id), &request) {
-        Ok(r) => ProducePrePairNoKeysResponseMessageResult {
-            error: success(),
-            envelope_wire_bytes: vec_into_buffer(r.envelope),
-            secret_key_material: vec_into_buffer(serialize_pairing_secret_key_material(
-                &r.pairing_secret_key_material,
-            )),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        let request_bytes =
+            match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+        let request = match PrePairRequestMessage::decode(request_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode PrePairRequestMessage: {e}"),
+                ));
+            }
+        };
+
+        match response::produce_pre_pair_no_keys(ChannelId(channel_id), &request) {
+            Ok(r) => ProducePrePairNoKeysResponseMessageResult {
+                error: success(),
+                envelope_wire_bytes: vec_into_buffer(r.envelope),
+                secret_key_material: vec_into_buffer(serialize_pairing_secret_key_material(
+                    &r.pairing_secret_key_material,
+                )),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// Scanner side of a `NO_KEYS` pairing: accepts the contact creator's public
@@ -1155,56 +1346,58 @@ pub extern "C" fn process_pre_pair_no_keys_response_message(
     response_proto_ptr: *const u8,
     response_proto_len: usize,
 ) -> ProcessPrePairResponseMessageResult {
-    let with_err = |error| ProcessPrePairResponseMessageResult {
-        error,
-        mlkem_encapsulation_key: empty_buffer(),
-        ecies_public_key: empty_buffer(),
-        nonce: 0,
-        fingerprint_commitment: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProcessPrePairResponseMessageResult {
+            error,
+            mlkem_encapsulation_key: empty_buffer(),
+            ecies_public_key: empty_buffer(),
+            nonce: 0,
+            fingerprint_commitment: empty_buffer(),
+        };
 
-    let contact_message_bytes = match parse_buffer(
-        contact_message_ptr,
-        contact_message_len,
-        "contact_message_ptr",
-    ) {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let contact_message = match ContactMessage::decode(contact_message_bytes) {
-        Ok(c) => c,
-        Err(_) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "contact_message_bytes is not a valid ContactMessage",
-            ));
-        }
-    };
-    let response_bytes =
-        match parse_buffer(response_proto_ptr, response_proto_len, "response_proto_ptr") {
+        let contact_message_bytes = match parse_buffer(
+            contact_message_ptr,
+            contact_message_len,
+            "contact_message_ptr",
+        ) {
             Ok(b) => b,
             Err(e) => return with_err(e),
         };
-    let response = match PrePairResponseMessage::decode(response_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode PrePairResponseMessage: {e}"),
-            ));
-        }
-    };
+        let contact_message = match ContactMessage::decode(contact_message_bytes) {
+            Ok(c) => c,
+            Err(_) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "contact_message_bytes is not a valid ContactMessage",
+                ));
+            }
+        };
+        let response_bytes =
+            match parse_buffer(response_proto_ptr, response_proto_len, "response_proto_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+        let response = match PrePairResponseMessage::decode(response_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode PrePairResponseMessage: {e}"),
+                ));
+            }
+        };
 
-    match response::process_pre_pair_no_keys(&contact_message, &response) {
-        Ok(r) => ProcessPrePairResponseMessageResult {
-            error: success(),
-            mlkem_encapsulation_key: vec_into_buffer(r.mlkem_encapsulation_key),
-            ecies_public_key: vec_into_buffer(r.ecies_public_key),
-            nonce: r.nonce,
-            fingerprint_commitment: vec_into_buffer(r.fingerprint_commitment),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match response::process_pre_pair_no_keys(&contact_message, &response) {
+            Ok(r) => ProcessPrePairResponseMessageResult {
+                error: success(),
+                mlkem_encapsulation_key: vec_into_buffer(r.mlkem_encapsulation_key),
+                ecies_public_key: vec_into_buffer(r.ecies_public_key),
+                nonce: r.nonce,
+                fingerprint_commitment: vec_into_buffer(r.fingerprint_commitment),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// The human-readable fingerprint of a pairing's shared key. See
@@ -1218,24 +1411,26 @@ pub extern "C" fn pairing_fingerprint(
     shared_key_ptr: *const u8,
     shared_key_len: usize,
 ) -> PairingFingerprintResult {
-    let with_err = |error| PairingFingerprintResult {
-        error,
-        fingerprint: ptr::null_mut(),
-    };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
-    match CString::new(pairing::fingerprint(&shared_key)) {
-        Ok(c) => PairingFingerprintResult {
-            error: success(),
-            fingerprint: c.into_raw(),
-        },
-        Err(_) => with_err(ffi_error(
-            DEREC_CODE_FFI_BAD_PROTO,
-            "fingerprint contains NUL byte",
-        )),
-    }
+    guard(|| {
+        let with_err = |error| PairingFingerprintResult {
+            error,
+            fingerprint: ptr::null_mut(),
+        };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
+        match CString::new(pairing::fingerprint(&shared_key)) {
+            Ok(c) => PairingFingerprintResult {
+                error: success(),
+                fingerprint: c.into_raw(),
+            },
+            Err(_) => with_err(ffi_error(
+                DEREC_CODE_FFI_BAD_PROTO,
+                "fingerprint contains NUL byte",
+            )),
+        }
+    })
 }
 
 /// Scanner-side: validates a decoded `PrePairResponseMessage` against the
@@ -1257,56 +1452,58 @@ pub extern "C" fn process_pre_pair_response_message(
     response_proto_ptr: *const u8,
     response_proto_len: usize,
 ) -> ProcessPrePairResponseMessageResult {
-    let with_err = |error| ProcessPrePairResponseMessageResult {
-        error,
-        mlkem_encapsulation_key: empty_buffer(),
-        ecies_public_key: empty_buffer(),
-        nonce: 0,
-        fingerprint_commitment: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProcessPrePairResponseMessageResult {
+            error,
+            mlkem_encapsulation_key: empty_buffer(),
+            ecies_public_key: empty_buffer(),
+            nonce: 0,
+            fingerprint_commitment: empty_buffer(),
+        };
 
-    let contact_message_bytes = match parse_buffer(
-        contact_message_ptr,
-        contact_message_len,
-        "contact_message_ptr",
-    ) {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let contact_message = match ContactMessage::decode(contact_message_bytes) {
-        Ok(c) => c,
-        Err(_) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "contact_message_bytes is not a valid ContactMessage",
-            ));
-        }
-    };
-    let response_bytes =
-        match parse_buffer(response_proto_ptr, response_proto_len, "response_proto_ptr") {
+        let contact_message_bytes = match parse_buffer(
+            contact_message_ptr,
+            contact_message_len,
+            "contact_message_ptr",
+        ) {
             Ok(b) => b,
             Err(e) => return with_err(e),
         };
-    let response = match PrePairResponseMessage::decode(response_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode PrePairResponseMessage: {e}"),
-            ));
-        }
-    };
+        let contact_message = match ContactMessage::decode(contact_message_bytes) {
+            Ok(c) => c,
+            Err(_) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "contact_message_bytes is not a valid ContactMessage",
+                ));
+            }
+        };
+        let response_bytes =
+            match parse_buffer(response_proto_ptr, response_proto_len, "response_proto_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+        let response = match PrePairResponseMessage::decode(response_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode PrePairResponseMessage: {e}"),
+                ));
+            }
+        };
 
-    match response::process_pre_pair(&contact_message, &response) {
-        Ok(r) => ProcessPrePairResponseMessageResult {
-            error: success(),
-            mlkem_encapsulation_key: vec_into_buffer(r.mlkem_encapsulation_key),
-            ecies_public_key: vec_into_buffer(r.ecies_public_key),
-            nonce: r.nonce,
-            fingerprint_commitment: vec_into_buffer(r.fingerprint_commitment),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match response::process_pre_pair(&contact_message, &response) {
+            Ok(r) => ProcessPrePairResponseMessageResult {
+                error: success(),
+                mlkem_encapsulation_key: vec_into_buffer(r.mlkem_encapsulation_key),
+                ecies_public_key: vec_into_buffer(r.ecies_public_key),
+                nonce: r.nonce,
+                fingerprint_commitment: vec_into_buffer(r.fingerprint_commitment),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// Rewrites [`CONTACT_U64_ID_FIELDS`] from JSON numbers to decimal strings.

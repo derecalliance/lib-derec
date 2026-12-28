@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 DeRec Alliance. All rights reserved.
 
+use crate::ffi::guard::guard_or;
+
 /// A fresh replica identity. See [`derec_library::generate_replica_id`]: the caller
 /// persists it once per device and passes the same value on every protocol
-/// init. Never `0`.
+/// init. Never `0`, unless the library panicked (for instance when the
+/// operating system's random source fails): `0` is not a valid replica id,
+/// so a protocol init given it fails.
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_generate_replica_id() -> u64 {
-    derec_library::generate_replica_id()
+    guard_or(derec_library::generate_replica_id, |_message| 0)
 }
 
 #[cfg(test)]

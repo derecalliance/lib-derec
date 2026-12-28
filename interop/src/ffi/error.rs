@@ -26,10 +26,13 @@ use std::ffi::CString;
 use std::os::raw::c_char;
 use std::{mem, ptr};
 
+use crate::ffi::guard::guard_or;
 use derec_library::Error;
 use derec_library::interop_support::classify;
 use derec_library::protocol::RestoreError;
 use derec_library::{RecoveryError, SharingError};
+
+use crate::error_message::with_sources;
 
 #[repr(C)]
 pub struct DeRecError {
@@ -297,7 +300,7 @@ pub(crate) fn from_lib_error(err: impl Into<Error>) -> DeRecError {
         return from_restore_error(e);
     }
     let (category, code) = categorize(&err);
-    let message = to_owned_cstring(&err.to_string());
+    let message = to_owned_cstring(&with_sources(&err));
 
     let (peer_status, peer_memo) = err
         .as_non_ok_status()
@@ -365,27 +368,32 @@ pub(crate) fn from_restore_error(err: RestoreError) -> DeRecError {
 /// then see a null-pointer no-op instead of corrupting the heap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn derec_free_error(error: *mut DeRecError) {
-    if error.is_null() {
-        return;
-    }
-    // SAFETY: the caller's contract requires `error` to point to a
-    // fully-initialized `DeRecError`; we reborrow it mutably so the
-    // pointer-nulling step below propagates back to the caller's
-    // struct.
-    let error = unsafe { &mut *error };
-    if !error.message.is_null() {
-        let message = mem::replace(&mut error.message, ptr::null_mut());
-        // SAFETY: `message` was produced by `CString::into_raw` in
-        // `to_owned_cstring`. We swapped in null above so even if a
-        // future caller invokes us again on the same struct, the
-        // null check above prevents a second `from_raw`.
-        unsafe { drop(CString::from_raw(message)) };
-    }
-    if !error.peer_memo.is_null() {
-        let peer_memo = mem::replace(&mut error.peer_memo, ptr::null_mut());
-        // SAFETY: same as `message`.
-        unsafe { drop(CString::from_raw(peer_memo)) };
-    }
+    guard_or(
+        || {
+            if error.is_null() {
+                return;
+            }
+            // SAFETY: the caller's contract requires `error` to point to a
+            // fully-initialized `DeRecError`; we reborrow it mutably so the
+            // pointer-nulling step below propagates back to the caller's
+            // struct.
+            let error = unsafe { &mut *error };
+            if !error.message.is_null() {
+                let message = mem::replace(&mut error.message, ptr::null_mut());
+                // SAFETY: `message` was produced by `CString::into_raw` in
+                // `to_owned_cstring`. We swapped in null above so even if a
+                // future caller invokes us again on the same struct, the
+                // null check above prevents a second `from_raw`.
+                unsafe { drop(CString::from_raw(message)) };
+            }
+            if !error.peer_memo.is_null() {
+                let peer_memo = mem::replace(&mut error.peer_memo, ptr::null_mut());
+                // SAFETY: same as `message`.
+                unsafe { drop(CString::from_raw(peer_memo)) };
+            }
+        },
+        |_message| (),
+    )
 }
 
 fn categorize(err: &Error) -> (i32, i32) {

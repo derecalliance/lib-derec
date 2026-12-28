@@ -77,6 +77,8 @@ internal static class Protocol
         RunOrchestratorSharingRoundKeyTest();
         RunOrchestratorProtectSecretWeightTest();
         RunStoredRoundThresholdBelowTwoTest();
+        RunHelperListedTwiceTest();
+        RunSecretOfAnotherKindTest();
         RunProtectSecretPerTargetFailureTest();
         RunShareSubsharesTest();
         RunStickyThresholdTest();
@@ -1047,6 +1049,87 @@ internal static class Protocol
         Console.WriteLine("  [Owner] a round stored with threshold 0 is not met  ✓");
 
         Console.WriteLine("Stored round threshold below 2 test passed.\n");
+    }
+
+    /// <summary>
+    /// A channel store that lists the same helper more than once has each
+    /// helper used once: the round splits for two helpers, not four, and
+    /// meets the default threshold of 2.
+    /// </summary>
+    private static void RunHelperListedTwiceTest()
+    {
+        Console.WriteLine("=== Helper listed twice test ===");
+
+        const ulong secretId = 0x4410UL;
+        using var owner = MakeNode("Owner", "https://owner.example.com", new NodeOptions(SecretId: secretId));
+        using var helperA = MakeNode("HelperA", "https://helper-a.example.com", new NodeOptions(SecretId: secretId));
+        using var helperB = MakeNode("HelperB", "https://helper-b.example.com", new NodeOptions(SecretId: secretId));
+        ulong channelA = DoOrchestratorPair(helperA, helperA.Transport, owner, owner.Transport, 4411UL);
+        ulong channelB = DoOrchestratorPair(helperB, helperB.Transport, owner, owner.Transport, 4412UL);
+        owner.ChannelStore.ListHelpersTwice = true;
+
+        var startEvents = owner.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+        {
+            Secrets = new[]
+            {
+                new UserSecret { Id = new byte[] { 45 }, Name = "listed twice", Data = Encoding.UTF8.GetBytes("a helper the store lists twice") },
+            },
+        }).GetAwaiter().GetResult();
+        var started = startEvents.OfType<ProtectSecretStartedEvent>().Select(e => e.ChannelId).OrderBy(c => c).ToArray();
+        var expected = new[] { channelA, channelB }.OrderBy(c => c).ToArray();
+        if (!started.SequenceEqual(expected))
+            throw new InvalidOperationException(
+                $"one ProtectSecretStarted per helper [{string.Join(", ", expected)}], got [{string.Join(", ", started)}]");
+
+        var events = PumpAll(new[]
+        {
+            (owner, "https://owner.example.com"),
+            (helperA, "https://helper-a.example.com"),
+            (helperB, "https://helper-b.example.com"),
+        });
+        var complete = events.OfType<SharingCompleteEvent>().FirstOrDefault()
+            ?? throw new InvalidOperationException($"the round completes once every helper confirms; got [{string.Join(", ", events)}]");
+        if (!complete.ThresholdMet)
+            throw new InvalidOperationException("two helpers must meet the default threshold of 2");
+        Console.WriteLine("  [Owner] a helper listed twice by the store is used once  ✓");
+
+        Console.WriteLine("Helper listed twice test passed.\n");
+    }
+
+    /// <summary>
+    /// A secret store answering a <see cref="SecretKind.SharedKey"/> request
+    /// with a record of another kind is refused as a secret-store error,
+    /// rather than read as a channel that is not paired.
+    /// </summary>
+    private static void RunSecretOfAnotherKindTest()
+    {
+        Console.WriteLine("=== Secret of another kind test ===");
+
+        const ulong secretId = 0x4420UL;
+        using var owner = MakeNode("Owner", "https://owner.example.com", new NodeOptions(SecretId: secretId));
+        using var helper = MakeNode("Helper", "https://helper.example.com", new NodeOptions(SecretId: secretId));
+        ulong channelId = DoOrchestratorPair(helper, helper.Transport, owner, owner.Transport, 4421UL);
+        owner.SecretStore.PairingSecretFor.Add(channelId);
+
+        DeRecException? refused = null;
+        try
+        {
+            owner.Protocol.StartAsync(FlowKind.Discovery, new DiscoveryParams
+            {
+                Target = Target.One(channelId),
+            }).GetAwaiter().GetResult();
+        }
+        catch (DeRecException e)
+        {
+            refused = e;
+        }
+        if (refused is null || refused.Category != DeRecCategory.SecretStore || refused.Code != DeRecCode.StoreError
+            || !refused.Message.Contains("secret store returned a PairingSecret record for a SharedKey request"))
+            throw new InvalidOperationException(
+                $"a record of another kind must fail as a secret-store error, not as an unpaired channel, got {(refused is null ? "no error" : $"{refused.CategoryName}/{refused.Code}: {refused.Message}")}");
+        Console.WriteLine("  [Owner] a PairingSecret record answering a SharedKey request is refused  ✓");
+
+        Console.WriteLine("Secret of another kind test passed.\n");
     }
 
     /// <summary>

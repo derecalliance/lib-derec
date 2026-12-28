@@ -53,6 +53,9 @@ type memChannelStore struct {
 	helpers map[[2]uint64]protocol.HelperChannel
 	members map[[2]uint64]protocol.ReplicaMember
 	links   map[[2]uint64]map[uint64]struct{}
+	// listHelpersTwice makes ListHelpers return every row twice, the shape
+	// a store built on a join produces.
+	listHelpersTwice bool
 }
 
 func newMemChannelStore() *memChannelStore {
@@ -134,6 +137,9 @@ func (s *memChannelStore) ListHelpers(secretID uint64, filter protocol.HelperFil
 			out = append(out, h)
 		}
 	}
+	if s.listHelpersTwice {
+		out = append(out, out...)
+	}
 	return out, nil
 }
 
@@ -204,6 +210,9 @@ type memSecretStore struct {
 	// and loadManyKinds the kind each of those calls asked for.
 	loadManyCalls [][]uint64
 	loadManyKinds []protocol.SecretKind
+	// pairingSecretFor lists the channels whose SharedKey requests are
+	// answered with a record of kind PairingSecret.
+	pairingSecretFor map[uint64]bool
 }
 
 func newMemSecretStore() *memSecretStore {
@@ -214,6 +223,9 @@ func (s *memSecretStore) Load(secretID, channelID uint64, kind protocol.SecretKi
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.data[secretStoreKey{secretID, channelID, kind}]
+	if ok && kind == protocol.SecretKindSharedKey && s.pairingSecretFor[channelID] {
+		v.Kind = protocol.SecretKindPairingSecret
+	}
 	return v, ok, nil
 }
 
@@ -225,6 +237,9 @@ func (s *memSecretStore) LoadMany(secretID uint64, channelIDs []uint64, kind pro
 	out := make([]*protocol.SecretValue, len(channelIDs))
 	for i, c := range channelIDs {
 		if v, ok := s.data[secretStoreKey{secretID, c, kind}]; ok {
+			if kind == protocol.SecretKindSharedKey && s.pairingSecretFor[c] {
+				v.Kind = protocol.SecretKindPairingSecret
+			}
 			out[i] = &v
 		}
 	}
@@ -1406,6 +1421,74 @@ func runStoredRoundThresholdBelowTwo() {
 	assertTrue(complete != nil, "the round completes once every helper confirms, got %+v", shareEvents)
 	assertTrue(!complete.ThresholdMet, "a round stored with threshold 0 must not count as met")
 	fmt.Println("  [owner] a round stored with threshold 0 is not met  ✓")
+}
+
+// runHelperListedTwice checks that a channel store listing the same helper
+// more than once has each helper used once: the round splits for two
+// helpers, not four, and meets the default threshold of 2.
+func runHelperListedTwice() {
+	fmt.Println("=== Protocol helper listed twice test ===")
+
+	const threshold = 2
+	owner := newPeer("owner", "https://owner-listed-twice.example.com", threshold)
+	helperA := newPeer("helper-a", "https://helper-a-listed-twice.example.com", threshold)
+	helperB := newPeer("helper-b", "https://helper-b-listed-twice.example.com", threshold)
+	defer owner.proto.Close()
+	defer helperA.proto.Close()
+	defer helperB.proto.Close()
+	channelA := pairPeers(owner, helperA, 4411)
+	channelB := pairPeers(owner, helperB, 4412)
+	owner.channelStore.mu.Lock()
+	owner.channelStore.listHelpersTwice = true
+	owner.channelStore.mu.Unlock()
+
+	events, err := owner.proto.Start(protocol.FlowKindProtectSecret, protocol.ProtectSecretParams{
+		Secrets: []protocol.UserSecret{{ID: []byte{45}, Name: "listed twice", Data: []byte("a helper the store lists twice")}},
+	})
+	must(err, "owner.Start(ProtectSecret) with a helper listed twice")
+	started := map[uint64]int{}
+	for _, ev := range events {
+		if ev.Type == protocol.EventTypeProtectSecretStarted {
+			started[ev.ChannelID]++
+		}
+	}
+	assertTrue(len(started) == 2 && started[channelA] == 1 && started[channelB] == 1,
+		"one ProtectSecretStarted per helper (%d, %d), got %v", channelA, channelB, started)
+
+	var complete *protocol.Event
+	shareEvents := pumpMany([]*peer{owner, helperA, helperB})
+	for i := range shareEvents {
+		if shareEvents[i].Type == protocol.EventTypeSharingComplete {
+			complete = &shareEvents[i]
+		}
+	}
+	assertTrue(complete != nil, "the round completes once every helper confirms, got %+v", shareEvents)
+	assertTrue(complete.ThresholdMet, "two helpers must meet the default threshold of 2")
+	fmt.Println("  [owner] a helper listed twice by the store is used once  ✓")
+}
+
+// runSecretOfAnotherKind checks that a secret store answering a SharedKey
+// request with a record of another kind is refused as a secret-store error,
+// rather than read as a channel that is not paired.
+func runSecretOfAnotherKind() {
+	fmt.Println("=== Protocol secret of another kind test ===")
+
+	const threshold = 2
+	owner := newPeer("owner", "https://owner-other-kind.example.com", threshold)
+	helper := newPeer("helper", "https://helper-other-kind.example.com", threshold)
+	defer owner.proto.Close()
+	defer helper.proto.Close()
+	channelID := pairPeers(owner, helper, 4421)
+	owner.secretStore.mu.Lock()
+	owner.secretStore.pairingSecretFor = map[uint64]bool{channelID: true}
+	owner.secretStore.mu.Unlock()
+
+	_, err := owner.proto.Start(protocol.FlowKindDiscovery, protocol.DiscoveryParams{Target: protocol.TargetOne(channelID)})
+	var de *derec.Error
+	assertTrue(errors.As(err, &de) && de.Category == derec.CategorySecretStore && de.Code == derec.CodeStoreError &&
+		strings.Contains(de.Message, "secret store returned a PairingSecret record for a SharedKey request"),
+		"a record of another kind must fail as a secret-store error naming both kinds, not as an unpaired channel, got %v", err)
+	fmt.Println("  [owner] a PairingSecret record answering a SharedKey request is refused  ✓")
 }
 
 // runProtocolStickyThreshold checks that the threshold is sticky: each

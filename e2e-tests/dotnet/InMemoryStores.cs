@@ -23,6 +23,12 @@ internal sealed class InMemoryChannelStore : IChannelStore
     private readonly Dictionary<(ulong, ulong), ReplicaMember> _members = new();
     private readonly Dictionary<(ulong, ulong), HashSet<ulong>> _links = new();
 
+    /// <summary>
+    /// When set, <see cref="ListHelpers"/> returns every row twice, the shape
+    /// a store built on a join produces.
+    /// </summary>
+    public bool ListHelpersTwice { get; set; }
+
     public ChannelRecord? Load(ulong secretId, ulong channelId, ulong replicaId)
     {
         if (replicaId == 0)
@@ -59,11 +65,15 @@ internal sealed class InMemoryChannelStore : IChannelStore
             Remove(secretId, channelId, replicaId);
     }
 
-    public IEnumerable<HelperChannel> ListHelpers(ulong secretId, HelperFilter filter) =>
-        _helpers
+    public IEnumerable<HelperChannel> ListHelpers(ulong secretId, HelperFilter filter)
+    {
+        var rows = _helpers
             .Where(kv => kv.Key.Item1 == secretId)
             .Select(kv => kv.Value)
-            .Where(c => filter.Matches(c.ChannelId, c.Status, c.PeerRole));
+            .Where(c => filter.Matches(c.ChannelId, c.Status, c.PeerRole))
+            .ToList();
+        return ListHelpersTwice ? rows.Concat(rows).ToList() : rows;
+    }
 
     public IEnumerable<ReplicaMember> ListReplicas(ulong secretId, ReplicaFilter filter) =>
         _members
@@ -108,8 +118,19 @@ internal sealed class InMemorySecretStore : ISecretStore
     /// <summary>Every <see cref="LoadMany"/> call, in order.</summary>
     public List<(ulong SecretId, ulong[] ChannelIds, SecretKind Kind)> LoadManyCalls { get; } = new();
 
-    public SecretValue? Load(ulong secretId, ulong channelId, SecretKind kind) =>
-        _data.TryGetValue((secretId, channelId, kind), out var v) ? v : null;
+    /// <summary>
+    /// Channels whose <see cref="SecretKind.SharedKey"/> requests are answered
+    /// with a record of kind <see cref="SecretKind.PairingSecret"/>.
+    /// </summary>
+    public HashSet<ulong> PairingSecretFor { get; } = new();
+
+    public SecretValue? Load(ulong secretId, ulong channelId, SecretKind kind)
+    {
+        if (!_data.TryGetValue((secretId, channelId, kind), out var v)) return null;
+        return kind == SecretKind.SharedKey && PairingSecretFor.Contains(channelId)
+            ? v with { Kind = SecretKind.PairingSecret }
+            : v;
+    }
 
     public IReadOnlyList<SecretValue?> LoadMany(ulong secretId, ulong[] channelIds, SecretKind kind)
     {

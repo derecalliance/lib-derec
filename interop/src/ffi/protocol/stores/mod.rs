@@ -40,6 +40,7 @@ use derec_library::protocol::{
     TransportFuture,
 };
 
+use crate::ffi::guard::guard;
 use derec_library::protocol::types::{UserSecret, UserSecrets};
 use derec_types::models::{StateItemRecord, StateKeyRecord};
 
@@ -293,7 +294,10 @@ impl TryFrom<&SecretValue> for SecretValueRecord {
 }
 
 impl SecretValueRecord {
-    pub(crate) fn into_value(self) -> Result<SecretValue, String> {
+    /// The value this record holds, refused unless it is of the `requested`
+    /// kind: a store that answers a request with a record of another kind
+    /// has mixed up its rows, and the value is not the one asked for.
+    pub(crate) fn into_value(self, requested: SecretKind) -> Result<SecretValue, String> {
         let kind = match self.kind {
             0 => SecretKind::SharedKey,
             1 => SecretKind::PairingSecret,
@@ -301,6 +305,11 @@ impl SecretValueRecord {
             3 => SecretKind::KeyRing,
             other => return Err(format!("unknown SecretKind: {other}")),
         };
+        if kind != requested {
+            return Err(format!(
+                "secret store returned a {kind:?} record for a {requested:?} request"
+            ));
+        }
         crate::secret_value::decode(kind, &self.bytes)
     }
 }
@@ -836,64 +845,66 @@ pub unsafe extern "C" fn derec_transport_endpoints_json(
     endpoints_ptr: *const u8,
     endpoints_len: usize,
 ) -> DeRecMessageJsonResult {
-    use crate::ffi::common::{empty_buffer, vec_into_buffer};
-    use crate::ffi::error::{
-        DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_NULL_PTR, ffi_error, success,
-    };
+    guard(|| {
+        use crate::ffi::common::{empty_buffer, vec_into_buffer};
+        use crate::ffi::error::{
+            DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_NULL_PTR, ffi_error, success,
+        };
 
-    let fail = |code, message: &str| DeRecMessageJsonResult {
-        error: ffi_error(code, message),
-        bytes: empty_buffer(),
-    };
-    let mut framed: &[u8] = if endpoints_len == 0 {
-        &[]
-    } else if endpoints_ptr.is_null() {
-        return fail(DEREC_CODE_FFI_NULL_PTR, "endpoints_ptr is null");
-    } else {
-        unsafe { slice::from_raw_parts(endpoints_ptr, endpoints_len) }
-    };
+        let fail = |code, message: &str| DeRecMessageJsonResult {
+            error: ffi_error(code, message),
+            bytes: empty_buffer(),
+        };
+        let mut framed: &[u8] = if endpoints_len == 0 {
+            &[]
+        } else if endpoints_ptr.is_null() {
+            return fail(DEREC_CODE_FFI_NULL_PTR, "endpoints_ptr is null");
+        } else {
+            unsafe { slice::from_raw_parts(endpoints_ptr, endpoints_len) }
+        };
 
-    let mut endpoints = Vec::new();
-    while !framed.is_empty() {
-        let Ok(len) = decode_varint(&mut framed) else {
-            return fail(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "endpoint length prefix is malformed",
-            );
-        };
-        let Some(entry) = usize::try_from(len).ok().filter(|l| *l <= framed.len()) else {
-            return fail(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "endpoint entry runs past the buffer",
-            );
-        };
-        let (bytes, rest) = framed.split_at(entry);
-        framed = rest;
-        let Ok(endpoint) = TransportProtocol::decode(bytes) else {
-            return fail(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "endpoint is not a valid TransportProtocol",
-            );
-        };
-        let Some(protocol) = protocol_discriminant_to_name(endpoint.protocol) else {
-            return fail(
-                DEREC_CODE_FFI_BAD_PROTO,
-                "unknown transport protocol discriminant",
-            );
-        };
-        endpoints.push(serde_json::json!({ "protocol": protocol, "uri": endpoint.uri }));
-    }
+        let mut endpoints = Vec::new();
+        while !framed.is_empty() {
+            let Ok(len) = decode_varint(&mut framed) else {
+                return fail(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "endpoint length prefix is malformed",
+                );
+            };
+            let Some(entry) = usize::try_from(len).ok().filter(|l| *l <= framed.len()) else {
+                return fail(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "endpoint entry runs past the buffer",
+                );
+            };
+            let (bytes, rest) = framed.split_at(entry);
+            framed = rest;
+            let Ok(endpoint) = TransportProtocol::decode(bytes) else {
+                return fail(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "endpoint is not a valid TransportProtocol",
+                );
+            };
+            let Some(protocol) = protocol_discriminant_to_name(endpoint.protocol) else {
+                return fail(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    "unknown transport protocol discriminant",
+                );
+            };
+            endpoints.push(serde_json::json!({ "protocol": protocol, "uri": endpoint.uri }));
+        }
 
-    match serde_json::to_vec(&endpoints) {
-        Ok(bytes) => DeRecMessageJsonResult {
-            error: success(),
-            bytes: vec_into_buffer(bytes),
-        },
-        Err(_) => fail(
-            DEREC_CODE_FFI_BAD_PROTO,
-            "failed to encode endpoints as JSON",
-        ),
-    }
+        match serde_json::to_vec(&endpoints) {
+            Ok(bytes) => DeRecMessageJsonResult {
+                error: success(),
+                bytes: vec_into_buffer(bytes),
+            },
+            Err(_) => fail(
+                DEREC_CODE_FFI_BAD_PROTO,
+                "failed to encode endpoints as JSON",
+            ),
+        }
+    })
 }
 
 pub struct DotnetChannelStore {
@@ -1180,7 +1191,7 @@ impl DeRecSecretStore for DotnetSecretStore {
                         serde_json::from_slice(&bytes).map_err(|e| {
                             SecretStoreError::Backend(format!("SecretValue JSON: {e}").into())
                         })?;
-                    let value = record.into_value().map_err(|e| {
+                    let value = record.into_value(kind).map_err(|e| {
                         SecretStoreError::Backend(format!("SecretValue: {e}").into())
                     })?;
                     Ok(Some(value))
@@ -1222,7 +1233,7 @@ impl DeRecSecretStore for DotnetSecretStore {
                     _ => Vec::new(),
                 };
                 secret_batch::collect(channel_ids, entries, kind, missing_policy, |record| {
-                    record.into_value()
+                    record.into_value(kind)
                 })
             });
         Box::pin(async move { res })
@@ -2054,20 +2065,20 @@ mod record_validation_tests {
             kind: 0,
             bytes: vec![0; 31],
         };
-        assert!(short_key.into_value().is_err());
+        assert!(short_key.into_value(SecretKind::SharedKey).is_err());
 
         let unknown_kind = SecretValueRecord {
             kind: 9,
             bytes: Vec::new(),
         };
-        assert!(unknown_kind.into_value().is_err());
+        assert!(unknown_kind.into_value(SecretKind::SharedKey).is_err());
 
         let key = SecretValueRecord {
             kind: 0,
             bytes: vec![7; 32],
         };
         assert!(
-            matches!(key.into_value(), Ok(SecretValue::SharedKey(k)) if k == SharedKey::new([7; 32]))
+            matches!(key.into_value(SecretKind::SharedKey), Ok(SecretValue::SharedKey(k)) if k == SharedKey::new([7; 32]))
         );
     }
 

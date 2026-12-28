@@ -71,6 +71,7 @@ pub async fn run_all() {
     run_helper_without_the_version_flow().await;
     run_weighted_helpers_flow().await;
     run_stored_round_threshold_below_two_flow().await;
+    run_helper_listed_twice_flow().await;
     run_sticky_threshold_flow().await;
     run_key_rotation_flow().await;
     run_backward_compatibility_flow().await;
@@ -141,6 +142,9 @@ struct InMemoryChannelStore {
     helper_rows: HashMap<(u64, u64), HelperChannel>,
     member_rows: HashMap<(u64, u64), ReplicaMember>,
     links: HashMap<(u64, u64), HashSet<u64>>,
+    /// When set, `helpers` returns every row twice, the shape a store built
+    /// on a join produces.
+    list_helpers_twice: bool,
 }
 
 impl DeRecChannelStore for InMemoryChannelStore {
@@ -229,6 +233,11 @@ impl DeRecChannelStore for InMemoryChannelStore {
             .map(|(_, c)| c.clone())
             .filter(|c| filter.matches(&c.channel_id, c.status, &c.peer_role))
             .collect();
+        let entries = if self.list_helpers_twice {
+            entries.iter().chain(entries.iter()).cloned().collect()
+        } else {
+            entries
+        };
         Box::pin(future::ready(Ok(entries)))
     }
 
@@ -4337,6 +4346,65 @@ async fn run_stored_round_threshold_below_two_flow() {
         "a round stored with threshold 0 must not count as met"
     );
     println!("  [owner] a round stored with threshold 0 is not met  ✓");
+}
+
+/// A channel store that lists the same helper more than once has each
+/// helper used once: the round splits for two helpers, not four.
+async fn run_helper_listed_twice_flow() {
+    println!("=== Protocol helper listed twice flow test ===");
+
+    let mut owner = Peer::new("owner", "https://owner.example.com");
+    let mut helper_0 = Peer::new("helper-0", "https://helper-0.example.com");
+    let mut helper_1 = Peer::new("helper-1", "https://helper-1.example.com");
+    let channel_0 = pair(&mut owner, &mut helper_0, ChannelId(4411)).await;
+    let channel_1 = pair(&mut owner, &mut helper_1, ChannelId(4412)).await;
+    owner.protocol.channel_store.list_helpers_twice = true;
+
+    let protect_events = owner
+        .protocol
+        .start(DeRecFlow::ProtectSecret {
+            secrets: vec![UserSecret {
+                id: vec![45],
+                name: "listed twice".to_owned(),
+                data: b"a helper the store lists twice".to_vec(),
+            }],
+            description: None,
+            weights: HashMap::new(),
+            threshold: None,
+        })
+        .await
+        .expect("a helper listed twice must not fail ProtectSecret");
+    let started: BTreeSet<ChannelId> = protect_events
+        .iter()
+        .filter_map(|e| match e {
+            DeRecEvent::ProtectSecretStarted { channel_id, .. } => Some(*channel_id),
+            _ => None,
+        })
+        .collect();
+    let started_count = protect_events
+        .iter()
+        .filter(|e| matches!(e, DeRecEvent::ProtectSecretStarted { .. }))
+        .count();
+    assert_eq!(
+        started_count, 2,
+        "one ProtectSecretStarted per helper, not per listed row"
+    );
+    assert_eq!(
+        started,
+        BTreeSet::from([channel_0, channel_1]),
+        "each helper is started once"
+    );
+
+    let share_events = pump_many(&mut [&mut owner, &mut helper_0, &mut helper_1]).await;
+    let threshold_met = share_events
+        .iter()
+        .find_map(|e| match e {
+            DeRecEvent::SharingComplete { threshold_met, .. } => Some(*threshold_met),
+            _ => None,
+        })
+        .expect("the round completes once every helper confirms");
+    assert!(threshold_met, "two helpers meet the default threshold of 2");
+    println!("  [owner] a helper listed twice by the store is used once  ✓");
 }
 
 /// The threshold is sticky: each version's `t` is recorded on the owner's

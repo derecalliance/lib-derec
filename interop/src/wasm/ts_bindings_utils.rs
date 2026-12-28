@@ -4,6 +4,8 @@
 use crate::integer_arg::{i32_from_f64, u32_from_f64, u64_from_i128};
 use derec_library::Error;
 use derec_library::interop_support::classify;
+
+use crate::error_message::with_sources;
 use derec_library::protocol::RestoreError;
 use derec_library::{RecoveryError, SharingError};
 use js_sys::Reflect;
@@ -74,7 +76,7 @@ pub(crate) fn u64_arg(value: i128, name: &str) -> Result<u64, JsValue> {
 pub(crate) fn js_error_from_lib(err: impl Into<Error>) -> JsValue {
     let err = err.into();
     let (category, code) = categorize(&err);
-    let message = err.to_string();
+    let message = with_sources(&err);
     let (status, memo) = err
         .as_non_ok_status()
         .map(|(s, m)| (Some(s), Some(m.to_owned())))

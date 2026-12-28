@@ -22,6 +22,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_INVALID_ENUM, DEREC_CODE_FFI_NULL_PTR, DeRecError,
     ffi_error, from_lib_error, success,
 };
+use crate::ffi::guard::{guard, guard_or};
 use crate::ffi::protocol::stores::{
     ChannelStoreCallbacks, CommunicationInfoValidatorCallbacks, DotnetChannelStore,
     DotnetCommunicationInfoValidator, DotnetSecretStore, DotnetShareStore, DotnetStateStore,
@@ -346,40 +347,42 @@ pub unsafe extern "C" fn derec_protocol_new(
     transport_cb: *const TransportCallbacks,
     communication_info_validator_cb: *const CommunicationInfoValidatorCallbacks,
 ) -> DeRecProtocolNewResult {
-    if config_json_ptr.is_null() {
-        return ffi_error(DEREC_CODE_FFI_NULL_PTR, "config_json_ptr is null").into();
-    }
-    let json_bytes = unsafe { slice::from_raw_parts(config_json_ptr, config_json_len) };
-    let (secret_id, mut config) = match parse_config(json_bytes) {
-        Ok(parsed) => parsed,
-        Err(e) => return e.into(),
-    };
+    guard(|| {
+        if config_json_ptr.is_null() {
+            return ffi_error(DEREC_CODE_FFI_NULL_PTR, "config_json_ptr is null").into();
+        }
+        let json_bytes = unsafe { slice::from_raw_parts(config_json_ptr, config_json_len) };
+        let (secret_id, mut config) = match parse_config(json_bytes) {
+            Ok(parsed) => parsed,
+            Err(e) => return e.into(),
+        };
 
-    let info = match unsafe {
-        resolve_communication_info(
-            config.communication_info.take(),
-            communication_info_ptr,
-            communication_info_len,
-        )
-    } {
-        Ok(i) => i,
-        Err(e) => return e.into(),
-    };
-    config.communication_info = Some(info);
+        let info = match unsafe {
+            resolve_communication_info(
+                config.communication_info.take(),
+                communication_info_ptr,
+                communication_info_len,
+            )
+        } {
+            Ok(i) => i,
+            Err(e) => return e.into(),
+        };
+        config.communication_info = Some(info);
 
-    unsafe {
-        construct_protocol(
-            secret_id,
-            config,
-            channel_store_cb,
-            secret_store_cb,
-            share_store_cb,
-            user_secret_store_cb,
-            state_store_cb,
-            transport_cb,
-            communication_info_validator_cb,
-        )
-    }
+        unsafe {
+            construct_protocol(
+                secret_id,
+                config,
+                channel_store_cb,
+                secret_store_cb,
+                share_store_cb,
+                user_secret_store_cb,
+                state_store_cb,
+                transport_cb,
+                communication_info_validator_cb,
+            )
+        }
+    })
 }
 
 /// Release a handle previously returned by [`derec_protocol_new`].
@@ -404,12 +407,17 @@ pub unsafe extern "C" fn derec_protocol_new(
 ///   calls before invoking `derec_protocol_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn derec_protocol_free(handle: *mut DeRecProtocolHandle) {
-    if handle.is_null() {
-        return;
-    }
-    unsafe {
-        drop(Box::from_raw(handle));
-    }
+    guard_or(
+        || {
+            if handle.is_null() {
+                return;
+            }
+            unsafe {
+                drop(Box::from_raw(handle));
+            }
+        },
+        |_message| (),
+    )
 }
 
 /// Pick the `communication_info` map [`derec_protocol_new`] was given: the

@@ -45,6 +45,9 @@ mod strict_json;
 mod recovered_secret;
 
 #[cfg(any(target_arch = "wasm32", feature = "ffi"))]
+mod error_message;
+
+#[cfg(any(target_arch = "wasm32", feature = "ffi"))]
 mod secret_batch;
 
 #[cfg(any(target_arch = "wasm32", feature = "ffi"))]

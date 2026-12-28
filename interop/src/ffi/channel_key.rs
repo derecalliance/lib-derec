@@ -13,6 +13,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_SHARED_KEY, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, from_lib_error,
     success,
 };
+use crate::ffi::guard::guard;
 use derec_library::protocol::ChannelKeyDerive;
 use derec_library::types::{ChannelKey, SharedKey};
 
@@ -21,6 +22,15 @@ pub struct DeriveChannelKeyResult {
     pub error: DeRecError,
     /// The 32-byte key at `to_epoch`. Empty on error.
     pub key_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for DeriveChannelKeyResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            key_bytes: empty_buffer(),
+        }
+    }
 }
 
 /// The channel key at `to_epoch`, derived forward from `key`, the key at
@@ -40,33 +50,35 @@ pub extern "C" fn derive_channel_key(
     epoch: u32,
     to_epoch: u32,
 ) -> DeriveChannelKeyResult {
-    let with_err = |error| DeriveChannelKeyResult {
-        error,
-        key_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| DeriveChannelKeyResult {
+            error,
+            key_bytes: empty_buffer(),
+        };
 
-    if key_ptr.is_null() && key_len > 0 {
-        return with_err(ffi_error(DEREC_CODE_FFI_NULL_PTR, "key_ptr is null"));
-    }
-    let bytes = if key_len == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(key_ptr, key_len) }
-    };
-    let Ok(key) = SharedKey::try_from(bytes) else {
-        return with_err(ffi_error(
-            DEREC_CODE_FFI_BAD_SHARED_KEY,
-            "shared_key must be exactly 32 bytes",
-        ));
-    };
+        if key_ptr.is_null() && key_len > 0 {
+            return with_err(ffi_error(DEREC_CODE_FFI_NULL_PTR, "key_ptr is null"));
+        }
+        let bytes = if key_len == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(key_ptr, key_len) }
+        };
+        let Ok(key) = SharedKey::try_from(bytes) else {
+            return with_err(ffi_error(
+                DEREC_CODE_FFI_BAD_SHARED_KEY,
+                "shared_key must be exactly 32 bytes",
+            ));
+        };
 
-    match ChannelKey::new(epoch, key).derive(to_epoch) {
-        Ok(derived) => DeriveChannelKeyResult {
-            error: success(),
-            key_bytes: vec_into_buffer(derived.key().as_bytes().to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match ChannelKey::new(epoch, key).derive(to_epoch) {
+            Ok(derived) => DeriveChannelKeyResult {
+                error: success(),
+                key_bytes: vec_into_buffer(derived.key().as_bytes().to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 #[cfg(test)]

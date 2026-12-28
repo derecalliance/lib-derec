@@ -21,6 +21,7 @@ use derec_proto::TransportProtocol;
 use prost::encoding::decode_varint;
 
 use crate::ffi::error::{DEREC_CODE_FFI_BAD_UTF8, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error};
+use crate::ffi::guard::guard_or;
 use derec_library::Error;
 
 #[repr(C)]
@@ -39,12 +40,17 @@ pub struct DeRecBuffer {
 /// original allocation length.
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_free_buffer(ptr: *mut u8, len: usize) {
-    if ptr.is_null() {
-        return;
-    }
-    unsafe {
-        drop(Vec::from_raw_parts(ptr, len, len));
-    }
+    guard_or(
+        || {
+            if ptr.is_null() {
+                return;
+            }
+            unsafe {
+                drop(Vec::from_raw_parts(ptr, len, len));
+            }
+        },
+        |_message| (),
+    )
 }
 
 /// Releases a standalone C string previously returned by the SDK.
@@ -58,12 +64,17 @@ pub extern "C" fn derec_free_buffer(ptr: *mut u8, len: usize) {
 /// `ptr` must have been allocated by the DeRec SDK.
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_free_string(ptr: *mut c_char) {
-    if ptr.is_null() {
-        return;
-    }
-    unsafe {
-        drop(CString::from_raw(ptr));
-    }
+    guard_or(
+        || {
+            if ptr.is_null() {
+                return;
+            }
+            unsafe {
+                drop(CString::from_raw(ptr));
+            }
+        },
+        |_message| (),
+    )
 }
 
 /// Reads a text argument passed as `len` UTF-8 bytes at `ptr`.

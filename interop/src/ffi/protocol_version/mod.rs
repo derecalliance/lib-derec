@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 
 use crate::ffi::common::utf8_arg;
 use crate::ffi::error::{DeRecError, from_lib_error, success};
+use crate::ffi::guard::{guard, guard_or};
 use derec_library::Error;
 use derec_library::protocol_version::{self, ProtocolVersion};
 
@@ -57,21 +58,30 @@ impl From<DeRecProtocolVersion> for ProtocolVersion {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_protocol_version() -> DeRecProtocolVersion {
-    protocol_version::current().into()
+    guard_or(
+        || protocol_version::current().into(),
+        |_message| DeRecProtocolVersion { major: 0, minor: 0 },
+    )
 }
 
 /// The oldest protocol version this SDK accepts from a peer. See
 /// [`protocol_version::min_supported`].
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_protocol_min_supported_version() -> DeRecProtocolVersion {
-    protocol_version::min_supported().into()
+    guard_or(
+        || protocol_version::min_supported().into(),
+        |_message| DeRecProtocolVersion { major: 0, minor: 0 },
+    )
 }
 
 /// The version below which a peer is still accepted but is slated for
 /// removal. See [`protocol_version::deprecated_below`].
 #[unsafe(no_mangle)]
 pub extern "C" fn derec_protocol_deprecated_below() -> DeRecProtocolVersion {
-    protocol_version::deprecated_below().into()
+    guard_or(
+        || protocol_version::deprecated_below().into(),
+        |_message| DeRecProtocolVersion { major: 0, minor: 0 },
+    )
 }
 
 /// Parses `"<major>.<minor>"` from the `text_len` UTF-8 bytes at `text_ptr`.
@@ -90,17 +100,19 @@ pub unsafe extern "C" fn derec_protocol_version_parse(
     text_ptr: *const u8,
     text_len: usize,
 ) -> DeRecProtocolVersionResult {
-    let text = match unsafe { utf8_arg(text_ptr, text_len, "text_ptr") } {
-        Ok(text) => text,
-        Err(error) => return error.into(),
-    };
-    match text.parse::<ProtocolVersion>() {
-        Ok(version) => DeRecProtocolVersionResult {
-            error: success(),
-            version: version.into(),
-        },
-        Err(error) => from_lib_error(Error::from(error)).into(),
-    }
+    guard(|| {
+        let text = match unsafe { utf8_arg(text_ptr, text_len, "text_ptr") } {
+            Ok(text) => text,
+            Err(error) => return error.into(),
+        };
+        match text.parse::<ProtocolVersion>() {
+            Ok(version) => DeRecProtocolVersionResult {
+                error: success(),
+                version: version.into(),
+            },
+            Err(error) => from_lib_error(Error::from(error)).into(),
+        }
+    })
 }
 
 /// Orders two versions: `-1` when `a` is older than `b`, `0` when equal, `1`
@@ -112,19 +124,24 @@ pub extern "C" fn derec_protocol_version_compare(
     b_major: u32,
     b_minor: u32,
 ) -> i32 {
-    let a = ProtocolVersion {
-        major: a_major,
-        minor: a_minor,
-    };
-    let b = ProtocolVersion {
-        major: b_major,
-        minor: b_minor,
-    };
-    match a.cmp(&b) {
-        Ordering::Less => -1,
-        Ordering::Equal => 0,
-        Ordering::Greater => 1,
-    }
+    guard_or(
+        || {
+            let a = ProtocolVersion {
+                major: a_major,
+                minor: a_minor,
+            };
+            let b = ProtocolVersion {
+                major: b_major,
+                minor: b_minor,
+            };
+            match a.cmp(&b) {
+                Ordering::Less => -1,
+                Ordering::Equal => 0,
+                Ordering::Greater => 1,
+            }
+        },
+        |_message| 0,
+    )
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ use crate::ffi::common::{DeRecBuffer, empty_buffer, vec_into_buffer};
 use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_NULL_PTR, DeRecError, ffi_error, success,
 };
+use crate::ffi::guard::guard;
 
 /// Discriminants selecting which message [`derec_decode_message_json`] and
 /// [`derec_encode_message_json`] operate on.
@@ -76,6 +77,15 @@ pub const DEREC_MESSAGE_KIND_COMMITTED_DEREC_SHARE: i32 = 17;
 pub struct DeRecMessageJsonResult {
     pub error: DeRecError,
     pub bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for DeRecMessageJsonResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            bytes: empty_buffer(),
+        }
+    }
 }
 
 /// `u64` fields that cross this seam as decimal strings. Every one is an
@@ -269,16 +279,18 @@ pub extern "C" fn derec_decode_message_json(
     proto_ptr: *const u8,
     proto_len: usize,
 ) -> DeRecMessageJsonResult {
-    let proto = match parse_buffer(proto_ptr, proto_len, "proto_ptr") {
-        Ok(b) => b,
-        Err(error) => {
-            return DeRecMessageJsonResult {
-                error,
-                bytes: empty_buffer(),
-            };
-        }
-    };
-    dispatch_message_kind!(kind, proto, decode_as)
+    guard(|| {
+        let proto = match parse_buffer(proto_ptr, proto_len, "proto_ptr") {
+            Ok(b) => b,
+            Err(error) => {
+                return DeRecMessageJsonResult {
+                    error,
+                    bytes: empty_buffer(),
+                };
+            }
+        };
+        dispatch_message_kind!(kind, proto, decode_as)
+    })
 }
 
 /// Encodes the JSON mirror of `kind` into protobuf wire bytes.
@@ -295,16 +307,18 @@ pub extern "C" fn derec_encode_message_json(
     json_ptr: *const u8,
     json_len: usize,
 ) -> DeRecMessageJsonResult {
-    let json = match parse_buffer(json_ptr, json_len, "json_ptr") {
-        Ok(b) => b,
-        Err(error) => {
-            return DeRecMessageJsonResult {
-                error,
-                bytes: empty_buffer(),
-            };
-        }
-    };
-    dispatch_message_kind!(kind, json, encode_as)
+    guard(|| {
+        let json = match parse_buffer(json_ptr, json_len, "json_ptr") {
+            Ok(b) => b,
+            Err(error) => {
+                return DeRecMessageJsonResult {
+                    error,
+                    bytes: empty_buffer(),
+                };
+            }
+        };
+        dispatch_message_kind!(kind, json, encode_as)
+    })
 }
 
 fn parse_buffer<'a>(ptr: *const u8, len: usize, name: &str) -> Result<&'a [u8], DeRecError> {

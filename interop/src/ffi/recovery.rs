@@ -31,6 +31,7 @@ use crate::ffi::error::{
     DEREC_CODE_FFI_BAD_PROTO, DEREC_CODE_FFI_BAD_SHARED_KEY, DEREC_CODE_FFI_NULL_PTR, DeRecError,
     ffi_error, from_lib_error, success,
 };
+use crate::ffi::guard::guard;
 use derec_library::primitives::recovery::{request, response};
 use derec_library::types::{ChannelKey, SharedKey};
 use derec_proto::{
@@ -44,6 +45,15 @@ pub struct ProduceGetShareRequestMessageResult {
     pub request_wire_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for ProduceGetShareRequestMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            request_wire_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ExtractGetShareRequestResult {
     pub error: DeRecError,
@@ -53,10 +63,29 @@ pub struct ExtractGetShareRequestResult {
     pub request_proto_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for ExtractGetShareRequestResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct ProduceGetShareResponseMessageResult {
     pub error: DeRecError,
     pub response_wire_bytes: DeRecBuffer,
+}
+
+impl From<DeRecError> for ProduceGetShareResponseMessageResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            response_wire_bytes: empty_buffer(),
+        }
+    }
 }
 
 #[repr(C)]
@@ -68,10 +97,29 @@ pub struct ExtractGetShareResponseResult {
     pub response_proto_bytes: DeRecBuffer,
 }
 
+impl From<DeRecError> for ExtractGetShareResponseResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
+        }
+    }
+}
+
 #[repr(C)]
 pub struct RecoverFromShareResponsesResult {
     pub error: DeRecError,
     pub secret_data: DeRecBuffer,
+}
+
+impl From<DeRecError> for RecoverFromShareResponsesResult {
+    fn from(error: DeRecError) -> Self {
+        Self {
+            error,
+            secret_data: empty_buffer(),
+        }
+    }
 }
 
 /// # Safety
@@ -92,34 +140,37 @@ pub extern "C" fn produce_get_share_request_message(
     reply_to_ptr: *const u8,
     reply_to_len: usize,
 ) -> ProduceGetShareRequestMessageResult {
-    let with_err = |error| ProduceGetShareRequestMessageResult {
-        error,
-        request_wire_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProduceGetShareRequestMessageResult {
+            error,
+            request_wire_bytes: empty_buffer(),
+        };
 
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
 
-    let reply_to = match parse_transport_protocol_list(reply_to_ptr, reply_to_len, "reply_to_ptr") {
-        Ok(rt) => rt,
-        Err(e) => return with_err(e),
-    };
+        let reply_to =
+            match parse_transport_protocol_list(reply_to_ptr, reply_to_len, "reply_to_ptr") {
+                Ok(rt) => rt,
+                Err(e) => return with_err(e),
+            };
 
-    match request::produce(
-        channel_id.into(),
-        secret_id,
-        version,
-        &ChannelKey::new(epoch, shared_key),
-        &reply_to,
-    ) {
-        Ok(r) => ProduceGetShareRequestMessageResult {
-            error: success(),
-            request_wire_bytes: vec_into_buffer(r.envelope),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match request::produce(
+            channel_id.into(),
+            secret_id,
+            version,
+            &ChannelKey::new(epoch, shared_key),
+            &reply_to,
+        ) {
+            Ok(r) => ProduceGetShareRequestMessageResult {
+                error: success(),
+                request_wire_bytes: vec_into_buffer(r.envelope),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// # Safety
@@ -132,39 +183,41 @@ pub extern "C" fn extract_get_share_request(
     shared_key_ptr: *const u8,
     shared_key_len: usize,
 ) -> ExtractGetShareRequestResult {
-    let with_err = |error| ExtractGetShareRequestResult {
-        error,
-        channel_id: 0,
-        request_proto_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ExtractGetShareRequestResult {
+            error,
+            channel_id: 0,
+            request_proto_bytes: empty_buffer(),
+        };
 
-    let request_bytes = match parse_buffer(request_ptr, request_len, "request_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
+        let request_bytes = match parse_buffer(request_ptr, request_len, "request_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
 
-    let channel_id = match DeRecMessage::decode(request_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
+        let channel_id = match DeRecMessage::decode(request_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match request::extract(request_bytes, &shared_key) {
+            Ok(r) => ExtractGetShareRequestResult {
+                error: success(),
+                channel_id,
+                request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match request::extract(request_bytes, &shared_key) {
-        Ok(r) => ExtractGetShareRequestResult {
-            error: success(),
-            channel_id,
-            request_proto_bytes: vec_into_buffer(r.request.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// `request_proto_ptr` / `request_proto_len` must be the `request_proto_bytes`
@@ -190,60 +243,62 @@ pub extern "C" fn produce_get_share_response_message(
     // the envelope's `sequence` so the receiver can pick the key.
     epoch: u32,
 ) -> ProduceGetShareResponseMessageResult {
-    let with_err = |error| ProduceGetShareResponseMessageResult {
-        error,
-        response_wire_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ProduceGetShareResponseMessageResult {
+            error,
+            response_wire_bytes: empty_buffer(),
+        };
 
-    let request_bytes =
-        match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
+        let request_bytes =
+            match parse_buffer(request_proto_ptr, request_proto_len, "request_proto_ptr") {
+                Ok(b) => b,
+                Err(e) => return with_err(e),
+            };
+        let stored_share_bytes = match parse_buffer(
+            stored_share_proto_ptr,
+            stored_share_proto_len,
+            "stored_share_proto_ptr",
+        ) {
             Ok(b) => b,
             Err(e) => return with_err(e),
         };
-    let stored_share_bytes = match parse_buffer(
-        stored_share_proto_ptr,
-        stored_share_proto_len,
-        "stored_share_proto_ptr",
-    ) {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
 
-    let request = match GetShareRequestMessage::decode(request_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode request: {e}"),
-            ));
-        }
-    };
-    let stored_share = match StoreShareRequestMessage::decode(stored_share_bytes) {
-        Ok(r) => r,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode stored share: {e}"),
-            ));
-        }
-    };
+        let request = match GetShareRequestMessage::decode(request_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode request: {e}"),
+                ));
+            }
+        };
+        let stored_share = match StoreShareRequestMessage::decode(stored_share_bytes) {
+            Ok(r) => r,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode stored share: {e}"),
+                ));
+            }
+        };
 
-    match response::produce(
-        channel_id.into(),
-        &request,
-        &stored_share,
-        &ChannelKey::new(epoch, shared_key),
-    ) {
-        Ok(r) => ProduceGetShareResponseMessageResult {
-            error: success(),
-            response_wire_bytes: vec_into_buffer(r.envelope),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match response::produce(
+            channel_id.into(),
+            &request,
+            &stored_share,
+            &ChannelKey::new(epoch, shared_key),
+        ) {
+            Ok(r) => ProduceGetShareResponseMessageResult {
+                error: success(),
+                response_wire_bytes: vec_into_buffer(r.envelope),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 /// # Safety
@@ -256,39 +311,41 @@ pub extern "C" fn extract_get_share_response(
     shared_key_ptr: *const u8,
     shared_key_len: usize,
 ) -> ExtractGetShareResponseResult {
-    let with_err = |error| ExtractGetShareResponseResult {
-        error,
-        channel_id: 0,
-        response_proto_bytes: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| ExtractGetShareResponseResult {
+            error,
+            channel_id: 0,
+            response_proto_bytes: empty_buffer(),
+        };
 
-    let response_bytes = match parse_buffer(response_ptr, response_len, "response_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
-    let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
-        Ok(k) => k,
-        Err(e) => return with_err(e),
-    };
+        let response_bytes = match parse_buffer(response_ptr, response_len, "response_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
+        let shared_key = match parse_shared_key(shared_key_ptr, shared_key_len) {
+            Ok(k) => k,
+            Err(e) => return with_err(e),
+        };
 
-    let channel_id = match DeRecMessage::decode(response_bytes) {
-        Ok(e) => e.channel_id,
-        Err(e) => {
-            return with_err(ffi_error(
-                DEREC_CODE_FFI_BAD_PROTO,
-                format!("failed to decode envelope: {e}"),
-            ));
+        let channel_id = match DeRecMessage::decode(response_bytes) {
+            Ok(e) => e.channel_id,
+            Err(e) => {
+                return with_err(ffi_error(
+                    DEREC_CODE_FFI_BAD_PROTO,
+                    format!("failed to decode envelope: {e}"),
+                ));
+            }
+        };
+
+        match response::extract(response_bytes, &shared_key) {
+            Ok(r) => ExtractGetShareResponseResult {
+                error: success(),
+                channel_id,
+                response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
+            },
+            Err(e) => with_err(from_lib_error(e)),
         }
-    };
-
-    match response::extract(response_bytes, &shared_key) {
-        Ok(r) => ExtractGetShareResponseResult {
-            error: success(),
-            channel_id,
-            response_proto_bytes: vec_into_buffer(r.response.encode_to_vec()),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+    })
 }
 
 /// `responses_ptr` / `responses_len` must follow the binary format documented
@@ -304,46 +361,48 @@ pub extern "C" fn recover_from_share_responses(
     secret_id: u64,
     version: u32,
 ) -> RecoverFromShareResponsesResult {
-    let with_err = |error| RecoverFromShareResponsesResult {
-        error,
-        secret_data: empty_buffer(),
-    };
+    guard(|| {
+        let with_err = |error| RecoverFromShareResponsesResult {
+            error,
+            secret_data: empty_buffer(),
+        };
 
-    let responses_bytes = match parse_buffer(responses_ptr, responses_len, "responses_ptr") {
-        Ok(b) => b,
-        Err(e) => return with_err(e),
-    };
+        let responses_bytes = match parse_buffer(responses_ptr, responses_len, "responses_ptr") {
+            Ok(b) => b,
+            Err(e) => return with_err(e),
+        };
 
-    let response_protos = match deserialize_response_proto_list(responses_bytes) {
-        Ok(v) => v,
-        Err(e) => return with_err(ffi_error(DEREC_CODE_FFI_BAD_PROTO, e)),
-    };
+        let response_protos = match deserialize_response_proto_list(responses_bytes) {
+            Ok(v) => v,
+            Err(e) => return with_err(ffi_error(DEREC_CODE_FFI_BAD_PROTO, e)),
+        };
 
-    let responses: Result<Vec<GetShareResponseMessage>, DeRecError> = response_protos
-        .iter()
-        .map(|bytes| {
-            GetShareResponseMessage::decode(bytes.as_slice()).map_err(|e| {
-                ffi_error(
-                    DEREC_CODE_FFI_BAD_PROTO,
-                    format!("failed to decode response: {e}"),
-                )
+        let responses: Result<Vec<GetShareResponseMessage>, DeRecError> = response_protos
+            .iter()
+            .map(|bytes| {
+                GetShareResponseMessage::decode(bytes.as_slice()).map_err(|e| {
+                    ffi_error(
+                        DEREC_CODE_FFI_BAD_PROTO,
+                        format!("failed to decode response: {e}"),
+                    )
+                })
             })
-        })
-        .collect();
-    let responses = match responses {
-        Ok(v) => v,
-        Err(e) => return with_err(e),
-    };
+            .collect();
+        let responses = match responses {
+            Ok(v) => v,
+            Err(e) => return with_err(e),
+        };
 
-    let borrowed: Vec<&GetShareResponseMessage> = responses.iter().collect();
+        let borrowed: Vec<&GetShareResponseMessage> = responses.iter().collect();
 
-    match response::recover(secret_id, version, &borrowed) {
-        Ok(r) => RecoverFromShareResponsesResult {
-            error: success(),
-            secret_data: vec_into_buffer(r.secret_data),
-        },
-        Err(e) => with_err(from_lib_error(e)),
-    }
+        match response::recover(secret_id, version, &borrowed) {
+            Ok(r) => RecoverFromShareResponsesResult {
+                error: success(),
+                secret_data: vec_into_buffer(r.secret_data),
+            },
+            Err(e) => with_err(from_lib_error(e)),
+        }
+    })
 }
 
 fn deserialize_response_proto_list(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {

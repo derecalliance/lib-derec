@@ -26,6 +26,8 @@ use crate::{
 };
 use derec_proto::{MessageBody, SenderKind, StatusEnum, TransportProtocol};
 use prost::Message;
+use std::collections::HashSet;
+use std::hash::Hash;
 
 /// Channel reads every flow needs, as methods on the store that holds them.
 ///
@@ -44,9 +46,10 @@ pub(crate) trait ChannelStoreExt: DeRecChannelStore {
         filter: HelperFilter,
     ) -> Result<Vec<HelperChannel>> {
         let rows = self.helpers(secret_id, filter.clone()).await?;
-        Ok(retain_matching(rows, "helpers", |c| {
+        let rows = retain_matching(rows, "helpers", |c| {
             filter.matches(&c.channel_id, c.status, &c.peer_role)
-        }))
+        });
+        Ok(first_of_each(rows, "helpers", |c| c.channel_id))
     }
 
     /// The replica-group members that match `filter`, whatever the store
@@ -89,9 +92,10 @@ pub(crate) trait ChannelStoreExt: DeRecChannelStore {
         filter: ReplicaFilter,
     ) -> Result<Vec<ReplicaMember>> {
         let rows = self.replicas(secret_id, filter.clone()).await?;
-        Ok(retain_matching(rows, "replicas", |m| {
+        let rows = retain_matching(rows, "replicas", |m| {
             filter.matches(&m.replica_id, m.status, &m.role)
-        }))
+        });
+        Ok(first_of_each(rows, "replicas", |m| m.replica_id))
     }
 
     /// The helper channel record stored under `channel_id`, if any.
@@ -400,6 +404,38 @@ fn retain_matching<T>(rows: Vec<T>, listing: &str, keep: impl Fn(&T) -> bool) ->
     kept
 }
 
+/// Keep the first row the store returned for each `key`, dropping the
+/// repeats.
+///
+/// A store lists each channel once, but one built on a join can return a
+/// row per joined match. The protocol acts on every row it gets, so a repeat
+/// would split a secret for the same channel twice, which the split refuses,
+/// or send that channel the same request twice. Under the `logging` feature a
+/// warning names the listing and the count, as for an ignored filter.
+fn first_of_each<T, K: Eq + Hash>(rows: Vec<T>, listing: &str, key: impl Fn(&T) -> K) -> Vec<T> {
+    let before = rows.len();
+    let mut seen = HashSet::with_capacity(before);
+    let kept: Vec<T> = rows
+        .into_iter()
+        .filter(|row| seen.insert(key(row)))
+        .collect();
+
+    #[cfg(feature = "logging")]
+    if kept.len() != before {
+        tracing::warn!(
+            listing,
+            returned = before,
+            kept = kept.len(),
+            "channel store returned the same channel more than once; the \
+             repeats were dropped here, but the store must list each channel once"
+        );
+    }
+    #[cfg(not(feature = "logging"))]
+    let _ = (before, listing);
+
+    kept
+}
+
 #[cfg(test)]
 mod defiant_store_tests {
     use super::*;
@@ -414,6 +450,21 @@ mod defiant_store_tests {
 
     const SECRET_ID: u64 = 0xDEF1;
     const GROUP: ChannelId = ChannelId(500);
+
+    /// A store that lists a channel more than once yields it once, as its
+    /// first row, with the other channels in the order the store gave.
+    #[test]
+    fn a_channel_listed_twice_is_kept_once() {
+        let rows = vec![
+            (ChannelId(7), "https"),
+            (ChannelId(9), "https"),
+            (ChannelId(7), "grpc"),
+        ];
+        assert_eq!(
+            first_of_each(rows, "helpers", |&(channel_id, _)| channel_id),
+            vec![(ChannelId(7), "https"), (ChannelId(9), "https")]
+        );
+    }
 
     /// A store that accepts a filter and ignores it — the shape a TypeScript
     /// store written against 0.0.2 still compiles into, and the shape any

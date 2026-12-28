@@ -19,6 +19,34 @@ them unless it names a specific binding.
   `pin-project-lite` releases replaced. `make all` now fails on a known
   vulnerability or a yanked version among the workspace's dependencies
   (`cargo deny check advisories`, policy in `deny.toml`).
+- **Fixed (.NET, Go, React Native): a panic aborted the application.** A
+  panic that reaches a C function aborts the process, and no exported
+  function caught one, so a library bug hit while processing a message
+  would take the whole application down. Every exported function now
+  catches a panic and fails the call with category `ffi`, code
+  `invariant`, and a message starting `internal error: the library
+  panicked:`; the protocol instance stays usable. The library still does
+  not panic on any input; this only bounds the damage of a bug. In Node
+  and the web a panic remains a JavaScript exception.
+- **Changed (SDKs): an error's message names its cause.** A store backend
+  error reached .NET, Go, Node, React Native and the web as its kind alone
+  ("secret store backend error"), so the reason the application's own
+  store gave was lost. The message now appends each cause in the error's
+  chain that it does not already contain, for instance `secret store
+  backend error: disk full`. Messages remain human-readable only; the
+  category and code are unchanged.
+- **Fixed: a store that listed a channel twice broke the flows.** A
+  `helpers` or `replicas` answer that repeated a channel (for instance a
+  query joining another table) made `ProtectSecret` fail with
+  `DuplicateChannelId` and sent other requests twice. The library now
+  keeps the first row for each channel and drops the repeats, with a
+  warning under the `logging` feature.
+- **Fixed (.NET, Go): a secret of the wrong kind read as a missing one.** A secret store that answered a request with a record of
+  another kind (one keyed without `kind`, so a channel's pairing material
+  and its shared key share a row) made the channel read as not paired. Such
+  a record is now refused with a store error naming both kinds. The
+  JavaScript SDKs and Rust stores hand back untagged or typed values, so
+  they are unaffected.
 - **Fixed: a sharing round stored with a threshold below 2 counted as
   met.** A round is judged against the threshold saved on its state record.
   If the application's store returned `0` or `1` there (for instance a
