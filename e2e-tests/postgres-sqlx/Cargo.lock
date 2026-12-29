@@ -553,7 +553,7 @@ name = "derec-library"
 version = "1.0.0-alpha.5"
 dependencies = [
  "ark-serialize",
- "base64 0.22.1",
+ "base64 0.23.1",
  "derec-cryptography",
  "derec-primitives",
  "derec-proto",

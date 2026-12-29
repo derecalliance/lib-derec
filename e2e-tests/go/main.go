@@ -63,6 +63,7 @@ func main() {
 	runPrePairResponseWithAnotherCommitment()
 	runContactOnTheGroupChannel()
 	runPairingExpiry()
+	runOneSidedPairing()
 	runUnconfirmedJoiner()
 	runFingerprintMismatch()
 	runNoKeysFingerprintMismatch()

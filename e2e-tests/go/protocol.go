@@ -2113,6 +2113,115 @@ func runPairingExpiry() {
 	fmt.Println("Pairing expiry test passed.")
 }
 
+// runOneSidedPairing: the scanner can give up on a pairing the creator can
+// still accept. The helper's expired-channel cleanup drops its pending
+// pairing, the owner then accepts within its own lifetime and holds a channel
+// the helper does not: the owner's messages fail on the helper as an unknown
+// channel, and the owner's first share round on that channel times out.
+// Mirrors run_one_sided_pairing_flow in e2e-tests/rust/src/protocol.rs.
+func runOneSidedPairing() {
+	fmt.Println("=== Protocol one-sided pairing flow ===")
+
+	owner, err := newPeerWithConfig("owner-one-sided", "https://one-sided-owner.example.com", protocol.Config{
+		DeRecProtocolConfig: protocol.DeRecProtocolConfig{
+			Threshold: proto.Uint32(2),
+			Timeouts:  &protocol.Timeouts{SharingRoundSecs: proto.Uint64(1)},
+		},
+	})
+	must(err, "protocol.New(owner-one-sided)")
+	helperA := newPeer("helper-one-sided-a", "https://one-sided-helper-a.example.com", 2)
+	helperB, err := newPeerWithConfig("helper-one-sided-b", "https://one-sided-helper-b.example.com", protocol.Config{
+		DeRecProtocolConfig: protocol.DeRecProtocolConfig{
+			Threshold: proto.Uint32(2),
+			Timeouts: &protocol.Timeouts{
+				ExpiredChannels: &protocol.RemoveExpiredChannelsPolicy{Enabled: true, TimeoutInSecs: 1},
+			},
+		},
+	})
+	must(err, "protocol.New(helper-one-sided-b)")
+	for _, p := range []*peer{owner, helperA, helperB} {
+		defer p.proto.Close()
+	}
+
+	pairPeers(owner, helperA, 4461)
+	publish(owner, "one-sided")
+	pump(owner, helperA)
+
+	contactChannel := uint64(4462)
+	contact, err := owner.proto.CreateContact(&contactChannel, protocol.ContactModeInlineKeys, nil)
+	must(err, "owner CreateContact")
+	_, err = helperB.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{
+		Kind:    protocol.SenderKindHelper,
+		Contact: contact.ContactBytes,
+	})
+	must(err, "helper-b Start(Pairing)")
+	sent := helperB.drain()
+	assertTrue(len(sent) == 1, "helper-b sends one pair request, got %d", len(sent))
+	prompt, err := owner.proto.Process(sent[0].message)
+	must(err, "owner Process(PairRequest)")
+	var action *protocol.Event
+	for i := range prompt {
+		if prompt[i].Type == protocol.EventTypeActionRequired {
+			action = &prompt[i]
+		}
+	}
+	assertTrue(action != nil, "the owner is asked to accept the pairing, got %+v", prompt)
+
+	time.Sleep(2100 * time.Millisecond)
+	swept, err := helperB.proto.Tick()
+	must(err, "helper-b Tick")
+	channels, err := helperB.channelStore.ListHelpers(protocolSecretID, protocol.HelperFilter{})
+	must(err, "helper-b ListHelpers")
+	assertTrue(len(channels) == 0, "the helper's cleanup dropped its pending pairing, got %+v", channels)
+	for _, ev := range swept {
+		assertTrue(ev.Type != protocol.EventTypePairingCompleted,
+			"nothing on the helper reports a completed pairing, got %+v", swept)
+	}
+	fmt.Println("  step 1: the helper's cleanup drops its pending pairing; nothing is reported  ✓")
+
+	accepted, err := owner.proto.Accept(action.Action)
+	must(err, "the owner accepts within the pairing lifetime")
+	var channelB uint64
+	completed := false
+	for _, ev := range accepted {
+		if ev.Type == protocol.EventTypePairingCompleted {
+			channelB, completed = ev.ChannelID, true
+		}
+	}
+	assertTrue(completed, "the owner records the pairing, got %+v", accepted)
+	fmt.Println("  step 2: the owner accepts within its lifetime and reports PairingCompleted  ✓")
+
+	refused := 0
+	for _, entry := range owner.drain() {
+		if entry.uri == helperB.uri {
+			_, err := helperB.proto.Process(entry.message)
+			var derr *derec.Error
+			assertTrue(errors.As(err, &derr) && derr.Code == derec.CodeInvalidInput,
+				"the helper holds nothing for that channel, got %v", err)
+			refused++
+		} else {
+			deliver(helperA, entry.message)
+		}
+	}
+	assertTrue(refused >= 1, "the owner's answer reached the helper")
+	pump(helperA, owner)
+	assertTrue(len(helperB.drain()) == 0, "the helper answers nothing")
+	fmt.Println("  step 3: the owner's messages fail on the helper as an unknown channel  ✓")
+
+	time.Sleep(2100 * time.Millisecond)
+	timedOut, err := owner.proto.Tick()
+	must(err, "owner Tick")
+	rejected := false
+	for _, ev := range timedOut {
+		rejected = rejected || (ev.Type == protocol.EventTypeShareRejected &&
+			ev.Reason == protocol.ShareRejectReasonTimedOut && ev.ChannelID == channelB)
+	}
+	assertTrue(rejected, "the owner's first round times out on the new helper, got %+v", timedOut)
+	fmt.Println("  step 4: the owner's first share round times out on the new helper  ✓")
+
+	fmt.Println("Protocol one-sided pairing flow test passed.")
+}
+
 // runOwnerKeepVersionAfterShortRound: the library chooses keepVersion from
 // the outcome of earlier rounds. v1 meets its threshold; helper-b refuses v2,
 // so v2's round closes short of its threshold and the owner's state store

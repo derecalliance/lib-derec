@@ -27,6 +27,7 @@ Alliance**.
 - [Builder configuration](#builder-configuration)
 - [Configuration from a file or record](#configuration-from-a-file-or-record)
 - [Event-driven model](#event-driven-model)
+- [Owner and helper in one app](#owner-and-helper-in-one-app)
 - [Helper-side admission control](#helper-side-admission-control)
 - [Protocol flows](#protocol-flows)
 - [Replica flows](#replica-flows)
@@ -1037,6 +1038,51 @@ reported as `RequestFailed` with error code `role_mismatch`; see
 [Failed requests](#failed-requests).
 
 ---
+
+## Owner and helper in one app
+
+A person using a DeRec app is usually both an owner, protecting their own
+secret, and a helper, holding shares for other people. Run the two roles in
+**separate protocol instances**, each built with its own `secret_id` and its
+own stores, the same way an app that keeps several vaults runs one instance
+per vault:
+
+- **The owner instance** holds the user's vault: its helpers, its replica
+  group, its shares' tracking copies. This is the instance whose state is
+  copied to the user's other devices and recovered through their helpers.
+- **The helper instance** holds the channels, keys and shares this device
+  keeps for other owners. It has no vault of its own.
+
+The user sees one app. The app picks the instance from what the user is
+doing: protecting their secret, adding a helper or one of their own devices,
+or recovering uses the owner instance; agreeing to help someone, and
+answering their share and verification requests, uses the helper instance. A
+pairing follows the same rule: "help Alice" creates or scans the contact with
+the helper instance, "add Bob as my helper" with the owner instance.
+
+**The app must route every inbound message to the instance that owns its
+channel.** Peers send to the endpoints an instance advertised when it
+paired, and a message names only its channel. How the app routes is its own
+concern, as it is for an app with several vaults: for instance a distinct
+endpoint per instance (`https://app.example.io/owner/…` and
+`https://app.example.io/helper/…`), or an id in the endpoint that the app
+maps to an instance.
+
+**Only the owner's vault is replicated.** Replica copies, catch-ups and
+restores carry the owner's vault and nothing else. A helper's channels and
+shares stay on the device that paired; the protocol does not move them to
+another device, and an app that wants to do so does it outside the protocol.
+When a helper loses its device, the owners it served learn it through
+verification and share again once it pairs a new one.
+
+One instance can hold both roles: pairing does not refuse a helper role on an
+instance that owns a vault, and restore keeps the channels on which this
+device is someone's helper. That layout is not recommended. Every write a
+replica copy makes lands in the same partition as those channels, so a copy
+from any device of the user's replica group can overwrite a channel, key or
+share the device holds for another owner; see
+[Replica destinations inherit Source trust](#replica-destinations-inherit-source-trust).
+Separate instances keep the two apart by construction.
 
 ## Helper-side admission control
 
@@ -3272,6 +3318,14 @@ the first replica pair and handed over to every subsequent joiner via
 on its first sync round. Compromise of any one Destination therefore
 exposes that single key to the attacker; the protocol does not provide
 per-pair forward secrecy across replicas.
+
+A device that is both a member of a replica group and someone else's helper
+in **one** protocol instance trusts every device of its group with those
+helper duties too: a replica copy is written into the same partition, so any
+device of the group, including one removed from it that kept the group key,
+can overwrite the channel, key and share it holds for another owner. Running
+the helper role in its own instance avoids this; see
+[Owner and helper in one app](#owner-and-helper-in-one-app).
 
 ### Versions set by another party
 

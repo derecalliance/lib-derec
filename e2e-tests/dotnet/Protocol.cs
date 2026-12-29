@@ -121,6 +121,7 @@ internal static class Protocol
         RunPrePairResponseWithAnotherCommitmentTest();
         RunContactOnTheGroupChannelTest();
         RunPairingExpiryTest();
+        RunOneSidedPairingTest();
         RunUnconfirmedJoinerTest();
         RunOrchestratorUnpairingFlowTest();
         RunUnpairDeleteFailureRetryTest();
@@ -4458,6 +4459,102 @@ internal static class Protocol
         Console.WriteLine("  [Helper] a fresh contact pairs  ✓");
 
         Console.WriteLine("Orchestrator pairing expiry test passed.\n");
+    }
+
+    /// <summary>
+    /// The scanner can give up on a pairing the creator can still accept: the
+    /// helper's expired-channel cleanup drops its pending pairing, the owner
+    /// then accepts within its own lifetime and holds a channel the helper
+    /// does not. The owner's messages fail on the helper as an unknown
+    /// channel, and the owner's first share round on that channel times out.
+    /// Mirrors <c>run_one_sided_pairing_flow</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunOneSidedPairingTest()
+    {
+        Console.WriteLine("=== Orchestrator one-sided pairing test ===");
+
+        const string ownerUri = "https://one-sided-owner.example.com";
+        const string helperAUri = "https://one-sided-helper-a.example.com";
+        const string helperBUri = "https://one-sided-helper-b.example.com";
+        using var owner = MakeNode("OwnerOneSided", ownerUri,
+            new NodeOptions(Timeouts: new Timeouts(SharingRound: TimeSpan.FromSeconds(1))));
+        using var helperA = MakeNode("HelperOneSidedA", helperAUri);
+        using var helperB = MakeNode("HelperOneSidedB", helperBUri, new NodeOptions(
+            Timeouts: new Timeouts(ExpiredChannels: new RemoveExpiredChannelsPolicy(Enabled: true, TimeoutInSecs: 1))));
+        var ownerAndA = new[] { (owner, ownerUri), (helperA, helperAUri) };
+
+        HelperStartPair(owner, helperA, 4461UL);
+        PumpAll(ownerAndA);
+        Publish(owner, "one-sided");
+        PumpAll(ownerAndA);
+
+        byte[] contact = owner.Protocol.CreateContactAsync(4462UL, ContactMode.InlineKeys).GetAwaiter().GetResult();
+        helperB.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+        {
+            Kind = Pairing.SenderKind.Helper,
+            Contact = contact,
+        }).GetAwaiter().GetResult();
+        var prompt = owner.Protocol.ProcessAsync(helperB.Transport.DrainOne()).GetAwaiter().GetResult()
+            .OfType<ActionRequiredEvent>().FirstOrDefault()
+            ?? throw new InvalidOperationException("the owner is asked to accept the pairing");
+
+        Thread.Sleep(TimeSpan.FromMilliseconds(2100));
+        var swept = helperB.Protocol.TickAsync().GetAwaiter().GetResult();
+        if (helperB.ChannelStore.ListHelpers(helperB.Protocol.SecretId, HelperFilter.Any).Any())
+            throw new InvalidOperationException("the helper's cleanup dropped its pending pairing");
+        if (swept.OfType<PairingCompletedEvent>().Any())
+            throw new InvalidOperationException(
+                $"nothing on the helper reports a completed pairing, got [{string.Join(", ", swept)}]");
+        Console.WriteLine("  step 1: the helper's cleanup drops its pending pairing; nothing is reported  ✓");
+
+        var accepted = owner.Protocol.AcceptAsync(prompt.Action).GetAwaiter().GetResult();
+        var completed = accepted.OfType<PairingCompletedEvent>().FirstOrDefault()
+            ?? throw new InvalidOperationException(
+                $"the owner records the pairing, got [{string.Join(", ", accepted)}]");
+        ulong channelB = completed.ChannelId;
+        Console.WriteLine("  step 2: the owner accepts within its lifetime and reports PairingCompleted  ✓");
+
+        int refused = 0;
+        foreach (var (uri, _, bytes) in owner.Transport.DrainAll())
+        {
+            if (uri == helperBUri)
+            {
+                int? code = null;
+                try
+                {
+                    helperB.Protocol.ProcessAsync(bytes).GetAwaiter().GetResult();
+                }
+                catch (DeRecException e)
+                {
+                    code = e.Code;
+                }
+                if (code != DeRecCode.InvalidInput)
+                    throw new InvalidOperationException(
+                        $"the helper holds nothing for that channel, got code {code?.ToString() ?? "no error"}");
+                refused++;
+            }
+            else
+            {
+                helperA.Protocol.ProcessAndAcceptAllAsync(bytes).GetAwaiter().GetResult();
+            }
+        }
+        if (refused < 1)
+            throw new InvalidOperationException("the owner's answer reached the helper");
+        PumpAll(ownerAndA);
+        if (helperB.Transport.DrainAll().Count != 0)
+            throw new InvalidOperationException("the helper answers nothing");
+        Console.WriteLine("  step 3: the owner's messages fail on the helper as an unknown channel  ✓");
+
+        Thread.Sleep(TimeSpan.FromMilliseconds(2100));
+        var timedOut = owner.Protocol.TickAsync().GetAwaiter().GetResult();
+        if (!timedOut.OfType<ShareRejectedEvent>()
+                .Any(e => e.Reason == ShareRejectReason.TimedOut && e.ChannelId == channelB))
+            throw new InvalidOperationException(
+                $"the owner's first round times out on the new helper, got [{string.Join(", ", timedOut)}]");
+        Console.WriteLine("  step 4: the owner's first share round times out on the new helper  ✓");
+
+        Console.WriteLine("Orchestrator one-sided pairing test passed.\n");
     }
 
     /// <summary>

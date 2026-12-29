@@ -4084,6 +4084,96 @@ async function runPairingExpiryFlow(): Promise<void> {
   console.log("Pairing expiry flow passed.\n");
 }
 
+/**
+ * The scanner can give up on a pairing the creator can still accept: the
+ * helper's expired-channel cleanup drops its pending pairing, the owner then
+ * accepts within its own lifetime and holds a channel the helper does not.
+ * The owner's messages fail on the helper as an unknown channel, and the
+ * owner's first share round on that channel times out. Mirrors
+ * `run_one_sided_pairing_flow` in `e2e-tests/rust/src/protocol.rs`.
+ */
+async function runOneSidedPairingFlow(): Promise<void> {
+  console.log("=== [Protocol] One-Sided Pairing Flow ===\n");
+
+  const ownerUri = "https://one-sided-owner.example.com";
+  const helperAUri = "https://one-sided-helper-a.example.com";
+  const helperBUri = "https://one-sided-helper-b.example.com";
+  const owner = makeNode("owner-one-sided", ownerUri, { timeouts: { sharing_round_secs: 1 } });
+  const helperA = makeNode("helper-one-sided-a", helperAUri);
+  const helperB = makeNode("helper-one-sided-b", helperBUri, {
+    timeouts: { expired_channels: { enabled: true, timeout_in_secs: 1 } },
+  });
+  const pairOwnerA = [
+    { node: owner, uri: ownerUri },
+    { node: helperA, uri: helperAUri },
+  ];
+
+  await helperStartPair(owner, helperA, 4461n);
+  await pumpAll(pairOwnerA);
+  await publish(owner, "one-sided");
+  await pumpAll(pairOwnerA);
+
+  const contact = await owner.protocol.createContact(4462n, ContactMode.InlineKeys);
+  await helperB.protocol.start(FlowKind.Pairing, { kind: SenderKind.Helper, contact });
+  const request = helperB.transport.drain().pop();
+  if (!request) throw new Error("helper-b sends a pair request");
+  const prompt = (await owner.protocol.process(request.message)).find(
+    (e) => e.type === "ActionRequired",
+  ) as Extract<DeRecEvent, { type: "ActionRequired" }> | undefined;
+  if (!prompt) throw new Error("the owner is asked to accept the pairing");
+
+  await new Promise<void>((resolve) => setTimeout(resolve, 2100));
+  const swept = await helperB.protocol.tick();
+  const sidB = String(helperB.protocol.secretId());
+  const helperBChannels = JSON.parse(
+    new TextDecoder().decode(await helperB.channelStore.listHelpers(sidB, ANY_HELPERS)),
+  );
+  if (helperBChannels.length !== 0) {
+    throw new Error(`the helper's cleanup dropped its pending pairing, got ${JSON.stringify(helperBChannels)}`);
+  }
+  if (swept.some((e) => e.type === "PairingCompleted")) {
+    throw new Error(`nothing on the helper reports a completed pairing, got ${JSON.stringify(swept)}`);
+  }
+  console.log("  step 1: the helper's cleanup drops its pending pairing; nothing is reported  ✓");
+
+  const accepted = await owner.protocol.accept(prompt.action);
+  const completed = accepted.find((e) => e.type === "PairingCompleted") as
+    | Extract<DeRecEvent, { type: "PairingCompleted" }>
+    | undefined;
+  if (!completed) throw new Error(`the owner records the pairing, got ${JSON.stringify(accepted)}`);
+  const channelB = String(completed.channel_id);
+  console.log("  step 2: the owner accepts within its lifetime and reports PairingCompleted  ✓");
+
+  let refused = 0;
+  for (const m of owner.transport.drain()) {
+    if (m.endpoint.uri === helperBUri) {
+      await expectCode("the helper holds nothing for that channel", "invalid_input", () =>
+        helperB.protocol.process(m.message),
+      );
+      refused += 1;
+    } else {
+      await processAll(helperA, m.message);
+    }
+  }
+  if (refused < 1) throw new Error("the owner's answer reached the helper");
+  await pumpAll(pairOwnerA);
+  if (helperB.transport.drain().length !== 0) throw new Error("the helper answers nothing");
+  console.log("  step 3: the owner's messages fail on the helper as an unknown channel  ✓");
+
+  await new Promise<void>((resolve) => setTimeout(resolve, 2100));
+  const timedOut = await owner.protocol.tick();
+  if (
+    !timedOut.some(
+      (e) => e.type === "ShareRejected" && e.reason === "TimedOut" && String(e.channel_id) === channelB,
+    )
+  ) {
+    throw new Error(`the owner's first round times out on the new helper, got ${JSON.stringify(timedOut)}`);
+  }
+  console.log("  step 4: the owner's first share round times out on the new helper  ✓");
+
+  console.log("One-sided pairing flow passed.\n");
+}
+
 // Verifies that an Owner-initiated unpair (Required-ack mode, the default)
 // produces a successful round-trip:
 //   1. Owner → Helper: UnpairRequest
@@ -8039,6 +8129,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runPrePairResponseWithAnotherCommitmentFlow();
   await runContactOnTheGroupChannelFlow();
   await runPairingExpiryFlow();
+  await runOneSidedPairingFlow();
   await runUnconfirmedJoinerFlow();
   await runUnpairingFlow();
   await runUnpairDeleteFailureRetryFlow();
