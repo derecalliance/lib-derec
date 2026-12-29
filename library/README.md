@@ -1435,15 +1435,58 @@ an expiry is a retry: tell the user to scan or share a fresh contact. Without
 this rule a request accepted after its scanner gave up left a channel only the
 creator held.
 
-The scanner keeps its side of a pairing in flight for
-`Timeouts::expired_channels`, so that timeout should be at least
-`Timeouts::pairing` plus the time a response takes to arrive; the defaults,
-300 s and 30 s, leave that margin. Ages are measured across the two devices'
-clocks, so clocks more than the lifetime apart cannot pair. Two starts on
-one contact are still the application's to reconcile: the scanner keeps only
-the last request's keys, so accepting the earlier one leaves a channel the
-scanner cannot open. Confirming a new pairing before relying on it catches
-both; see [After a pairing](#after-a-pairing).
+Ages are measured across the two devices' clocks, so clocks more than the
+lifetime apart cannot pair.
+
+#### Each side must confirm the other
+
+The lifetime bounds how late the creator accepts. It cannot make the two
+sides agree, because how long the scanner waits is not the creator's to
+decide. The scanner keeps its side of a pairing as a `Pending` record until
+the creator's answer arrives, and drops it when its
+`Timeouts::expired_channels` runs out (default 300 s), or sooner if its
+application deletes pending pairings itself. Its timeouts may differ from
+the creator's, and an answer sent just inside the lifetime may arrive after
+the scanner gave up. In each case the creator records a pairing the scanner
+no longer has.
+
+For example, Bob's helper app sets its cleanup to 20 s. Bob scans Alice's
+contact; Alice approves the request on her phone 25 s later, inside her 30 s
+lifetime, and her device records Bob as a helper. Bob's device dropped the
+pairing at 20 s, so Alice's answer fails there as a message on an unknown
+channel, and the share Alice sends next is one Bob cannot read.
+
+The library cannot prevent this; the application handles it:
+
+- **Confirm the other side before treating a pairing as done.**
+  - On the owner, a helper is confirmed when it answers: its
+    `SecretsDiscovered` for a Discovery request (see
+    [Do not trust an unconfirmed pairing](#do-not-trust-an-unconfirmed-pairing)),
+    or its `ShareConfirmed` for the first share round. A helper that holds no
+    channel never answers, and the round reports it as `ShareRejected` with
+    reason `TimedOut`.
+  - On a helper that scanned the contact, `PairingCompleted` is the proof: it
+    is reported only once the creator's answer has arrived.
+  - On a helper that showed the contact, `PairingCompleted` is reported when
+    it accepts, before the owner has the answer. The owner's first request
+    on the channel is the proof; until then, show the pairing as waiting for
+    the owner.
+- **Tell the user when time is up, on both sides.** The creator is told:
+  `MessageIgnored` with `IgnoreReason::Expired`, or `PairingError::Expired`
+  from `accept`. The scanner is not: dropping a pending pairing reports
+  nothing, and an answer that arrives afterwards fails `process` as a message
+  on an unknown channel, which the application can discard. A scanning
+  application therefore runs its own countdown from the scan and, when it
+  ends, asks the user to scan a fresh contact.
+
+An `expired_channels` longer than `Timeouts::pairing` plus the time an answer
+takes to arrive makes this rarer, and the defaults, 300 s and 30 s, leave that
+margin. It does not prevent it.
+
+Two starts on one contact end the same way: the scanner keeps only the last
+request's keys, so accepting the earlier one leaves a channel the scanner
+cannot open. The same confirmation catches it; see
+[After a pairing](#after-a-pairing).
 
 ### After a pairing
 

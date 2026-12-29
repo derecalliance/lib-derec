@@ -32,8 +32,8 @@ use derec_library::protocol::{
     DeRecUserSecretStore, ExpiredChannelCleanup, IgnoreReason, KeyRotation, MissingPolicy,
     NotRestoredReason, PendingActionKind, ReceivedCommunicationInfo, RecoverFailureReason,
     RecoveryHelper, Refusal, ReplicaSyncFailureReason, RestoreError, SecretKind, SecretStoreError,
-    SecretStoreFuture, SecretValue, Share, ShareStoreError, ShareStoreFuture, StateItem, StateKey,
-    StateStoreFuture, TransportError, TransportFuture, VerifyFailureReason,
+    SecretStoreFuture, SecretValue, Share, ShareRejectReason, ShareStoreError, ShareStoreFuture,
+    StateItem, StateKey, StateStoreFuture, TransportError, TransportFuture, VerifyFailureReason,
 };
 use derec_library::protocol_version::{self, ProtocolVersion};
 use derec_library::transport::TransportValidationError;
@@ -126,6 +126,7 @@ pub async fn run_all() {
     run_communication_info_validator().await;
     run_pairing_rejects_incompatible_parameter_range().await;
     run_pairing_expiry_flow().await;
+    run_one_sided_pairing_flow().await;
     run_unconfirmed_joiner_flow().await;
     run_expired_channel_cleanup_flow().await;
     run_expired_pending_pairing_loses_its_key_flow().await;
@@ -12021,6 +12022,139 @@ async fn run_expired_pending_pairing_loses_its_key_flow() {
 /// without sending anything: the scanner refuses an expired contact, and the
 /// creator ignores a request on one and refuses a late accept. Pairing
 /// involves both parties, so the remedy is a fresh contact.
+/// The scanner may give up on a pairing the creator can still accept: here its
+/// expired-channel cleanup is shorter than the creator's pairing lifetime. The
+/// creator then holds a channel the scanner does not. Nothing is reported on
+/// the scanner when its wait ends; the creator's answer fails there as a
+/// message on an unknown channel. The owner learns it from the new helper's
+/// silence: its first share round times out on that helper.
+async fn run_one_sided_pairing_flow() {
+    println!("=== Protocol one-sided pairing flow ===");
+    let mut owner = Peer::with_timeouts(
+        "owner-one-sided",
+        "https://one-sided-owner.example.com",
+        Timeouts {
+            sharing_round: Duration::from_secs(1),
+            ..Default::default()
+        },
+    );
+    let mut helper_a = Peer::new(
+        "helper-one-sided-a",
+        "https://one-sided-helper-a.example.com",
+    );
+    let mut helper_b = Peer::with_timeouts(
+        "helper-one-sided-b",
+        "https://one-sided-helper-b.example.com",
+        Timeouts {
+            expired_channels: ExpiredChannelCleanup::from_secs(1),
+            ..Default::default()
+        },
+    );
+    pair(&mut owner, &mut helper_a, ChannelId(4461)).await;
+    publish(&mut owner, b"one-sided").await;
+    let _ = pump(&mut owner, &mut helper_a).await;
+
+    let contact = owner
+        .protocol
+        .create_contact(Some(ChannelId(4462)), ContactMode::InlineKeys, None)
+        .await
+        .expect("owner create_contact failed");
+    helper_b
+        .protocol
+        .start(DeRecFlow::Pairing {
+            kind: SenderKind::Helper,
+            contact,
+            peer_communication_info: HashMap::new(),
+        })
+        .await
+        .expect("helper-b start(Pairing) failed");
+    let (_, request) = helper_b
+        .drain()
+        .pop()
+        .expect("helper-b sent a pair request");
+    let prompt = owner
+        .protocol
+        .process(&request)
+        .await
+        .expect("owner process(PairRequest) failed");
+    let action = prompt
+        .into_iter()
+        .find_map(|event| match event {
+            DeRecEvent::ActionRequired { action, .. } => Some(action),
+            _ => None,
+        })
+        .expect("the owner is asked to accept the pairing");
+
+    thread::sleep(Duration::from_millis(2100));
+    let swept = helper_b.protocol.tick().await;
+    assert!(
+        helper_b.protocol.channel_store.helper_rows.is_empty(),
+        "the helper's cleanup dropped its pending pairing"
+    );
+    assert!(
+        !swept
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
+        "nothing on the helper reports a completed pairing, got {swept:?}"
+    );
+    println!("  step 1: the helper's cleanup drops its pending pairing; nothing is reported  ✓");
+
+    let accepted = owner
+        .protocol
+        .accept(action)
+        .await
+        .expect("the owner accepts within the pairing lifetime");
+    assert!(
+        accepted
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
+        "the owner records the pairing, got {accepted:?}"
+    );
+    let channel_b = accepted
+        .iter()
+        .find_map(|e| match e {
+            DeRecEvent::PairingCompleted { channel_id, .. } => Some(*channel_id),
+            _ => None,
+        })
+        .expect("PairingCompleted names the channel");
+    println!("  step 2: the owner accepts within its lifetime and reports PairingCompleted  ✓");
+
+    let mut refused = 0;
+    for (tp, bytes) in owner.drain() {
+        if tp.uri == helper_b.uri {
+            let result = helper_b.protocol.process(&bytes).await;
+            assert!(
+                matches!(&result, Err(e) if matches!(e.source, Error::InvalidInput(_))),
+                "the helper holds nothing for that channel, got {result:?}"
+            );
+            refused += 1;
+        } else {
+            let _ = deliver(&mut helper_a, &bytes).await;
+        }
+    }
+    assert!(refused >= 1, "the owner's answer reached the helper");
+    let _ = pump(&mut helper_a, &mut owner).await;
+    assert!(helper_b.drain().is_empty(), "the helper answers nothing");
+    println!("  step 3: the owner's messages fail on the helper as an unknown channel  ✓");
+
+    thread::sleep(Duration::from_millis(2100));
+    let timed_out = owner.protocol.tick().await;
+    assert!(
+        timed_out.iter().any(|e| matches!(
+            e,
+            DeRecEvent::ShareRejected {
+                channel_id,
+                reason: ShareRejectReason::TimedOut,
+                ..
+            } if *channel_id == channel_b
+        )),
+        "the owner's first round times out on the new helper, got {timed_out:?}"
+    );
+    println!("  step 4: the owner's first share round times out on the new helper  ✓");
+
+    println!("Protocol one-sided pairing flow test passed.");
+}
+
 async fn run_pairing_expiry_flow() {
     println!("=== Protocol pairing expiry flow ===");
     let short = Timeouts {

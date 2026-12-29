@@ -101,9 +101,13 @@ pub struct Timeouts {
     /// `PrePairRequest` reaching it, which only a creator is ever sent, is
     /// refused as a message on an unknown channel.
     ///
-    /// A scanner keeps its side of a pairing in flight for
-    /// [`expired_channels`](Self::expired_channels), which should therefore
-    /// be at least this plus the time a response takes to arrive.
+    /// This bounds how late the creator accepts; it cannot make the two sides
+    /// agree. A scanner keeps its side of a pairing in flight for its own
+    /// [`expired_channels`](Self::expired_channels), unless its application
+    /// drops it sooner, so an answer that reaches it after it gave up leaves
+    /// a channel only the creator holds. An `expired_channels` longer than
+    /// this plus the time an answer takes to arrive makes that rarer; the
+    /// application confirms each new pairing with its peer to catch it.
     ///
     /// The request's age is measured against the creator's clock and the
     /// contact's age against the scanner's, so two devices whose clocks
@@ -121,6 +125,11 @@ pub struct Timeouts {
     /// leaving the sweep to the application. The budget is a **human** one:
     /// someone comparing a fingerprint out of band, possibly over the phone.
     /// Shortening it below a minute or so will strand real pairings.
+    ///
+    /// The same sweep removes a scanner's side of a pairing still waiting for
+    /// the creator's answer, and reports nothing when it does. An answer that
+    /// arrives afterwards fails as a message on an unknown channel, while the
+    /// creator records the pairing; see [`pairing`](Self::pairing).
     ///
     /// Default: `Enabled { timeout_in_secs: 300 }`.
     pub expired_channels: ExpiredChannelCleanup,

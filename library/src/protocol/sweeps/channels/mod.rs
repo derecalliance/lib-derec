@@ -51,6 +51,12 @@ impl<
     /// is a deliberate act, so `remove_expired_channels(0)` is permitted
     /// and sweeps the most aggressively the predicate allows.
     ///
+    /// A scanner's side of a pairing still waiting for the creator's answer
+    /// is `Pending` too, and goes with the rest. A creator may accept up to
+    /// [`Timeouts::pairing`](crate::protocol::types::Timeouts::pairing) after
+    /// the scan, so a threshold shorter than that plus the time an answer
+    /// takes to arrive can leave a channel only the creator holds.
+    ///
     /// The comparison is strict — a channel is removed when its age is
     /// **greater than** `older_than_secs`. Ages are whole seconds, taken
     /// from `created_at`, so `remove_expired_channels(0)` removes every
