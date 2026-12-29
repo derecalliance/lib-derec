@@ -3531,6 +3531,29 @@ user has confirmed is ignored, and confirming does not replay it: once the
 destination's `verify_fingerprint` succeeds, call
 `start(DeRecFlow::ReplicaDiscovery)` to pull the copy from the source.
 
+Each device's confirmation is local: the source learns nothing when the
+destination confirms, and no message tells it. Example: Alice adds her
+tablet to the group her phone holds. She confirms the fingerprint on the
+phone but not yet on the tablet. To the phone the tablet is now a member,
+so the phone's next publish goes to it and lists it in the roster. The
+tablet ignores that copy and never answers, so the round reports
+`DeRecEvent::ReplicaSyncFailed` with `ReplicaSyncFailureReason::TimedOut`
+for it and counts it behind. Nothing is installed on the tablet and
+nothing leaks. Once Alice confirms on the tablet, its
+`ReplicaDiscovery` pulls the current copy. The recommended flow keeps the
+user in step instead:
+
+1. Confirm the fingerprint on the source (`verify_fingerprint`).
+2. Ask the user to confirm on the destination too, for example "Ready to
+   sync? Make sure you also confirmed on the tablet."
+3. Sync with `start(DeRecFlow::ProtectSecret)`, with no secrets when there
+   is nothing new to share: the payload still carries the roster and the
+   group key.
+
+Any other publish the source sends between steps 1 and 3 (a helper
+promotion with `with_sharing_after_pairing` on, or the republish after an
+unpair) reaches the destination too, and is ignored the same way.
+
 Until a device confirms a member, that member is not part of the group as
 far as the device is concerned. It is left out of every roster the device
 publishes (each new version, catch-up answers and the vault itself), it is
