@@ -1719,6 +1719,12 @@ Two things follow for application authors:
 A helpers-only round is unaffected and completes as soon as the helpers
 answer.
 
+`ReplicaSyncComplete` lists only the members the round sent to, each once.
+A member whose send failed is `behind` from the start and stays there even
+if the copy reached it after all and it acknowledges; that acknowledgement,
+like any answer from a member the round is not waiting for, still arrives as
+its own `ReplicaSecretAcked` or `ReplicaSyncRejected`.
+
 #### Refused copies
 
 A member checks the whole of an incoming copy before writing any of it, so a

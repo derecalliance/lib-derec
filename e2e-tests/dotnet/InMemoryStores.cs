@@ -354,6 +354,12 @@ internal sealed class RecordingTransport : ITransport
     /// </summary>
     public readonly HashSet<string> FailingUris = new();
 
+    /// <summary>
+    /// Endpoints whose sends deliver the message and still fail, the way a
+    /// send that timed out after the peer received it does.
+    /// </summary>
+    public readonly HashSet<string> DeliveredButFailingUris = new();
+
     /// <summary>How many endpoints each <see cref="Send"/> was offered, in send order.</summary>
     public readonly List<int> Offered = new();
 
@@ -371,6 +377,8 @@ internal sealed class RecordingTransport : ITransport
         if (FailingUris.Contains(endpoints[0].Uri))
             throw new InvalidOperationException($"transport: simulated failure sending to {endpoints[0].Uri}");
         Outbox.Add((endpoints[0].Uri, (int)endpoints[0].Protocol, message));
+        if (DeliveredButFailingUris.Contains(endpoints[0].Uri))
+            throw new InvalidOperationException($"transport: simulated failure after delivering to {endpoints[0].Uri}");
     }
 
     public List<(string Uri, int Protocol, byte[] Bytes)> DrainAll()

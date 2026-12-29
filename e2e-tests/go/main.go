@@ -92,6 +92,7 @@ func main() {
 	runReplicaGroupKeyHandover()
 	runReplicaPublishBeforeHandoverAck()
 	runReplicaLateJoiner()
+	runReplicaAnswerAfterAFailedSend()
 	runReplicaRemoval()
 
 	fmt.Println()

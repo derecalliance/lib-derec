@@ -872,6 +872,12 @@ impl Settled {
     /// also land in `confirmed`, or `threshold_met` could count a channel whose
     /// proof no longer exists; and a repeated `ShareRejected`, timeout-born or
     /// a genuine duplicate, must not drop its proof a second time.
+    ///
+    /// The same holds for replicas: only a member still in `pending_replicas`
+    /// moves, so a member lands in at most one of `synced_replicas` and
+    /// `behind_replicas`, and only members this round sent to are counted. An
+    /// answer from any other member, such as one handed the version after the
+    /// round opened, still reaches the app as its own event.
     fn apply_answers(&mut self, round: &mut SharingRoundState, inbound: &[DeRecEvent]) {
         for event in inbound {
             match event {
@@ -903,8 +909,9 @@ impl Settled {
                     version,
                     ..
                 } if *version == round.version => {
-                    if let Ok(replica_id) = ReplicaId::try_from(*from_replica_id) {
-                        round.pending_replicas.remove(&replica_id);
+                    if let Ok(replica_id) = ReplicaId::try_from(*from_replica_id)
+                        && round.pending_replicas.remove(&replica_id)
+                    {
                         round.synced_replicas.insert(replica_id);
                     }
                 }
@@ -913,8 +920,9 @@ impl Settled {
                     version,
                     ..
                 } if *version == round.version => {
-                    if let Ok(replica_id) = ReplicaId::try_from(*replica_id) {
-                        round.pending_replicas.remove(&replica_id);
+                    if let Ok(replica_id) = ReplicaId::try_from(*replica_id)
+                        && round.pending_replicas.remove(&replica_id)
+                    {
                         round.behind_replicas.insert(replica_id);
                     }
                 }

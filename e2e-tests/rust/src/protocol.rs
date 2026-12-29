@@ -31,9 +31,9 @@ use derec_library::protocol::{
     DeRecSecretStore, DeRecShareStore, DeRecStateStore, DeRecStores, DeRecTransport,
     DeRecUserSecretStore, ExpiredChannelCleanup, IgnoreReason, KeyRotation, MissingPolicy,
     NotRestoredReason, PendingActionKind, ReceivedCommunicationInfo, RecoverFailureReason,
-    RecoveryHelper, Refusal, RestoreError, SecretKind, SecretStoreError, SecretStoreFuture,
-    SecretValue, Share, ShareStoreError, ShareStoreFuture, StateItem, StateKey, StateStoreFuture,
-    TransportError, TransportFuture, VerifyFailureReason,
+    RecoveryHelper, Refusal, ReplicaSyncFailureReason, RestoreError, SecretKind, SecretStoreError,
+    SecretStoreFuture, SecretValue, Share, ShareStoreError, ShareStoreFuture, StateItem, StateKey,
+    StateStoreFuture, TransportError, TransportFuture, VerifyFailureReason,
 };
 use derec_library::protocol_version::{self, ProtocolVersion};
 use derec_library::transport::TransportValidationError;
@@ -117,6 +117,7 @@ pub async fn run_all() {
     run_replica_group_key_handover_flow().await;
     run_replica_publish_before_handover_ack_flow().await;
     run_replica_late_joiner_flow().await;
+    run_replica_answer_after_a_failed_send_flow().await;
     run_replica_removal_flow().await;
     run_legacy_message_and_minimum_version_flow().await;
     run_auto_accept_flow().await;
@@ -637,6 +638,9 @@ struct InProcessTransport {
     /// failure e2e tests to synthesize a broken-link scenario for one
     /// channel while leaving the others healthy.
     failing_uris: Arc<Mutex<HashSet<String>>>,
+    /// URIs whose `send()` delivers the message and still resolves to
+    /// `Err`, as a send that timed out after the peer received it does.
+    delivered_but_failing_uris: Arc<Mutex<HashSet<String>>>,
     /// How many endpoints each `send()` was offered, in send order.
     offered: Arc<Mutex<Vec<usize>>>,
 }
@@ -670,6 +674,15 @@ impl InProcessTransport {
             .expect("transport failing_uris mutex poisoned")
             .insert(uri.into());
     }
+
+    /// Mark `uri` as delivered-but-failing: subsequent `send()` calls to it
+    /// deliver the message and still resolve to `Err`.
+    fn deliver_but_fail_uri(&self, uri: impl Into<String>) {
+        self.delivered_but_failing_uris
+            .lock()
+            .expect("transport delivered_but_failing_uris mutex poisoned")
+            .insert(uri.into());
+    }
 }
 
 impl DeRecTransport for InProcessTransport {
@@ -681,6 +694,7 @@ impl DeRecTransport for InProcessTransport {
             .push(endpoints.len());
         let outbox = self.outbox.clone();
         let failing = self.failing_uris.clone();
+        let delivered_but_failing = self.delivered_but_failing_uris.clone();
         Box::pin(async move {
             let should_fail = failing
                 .lock()
@@ -689,10 +703,17 @@ impl DeRecTransport for InProcessTransport {
             if should_fail {
                 return Err(TransportError::SendFailed);
             }
+            let fail_after_delivery = delivered_but_failing
+                .lock()
+                .expect("transport delivered_but_failing_uris mutex poisoned")
+                .contains(&entry.0.uri);
             outbox
                 .lock()
                 .expect("transport outbox mutex poisoned")
                 .push_back(entry);
+            if fail_after_delivery {
+                return Err(TransportError::SendFailed);
+            }
             Ok(())
         })
     }
@@ -10560,6 +10581,112 @@ async fn run_replica_late_joiner_flow() {
     );
 
     println!("Protocol replica late joiner flow test passed.");
+}
+
+/// A send the transport reports as failed can still reach the member, which
+/// then acknowledges. The round recorded that member as `behind` when the send
+/// failed and was not waiting for it, so its summary keeps it there: a member
+/// is listed once, and only the members the round sent to count as `synced`.
+async fn run_replica_answer_after_a_failed_send_flow() {
+    println!("=== Protocol replica answer after a failed send flow ===");
+    let sid = 0x5E4Du64;
+    let source_id = 0x4545_4545_4545_4545u64;
+    let laptop_id = 0x4646_4646_4646_4646u64;
+    let tablet_id = 0x4747_4747_4747_4747u64;
+    let mut source = Peer::with_secret_id_and_replica_id(
+        "source",
+        "https://failed-send-source.example.com",
+        sid,
+        source_id,
+    );
+    let mut laptop = Peer::with_options(
+        "laptop",
+        "https://failed-send-laptop.example.com",
+        2,
+        false,
+        Some(laptop_id),
+        sid,
+    );
+    let mut tablet = Peer::with_options(
+        "tablet",
+        "https://failed-send-tablet.example.com",
+        2,
+        false,
+        Some(tablet_id),
+        sid,
+    );
+
+    let group = pair_replica_handshake(&mut source, &mut laptop, ChannelId(4451)).await;
+    cross_confirm_fingerprint(&mut source, &mut laptop, group).await;
+    let _ = pump_many(&mut [&mut source, &mut laptop, &mut tablet]).await;
+    let joining = pair_replica_handshake(&mut source, &mut tablet, ChannelId(4452)).await;
+    cross_confirm_fingerprint(&mut source, &mut tablet, joining).await;
+    let _ = pump_many(&mut [&mut source, &mut laptop, &mut tablet]).await;
+    for payload in [b"first".as_slice(), b"second".as_slice()] {
+        publish(&mut source, payload).await;
+        let _ = pump_many(&mut [&mut source, &mut laptop, &mut tablet]).await;
+    }
+    assert_holds(&tablet, sid, b"second").await;
+    println!("  step 1: the laptop and the tablet are in the group  ✓");
+
+    source.transport.deliver_but_fail_uri(tablet.uri.clone());
+    let started = source
+        .protocol
+        .start(DeRecFlow::ProtectSecret {
+            secrets: vec![UserSecret {
+                id: vec![0x42],
+                name: "handover".to_owned(),
+                data: b"third".to_vec(),
+            }],
+            description: None,
+            weights: HashMap::new(),
+            threshold: None,
+        })
+        .await
+        .expect("start(ProtectSecret) failed");
+    assert!(
+        started.iter().any(|e| matches!(
+            e,
+            DeRecEvent::ReplicaSyncFailed {
+                replica_id,
+                reason: ReplicaSyncFailureReason::DispatchFailed,
+                ..
+            } if *replica_id == tablet_id
+        )),
+        "the send to the tablet is reported as failed, got {started:?}"
+    );
+    println!("  step 2: the send to the tablet is reported failed, yet it arrives  ✓");
+
+    // The tablet is listed before the laptop, so its acknowledgement reaches
+    // the source while the round is still waiting on the laptop.
+    let answered = pump_many(&mut [&mut source, &mut tablet, &mut laptop]).await;
+    assert_holds(&tablet, sid, b"third").await;
+    assert!(
+        answered.iter().any(|e| matches!(
+            e,
+            DeRecEvent::ReplicaSecretAcked { from_replica_id, .. } if *from_replica_id == tablet_id
+        )),
+        "the tablet's acknowledgement still reaches the app, got {answered:?}"
+    );
+    let summary = answered
+        .iter()
+        .find_map(|e| match e {
+            DeRecEvent::ReplicaSyncComplete { synced, behind, .. } => {
+                Some((synced.clone(), behind.clone()))
+            }
+            _ => None,
+        })
+        .expect("the round reports its replica leg");
+    assert_eq!(
+        summary,
+        (vec![laptop_id], vec![tablet_id]),
+        "the round counts only the members it sent to, each once"
+    );
+    println!(
+        "  step 3: ReplicaSyncComplete lists the laptop as synced and the tablet as behind only  ✓"
+    );
+
+    println!("Protocol replica answer after a failed send flow test passed.");
 }
 
 /// Helper: the replica ids a peer records, sorted.

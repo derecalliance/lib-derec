@@ -438,6 +438,12 @@ pub enum DeRecEvent {
     /// per-member sync state, so an application that wants convergence across
     /// restarts must persist this itself or republish to the whole group.
     ///
+    /// Only the members the round sent to are listed, each in one list. A
+    /// member whose send failed stays in `behind` even if it later
+    /// acknowledges; that answer, like any from a member the round is not
+    /// waiting for, arrives only as its own [`Self::ReplicaSecretAcked`] or
+    /// [`Self::ReplicaSyncRejected`].
+    ///
     /// # Best-effort governs the *outcome*, not the timing
     ///
     /// A member that never answers does not fail the round — but it does

@@ -629,12 +629,15 @@ type memTransport struct {
 	// failing holds the URIs every send to fails, the way a broken link to
 	// one peer would while the others stay healthy.
 	failing map[string]bool
+	// deliveredButFailing holds the URIs every send to delivers and still
+	// fails, the way a send that timed out after the peer received it does.
+	deliveredButFailing map[string]bool
 	// offered records how many endpoints each send was offered, in send order.
 	offered []int
 }
 
 func newMemTransport() *memTransport {
-	return &memTransport{failing: make(map[string]bool)}
+	return &memTransport{failing: make(map[string]bool), deliveredButFailing: make(map[string]bool)}
 }
 
 // failURI makes every later send to uri fail.
@@ -642,6 +645,14 @@ func (t *memTransport) failURI(uri string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.failing[uri] = true
+}
+
+// deliverButFailURI makes every later send to uri deliver the message and
+// still fail.
+func (t *memTransport) deliverButFailURI(uri string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.deliveredButFailing[uri] = true
 }
 
 func (t *memTransport) Send(endpoints []protocol.Endpoint, message []byte) error {
@@ -655,6 +666,9 @@ func (t *memTransport) Send(endpoints []protocol.Endpoint, message []byte) error
 		return errors.New("transport: simulated failure")
 	}
 	t.outbox = append(t.outbox, outboxEntry{uri: endpoints[0].URI, message: append([]byte(nil), message...)})
+	if t.deliveredButFailing[endpoints[0].URI] {
+		return errors.New("transport: simulated failure after delivery")
+	}
 	return nil
 }
 
@@ -6714,6 +6728,69 @@ func runReplicaLateJoiner() {
 	fmt.Println("  step 4: the source reaches the joiner on the group channel; the joiner drops the pairing key  ✓")
 
 	fmt.Println("Protocol replica late joiner test passed.")
+}
+
+// runReplicaAnswerAfterAFailedSend: a send the transport reports as failed can
+// still reach the member, which then acknowledges. The round recorded that
+// member as behind when the send failed and was not waiting for it, so its
+// summary keeps it there: a member is listed once, and only the members the
+// round sent to count as synced. Mirrors
+// run_replica_answer_after_a_failed_send_flow in e2e-tests/rust/src/protocol.rs.
+func runReplicaAnswerAfterAFailedSend() {
+	fmt.Println("=== Protocol replica answer after a failed send test ===")
+
+	const sid uint64 = 0x5E4D
+	const sourceID, laptopID, tabletID uint64 = 0x4545454545454545, 0x4646464646464646, 0x4747474747474747
+	source := newReplicaPeer("source", "https://failed-send-source.example.com", sid, sourceID, 2)
+	laptop := newReplicaPeer("laptop", "https://failed-send-laptop.example.com", sid, laptopID, 2)
+	tablet := newReplicaPeer("tablet", "https://failed-send-tablet.example.com", sid, tabletID, 2)
+	all := []*peer{source, laptop, tablet}
+	for _, p := range all {
+		defer p.proto.Close()
+	}
+
+	group := pairReplicaHandshake(source, laptop, 4451)
+	crossConfirmFingerprint(source, laptop, group)
+	pumpMany(all)
+	joining := pairReplicaHandshake(source, tablet, 4452)
+	crossConfirmFingerprint(source, tablet, joining)
+	pumpMany(all)
+	for _, payload := range []string{"first", "second"} {
+		publish(source, payload)
+		pumpMany(all)
+	}
+	assertHolds(tablet, sid, "second")
+	fmt.Println("  step 1: the laptop and the tablet are in the group  ✓")
+
+	source.transport.deliverButFailURI(tablet.uri)
+	started, err := source.proto.Start(protocol.FlowKindProtectSecret, protocol.ProtectSecretParams{
+		Secrets: []protocol.UserSecret{{ID: []byte{0x42}, Name: "handover", Data: []byte("third")}},
+	})
+	must(err, "source.Start(ProtectSecret)")
+	assertTrue(slices.ContainsFunc(started, func(ev protocol.Event) bool {
+		return ev.Type == protocol.EventTypeReplicaSyncFailed &&
+			ev.ReplicaID != nil && *ev.ReplicaID == tabletID &&
+			ev.Reason == protocol.ReplicaSyncFailureReasonDispatchFailed
+	}), "the send to the tablet is reported as failed, got %+v", started)
+	fmt.Println("  step 2: the send to the tablet is reported failed, yet it arrives  ✓")
+
+	// The tablet is listed before the laptop, so its acknowledgement reaches
+	// the source while the round is still waiting on the laptop.
+	answered := pumpMany([]*peer{source, tablet, laptop})
+	assertHolds(tablet, sid, "third")
+	assertTrue(slices.ContainsFunc(answered, func(ev protocol.Event) bool {
+		return ev.Type == protocol.EventTypeReplicaSecretAcked && ev.FromReplicaID == tabletID
+	}), "the tablet's acknowledgement still reaches the app, got %+v", answered)
+	i := slices.IndexFunc(answered, func(ev protocol.Event) bool {
+		return ev.Type == protocol.EventTypeReplicaSyncComplete
+	})
+	assertTrue(i >= 0, "the round reports its replica leg, got %+v", answered)
+	summary := answered[i]
+	assertTrue(slices.Equal(summary.Synced, []uint64{laptopID}) && slices.Equal(summary.Behind, []uint64{tabletID}),
+		"the round counts only the members it sent to, each once: synced=%v behind=%v", summary.Synced, summary.Behind)
+	fmt.Println("  step 3: ReplicaSyncComplete lists the laptop as synced and the tablet as behind only  ✓")
+
+	fmt.Println("Protocol replica answer after a failed send test passed.")
 }
 
 // rosterIDs returns the replica ids p records under secretID, sorted —

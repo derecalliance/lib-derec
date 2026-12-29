@@ -139,6 +139,7 @@ internal static class Protocol
         RunReplicaGroupKeyHandoverTest();
         RunReplicaPublishBeforeHandoverAckTest();
         RunReplicaLateJoinerTest();
+        RunReplicaAnswerAfterAFailedSendTest();
         RunReplicaRemovalTest();
         RunReplicaVersionConflictEventParseTest();
         RunTypedIdRoundTripTest();
@@ -7451,6 +7452,84 @@ internal static class Protocol
         Console.WriteLine("  step 4: the source reaches the joiner on the group channel; the joiner drops the pairing key  ✓");
 
         Console.WriteLine("Orchestrator replica late joiner test passed.\n");
+    }
+
+    /// <summary>
+    /// A send the transport reports as failed can still reach the member,
+    /// which then acknowledges. The round recorded that member as behind when
+    /// the send failed and was not waiting for it, so its summary keeps it
+    /// there: a member is listed once, and only the members the round sent to
+    /// count as synced.
+    /// Mirrors <c>run_replica_answer_after_a_failed_send_flow</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunReplicaAnswerAfterAFailedSendTest()
+    {
+        Console.WriteLine("=== Orchestrator replica answer after a failed send test ===");
+
+        const ulong sid = 0x5E4DUL;
+        const ulong sourceId = 0x4545_4545_4545_4545UL;
+        const ulong laptopId = 0x4646_4646_4646_4646UL;
+        const ulong tabletId = 0x4747_4747_4747_4747UL;
+        const string sourceUri = "https://failed-send-source.example.com";
+        const string laptopUri = "https://failed-send-laptop.example.com";
+        const string tabletUri = "https://failed-send-tablet.example.com";
+        using var source = MakeNode("Source", sourceUri, new NodeOptions(ReplicaId: sourceId, SecretId: sid));
+        using var laptop = MakeNode("Laptop", laptopUri, new NodeOptions(ReplicaId: laptopId, SecretId: sid));
+        using var tablet = MakeNode("Tablet", tabletUri, new NodeOptions(ReplicaId: tabletId, SecretId: sid));
+        var scope = new[] { (source, sourceUri), (laptop, laptopUri), (tablet, tabletUri) };
+
+        ulong group = PairReplicaHandshake(source, laptop, 4451UL);
+        CrossConfirmFingerprint(source, laptop, group);
+        PumpAll(scope);
+        ulong joining = PairReplicaHandshake(source, tablet, 4452UL);
+        CrossConfirmFingerprint(source, tablet, joining);
+        PumpAll(scope);
+        foreach (var payload in new[] { "first", "second" })
+        {
+            Publish(source, payload);
+            PumpAll(scope);
+        }
+        AssertHolds(tablet, "Tablet", sid, "second");
+        Console.WriteLine("  step 1: the laptop and the tablet are in the group  ✓");
+
+        source.Transport.DeliveredButFailingUris.Add(tabletUri);
+        var started = source.Protocol.StartAsync(FlowKind.ProtectSecret, new ProtectSecretParams
+        {
+            Secrets = new[]
+            {
+                new UserSecret { Id = new byte[] { 0x42 }, Name = "handover", Data = Encoding.UTF8.GetBytes("third") },
+            },
+        }).GetAwaiter().GetResult();
+        if (!started.OfType<ReplicaSyncFailedEvent>().Any(e =>
+                e.ReplicaId == tabletId && e.Reason == ReplicaSyncFailureReason.DispatchFailed))
+        {
+            throw new InvalidOperationException(
+                "the send to the tablet is reported as failed, got ["
+                + string.Join(", ", started.Select(e => e.EventType)) + "]");
+        }
+        Console.WriteLine("  step 2: the send to the tablet is reported failed, yet it arrives  ✓");
+
+        // The tablet is listed before the laptop, so its acknowledgement
+        // reaches the source while the round is still waiting on the laptop.
+        var answered = PumpAll(new[] { (source, sourceUri), (tablet, tabletUri), (laptop, laptopUri) });
+        AssertHolds(tablet, "Tablet", sid, "third");
+        if (!answered.OfType<ReplicaSecretAckedEvent>().Any(e => e.FromReplicaId == tabletId))
+        {
+            throw new InvalidOperationException(
+                "the tablet's acknowledgement still reaches the app, got ["
+                + string.Join(", ", answered.Select(e => e.EventType)) + "]");
+        }
+        var summary = answered.OfType<ReplicaSyncCompleteEvent>().FirstOrDefault()
+            ?? throw new InvalidOperationException("the round reports its replica leg");
+        if (!summary.Synced.SequenceEqual(new[] { laptopId }) || !summary.Behind.SequenceEqual(new[] { tabletId }))
+        {
+            throw new InvalidOperationException(
+                $"the round counts only the members it sent to, each once: synced=[{string.Join(", ", summary.Synced)}] behind=[{string.Join(", ", summary.Behind)}]");
+        }
+        Console.WriteLine("  step 3: ReplicaSyncComplete lists the laptop as synced and the tablet as behind only  ✓");
+
+        Console.WriteLine("Orchestrator replica answer after a failed send test passed.\n");
     }
 
     /// <summary>The replica ids a node records, sorted.</summary>

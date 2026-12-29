@@ -499,12 +499,19 @@ interface OutboundMessage {
 class RecordingTransport implements Transport {
   private outbox: OutboundMessage[] = [];
   private readonly failingUris = new Set<string>();
+  private readonly deliveredButFailingUris = new Set<string>();
   /** How many endpoints each send was offered, in send order. */
   private offered: number[] = [];
 
   /** Every later send to `uri` rejects, as a broken link would. */
   failUri(uri: string): void {
     this.failingUris.add(uri);
+  }
+
+  /** Every later send to `uri` delivers the message and still rejects, as a
+   *  send that timed out after the peer received it does. */
+  deliverButFailUri(uri: string): void {
+    this.deliveredButFailingUris.add(uri);
   }
 
   // The library hands over every endpoint the peer advertised, filtered but
@@ -524,6 +531,9 @@ class RecordingTransport implements Transport {
       throw new Error("simulated transport failure");
     }
     this.outbox.push({ endpoint, message });
+    if (this.deliveredButFailingUris.has(endpoint.uri)) {
+      throw new Error("simulated transport failure after delivery");
+    }
   }
 
   /** Returns and clears all queued outbound messages. */
@@ -7474,6 +7484,97 @@ async function runReplicaLateJoinerFlow(): Promise<void> {
   console.log("\n✓ Replica late joiner flow passed.\n");
 }
 
+/**
+ * A send the transport reports as failed can still reach the member, which
+ * then acknowledges. The round recorded that member as `behind` when the send
+ * failed and was not waiting for it, so its summary keeps it there: a member
+ * is listed once, and only the members the round sent to count as `synced`.
+ * Mirrors `run_replica_answer_after_a_failed_send_flow` in
+ * `e2e-tests/rust/src/protocol.rs`.
+ */
+async function runReplicaAnswerAfterAFailedSendFlow(): Promise<void> {
+  console.log("=== [Protocol] Replica answer after a failed send Flow ===\n");
+
+  const sid = 0x5E4Dn;
+  const sourceId = 0x4545_4545_4545_4545n;
+  const laptopId = 0x4646_4646_4646_4646n;
+  const tabletId = 0x4747_4747_4747_4747n;
+  const source: AddressedNode = {
+    node: makeNode("Source", "https://failed-send-source.example.com", { secretId: sid, replicaId: sourceId }),
+    uri: "https://failed-send-source.example.com",
+  };
+  const laptop: AddressedNode = {
+    node: makeNode("Laptop", "https://failed-send-laptop.example.com", { secretId: sid, replicaId: laptopId }),
+    uri: "https://failed-send-laptop.example.com",
+  };
+  const tablet: AddressedNode = {
+    node: makeNode("Tablet", "https://failed-send-tablet.example.com", { secretId: sid, replicaId: tabletId }),
+    uri: "https://failed-send-tablet.example.com",
+  };
+
+  const { rekeyed: group } = await pairReplicaHandshake(source, laptop, 4451n);
+  await crossConfirmFingerprint(source.node, laptop.node, group);
+  await pumpAll([source, laptop, tablet]);
+  const { rekeyed: joining } = await pairReplicaHandshake(source, tablet, 4452n);
+  await crossConfirmFingerprint(source.node, tablet.node, joining);
+  await pumpAll([source, laptop, tablet]);
+  for (const payload of ["first", "second"]) {
+    await publish(source.node, payload);
+    await pumpAll([source, laptop, tablet]);
+  }
+  await assertHolds(tablet.node, "Tablet", sid, "second");
+  console.log("  step 1: the laptop and the tablet are in the group  ✓");
+
+  source.node.transport.deliverButFailUri(tablet.uri);
+  const started = await source.node.protocol.start(FlowKind.ProtectSecret, {
+    secrets: [{ id: new Uint8Array([0x42]), name: "handover", data: new TextEncoder().encode("third") }],
+  });
+  if (
+    !started.some(
+      (e) =>
+        e.type === "ReplicaSyncFailed" &&
+        BigInt(e.replica_id) === tabletId &&
+        e.reason === "DispatchFailed",
+    )
+  ) {
+    throw new Error(
+      `the send to the tablet is reported as failed, got [${started.map((e) => e.type).join(", ")}]`,
+    );
+  }
+  console.log("  step 2: the send to the tablet is reported failed, yet it arrives  ✓");
+
+  // The tablet is listed before the laptop, so its acknowledgement reaches
+  // the source while the round is still waiting on the laptop.
+  const answered = await pumpAll([source, tablet, laptop]);
+  await assertHolds(tablet.node, "Tablet", sid, "third");
+  if (
+    !answered.some(
+      (e) => e.type === "ReplicaSecretAcked" && BigInt(e.from_replica_id) === tabletId,
+    )
+  ) {
+    throw new Error(
+      `the tablet's acknowledgement still reaches the app, got [${answered.map((e) => e.type).join(", ")}]`,
+    );
+  }
+  const summary = answered.find(
+    (e): e is Extract<DeRecEvent, { type: "ReplicaSyncComplete" }> => e.type === "ReplicaSyncComplete",
+  );
+  if (!summary) throw new Error("the round reports its replica leg");
+  const synced = summary.synced.map(String);
+  const behind = summary.behind.map(String);
+  if (
+    synced.length !== 1 || synced[0] !== String(laptopId) ||
+    behind.length !== 1 || behind[0] !== String(tabletId)
+  ) {
+    throw new Error(
+      `the round counts only the members it sent to, each once: synced=[${synced}] behind=[${behind}]`,
+    );
+  }
+  console.log("  step 3: ReplicaSyncComplete lists the laptop as synced and the tablet as behind only  ✓");
+
+  console.log("\n✓ Replica answer after a failed send flow passed.\n");
+}
+
 /** The replica ids a node records, as sorted decimal strings. */
 async function rosterIds(node: Node): Promise<string[]> {
   return (await storedRoster(node))
@@ -7958,6 +8059,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runReplicaGroupKeyHandoverFlow();
   await runReplicaPublishBeforeHandoverAckFlow();
   await runReplicaLateJoinerFlow();
+  await runReplicaAnswerAfterAFailedSendFlow();
   await runReplicaRemovalFlow();
   await runReplicaSecretRefusedFlow();
   await runReplicaCopyWithoutRosterRefusedFlow();

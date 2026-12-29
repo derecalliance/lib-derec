@@ -44,6 +44,17 @@ them unless it names a specific binding.
   before anything is written, as `ReplicaSecretRefused` with
   `FORMAT_ERROR`. The farewell copy sent to a departing member, which names
   no group and holds nothing, is accepted as before.
+- **Fixed: a replica answer the round was not waiting for was counted.**
+  A member's acknowledgement or refusal of a version moved it into the
+  round's `synced` or `behind` list whether or not the round was still
+  waiting for it. A member whose send the transport reported as failed,
+  but which received the copy anyway and acknowledged it, was listed in
+  both lists of `ReplicaSyncComplete`; and an answer to a round that sent
+  to no member gave it a replica leg and its group-key cleanup. As for
+  helpers, only a member the round is still waiting for now moves, so
+  each member the round sent to is listed once and no other member is.
+  The answer itself still reaches the application as `ReplicaSecretAcked`
+  or `ReplicaSyncRejected`.
 - **Fixed: a store that listed a channel twice broke the flows.** A
   `helpers` or `replicas` answer that repeated a channel (for instance a
   query joining another table) made `ProtectSecret` fail with

@@ -988,6 +988,139 @@ mod sharing_round_outcome {
         });
     }
 
+    /// An answer for the round's version from member `replica_id`.
+    fn acked(replica_id: u64, version: u32) -> DeRecEvent {
+        DeRecEvent::ReplicaSecretAcked {
+            channel_id: ChannelId(5001),
+            from_replica_id: replica_id,
+            secret_id: SECRET_ID,
+            version,
+            status: 0,
+            memo: String::new(),
+        }
+    }
+
+    /// A refusal of the round's version from member `replica_id`.
+    fn refused(replica_id: u64, version: u32) -> DeRecEvent {
+        DeRecEvent::ReplicaSyncRejected {
+            replica_id,
+            secret_id: SECRET_ID,
+            version,
+            status: derec_proto::StatusEnum::VersionConflict as i32,
+            memo: "conflict".to_owned(),
+        }
+    }
+
+    /// The `(synced, behind)` lists of the replica summary in `events`, if any.
+    fn replica_sync(events: &[DeRecEvent]) -> Option<(Vec<u64>, Vec<u64>)> {
+        events.iter().find_map(|e| match e {
+            DeRecEvent::ReplicaSyncComplete { synced, behind, .. } => {
+                Some((synced.clone(), behind.clone()))
+            }
+            _ => None,
+        })
+    }
+
+    /// A member handed the version after the round opened answers for it; the
+    /// round counts only the members it sent to.
+    #[test]
+    fn answers_from_members_the_round_did_not_send_to_are_not_counted() {
+        run_async(async {
+            let mut protocol = build(2);
+            seed_round(&mut protocol, 4, &[9001], &[1002]).await;
+
+            let mut events = vec![
+                DeRecEvent::ShareConfirmed {
+                    channel_id: ChannelId(9001),
+                    version: 4,
+                },
+                acked(1004, 4),
+                refused(1005, 4),
+                acked(1002, 4),
+            ];
+            protocol
+                .update_sharing_round(&mut events)
+                .await
+                .expect("the rounds are settled");
+
+            assert_eq!(replica_sync(&events), Some((vec![1002], vec![])));
+            assert!(
+                events.iter().any(
+                    |e| matches!(e, DeRecEvent::ReplicaSecretAcked { from_replica_id, .. } if *from_replica_id == 1004)
+                ),
+                "the answer still reaches the app"
+            );
+        });
+    }
+
+    /// A member that refused the version and then acknowledges it stays
+    /// `behind`: a member is in at most one list.
+    #[test]
+    fn an_ack_after_a_refusal_leaves_the_member_behind() {
+        run_async(async {
+            let mut protocol = build(2);
+            seed_round(&mut protocol, 4, &[9001, 9002], &[1002, 1003]).await;
+
+            let mut events = vec![
+                DeRecEvent::ShareConfirmed {
+                    channel_id: ChannelId(9001),
+                    version: 4,
+                },
+                refused(1002, 4),
+            ];
+            protocol
+                .update_sharing_round(&mut events)
+                .await
+                .expect("the rounds are settled");
+            assert_eq!(replica_sync(&events), None, "the round is still open");
+
+            let mut events = vec![
+                acked(1002, 4),
+                acked(1003, 4),
+                DeRecEvent::ShareConfirmed {
+                    channel_id: ChannelId(9002),
+                    version: 4,
+                },
+            ];
+            protocol
+                .update_sharing_round(&mut events)
+                .await
+                .expect("the rounds are settled");
+
+            assert_eq!(replica_sync(&events), Some((vec![1003], vec![1002])));
+        });
+    }
+
+    /// A round that sent to no member stays a helpers-only round when a member
+    /// answers for its version: no replica summary, so no group-key cleanup.
+    #[test]
+    fn a_stray_ack_does_not_give_a_helpers_only_round_a_replica_leg() {
+        run_async(async {
+            let mut protocol = build(2);
+            seed_round(&mut protocol, 2, &[9001], &[]).await;
+
+            let mut events = vec![
+                acked(1002, 2),
+                DeRecEvent::ShareConfirmed {
+                    channel_id: ChannelId(9001),
+                    version: 2,
+                },
+            ];
+            protocol
+                .update_sharing_round(&mut events)
+                .await
+                .expect("the rounds are settled");
+
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, DeRecEvent::SharingComplete { .. })),
+                "the helper leg still completes"
+            );
+            assert_eq!(replica_sync(&events), None);
+        });
+    }
+
     /// Shares of a recoverable secret named `name`, split at threshold 2
     /// over `channels`, as the Helpers on those channels would answer them.
     fn recovery_shares(name: &str, channels: &[u64]) -> Vec<CollectedShare> {
