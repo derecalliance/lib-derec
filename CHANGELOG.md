@@ -44,6 +44,18 @@ them unless it names a specific binding.
   before anything is written, as `ReplicaSecretRefused` with
   `FORMAT_ERROR`. The farewell copy sent to a departing member, which names
   no group and holds nothing, is accepted as before.
+- **Fixed: the contact creator did not check a pairing request's nonce.**
+  The protocol requires a `PairRequest` to carry the nonce of the contact
+  it answers, but the creator checked it only on a `NoKeys` `PrePairRequest`,
+  and only once the application accepted it. Anyone who learned a contact's
+  channel id, which travels in the clear, could fetch the creator's keys
+  with a `PrePairRequest` and pair in place of the intended scanner. The
+  creator now refuses a `PrePairRequest` or `PairRequest` whose nonce is not
+  its contact's, in every mode, on arrival and on `accept`, with
+  `PairingError::ProtocolViolation`; nothing is sent or recorded and the
+  contact stays usable. A `NoKeys` `PrePairRequest` with another nonce is
+  therefore no longer surfaced as `ActionRequired`. Every scanner already
+  sends the contact's nonce, so no honest pairing is affected.
 - **Fixed: a replica answer the round was not waiting for was counted.**
   A member's acknowledgement or refusal of a version moved it into the
   round's `synced` or `behind` list whether or not the round was still

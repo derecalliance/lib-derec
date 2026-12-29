@@ -1082,7 +1082,11 @@ replica copy makes lands in the same partition as those channels, so a copy
 from any device of the user's replica group can overwrite a channel, key or
 share the device holds for another owner; see
 [Replica destinations inherit Source trust](#replica-destinations-inherit-source-trust).
-Separate instances keep the two apart by construction.
+Separate instances keep the two apart by construction. A device that is
+both a member of the user's replica group and one of the user's own helpers
+must keep the two roles in separate instances: in one instance, the first
+copy of the vault rewrites the channel on which it serves as helper, and its
+helper role stops working.
 
 ## Helper-side admission control
 
@@ -1414,6 +1418,23 @@ travels in the `ContactMessage` and tells the scanner which handshake to run.
 > keys and so different fingerprints, which is exactly what the comparison
 > catches. Applications MUST also rate-limit inbound `PrePairRequest`s per
 > `channel_id` and expire outstanding `NoKeys` contacts on a short timer.
+
+#### The contact's nonce
+
+Every contact carries a `nonce`, and the scanner copies it into its
+`PrePairRequest` and `PairRequest`. The creator refuses, in every mode, a
+request whose nonce is not its contact's: `process` (or `accept`) fails with
+`PairingError::ProtocolViolation`, before any `ActionRequired`, and nothing is
+sent or recorded. The contact stays usable, so the intended scanner still
+pairs. A request with another nonce comes from someone who never saw the
+contact, such as a party that learned only its channel id from the wire,
+where it travels in the clear.
+
+The nonce does not stop someone who saw the whole contact, and with
+`HashedKeys` or `NoKeys` it also travels in the plaintext `PrePair`, so an
+observer of that exchange has it too. An application that wants it to count
+for more can hand the nonce over separately from the rest of the contact,
+for instance read aloud, which the protocol allows.
 
 The library's primitives section below documents the [`InlineKeys`](#inlinekeys-flow)
 and [`HashedKeys`](#hashedkeys-flow-prepair) message-level handshakes. At
@@ -3326,6 +3347,10 @@ device of the group, including one removed from it that kept the group key,
 can overwrite the channel, key and share it holds for another owner. Running
 the helper role in its own instance avoids this; see
 [Owner and helper in one app](#owner-and-helper-in-one-app).
+The library does not refuse such a copy: only a device holding the group key
+can send one, and that device already holds the whole vault, so the
+overwrite reveals nothing new. It costs the other owner one share, which a
+helper can always delete and which the threshold and verification absorb.
 
 ### Versions set by another party
 

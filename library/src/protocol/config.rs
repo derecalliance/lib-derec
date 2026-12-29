@@ -202,13 +202,18 @@ impl<
     ///   where the recipient typically types it in; also valid for the
     ///   other modes if the app wants deterministic control.
     ///
+    /// In every mode, an inbound `PrePairRequest` or `PairRequest` on this
+    /// contact must carry its nonce; one that does not is refused with
+    /// [`PairingError::ProtocolViolation`](crate::PairingError::ProtocolViolation)
+    /// before anything is sent or recorded.
+    ///
     /// # What is persisted
     ///
     /// Every mode stores the contact itself as
     /// [`SecretKind::PairingContact`](crate::protocol::SecretKind::PairingContact).
     /// Its timestamp is what the inbound handlers measure the contact's age
     /// against (see [`Timeouts::pairing`](crate::protocol::types::Timeouts::pairing)),
-    /// and for `NoKeys` its `nonce` is what authenticates the caller.
+    /// and its `nonce` is what every inbound request on it is checked against.
     ///
     /// `InlineKeys` and `HashedKeys` also store the generated secret key as
     /// [`SecretKind::PairingSecret`](crate::protocol::SecretKind::PairingSecret).

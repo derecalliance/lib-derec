@@ -535,6 +535,13 @@ impl<
         {
             return Ok(Some(events));
         }
+        handlers::pairing::require_contact_nonce(
+            &mut borrow_stores!(self),
+            &local!(self),
+            channel_id,
+            request.nonce,
+        )
+        .await?;
         if !protocol_version::accepts(message.protocol_version_major) {
             let error = Error::IncompatibleProtocolVersion {
                 peer_major: message.protocol_version_major,

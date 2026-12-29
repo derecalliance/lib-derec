@@ -4434,3 +4434,175 @@ mod communication_info_validator_tests {
         });
     }
 }
+
+mod contact_nonce_tests {
+    use super::pairing_expiry_tests::{
+        Device, last_sent, new_contact, new_creator, new_scanner, scan,
+    };
+    use crate::Error;
+    use crate::PairingError;
+    use crate::extensions::channel_store::ChannelStoreExt as _;
+    use crate::protocol::tests::run_async;
+    use crate::protocol::types::HelperFilter;
+    use crate::protocol::{Action, DeRecEvent, DeRecSecretStore, PendingAction, SecretKind};
+    use crate::types::ChannelId;
+    use derec_proto::ContactMode;
+
+    const SECRET_ID: u64 = 0x18;
+    const CONTACT_CHANNEL: ChannelId = ChannelId(0x1818);
+
+    fn is_nonce_refusal(error: &Error) -> bool {
+        matches!(error, Error::Pairing(PairingError::ProtocolViolation(_)))
+    }
+
+    async fn holds_contact(device: &Device) -> bool {
+        device
+            .secret_store
+            .load(SECRET_ID, CONTACT_CHANNEL, SecretKind::PairingContact)
+            .await
+            .expect("load")
+            .is_some()
+    }
+
+    async fn holds_no_channel(device: &Device) -> bool {
+        device
+            .channel_store
+            .helpers_matching(SECRET_ID, HelperFilter::default())
+            .await
+            .expect("helpers")
+            .is_empty()
+    }
+
+    fn completed(events: &[DeRecEvent]) -> bool {
+        events
+            .iter()
+            .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. }))
+    }
+
+    /// Someone who learned the channel and the creator's keys but not the
+    /// contact's nonce sends a pairing request: it is refused before the
+    /// application is asked anything, nothing is sent or recorded, and the
+    /// real scanner still pairs on the same contact.
+    #[test]
+    fn a_pair_request_with_another_nonce_is_refused_and_the_contact_still_pairs() {
+        run_async(async {
+            let mut creator = new_creator(true);
+            let contact = new_contact(&mut creator, ContactMode::InlineKeys).await;
+
+            let mut intruder = new_scanner();
+            let mut guessed = contact.clone();
+            guessed.nonce ^= 1;
+            scan(&mut intruder, guessed).await.expect("scan");
+            let error = creator
+                .process(&last_sent(&intruder))
+                .await
+                .expect_err("another nonce is refused");
+
+            assert!(is_nonce_refusal(&error.source), "got {error:?}");
+            assert!(
+                creator.transport.sent_envelopes().is_empty(),
+                "nothing is sent"
+            );
+            assert!(holds_no_channel(&creator).await, "no channel is recorded");
+            assert!(holds_contact(&creator).await, "the contact stays usable");
+
+            let mut scanner = new_scanner();
+            scan(&mut scanner, contact).await.expect("scan");
+            let events = creator
+                .process(&last_sent(&scanner))
+                .await
+                .expect("the real request pairs");
+            assert!(completed(&events), "got {events:?}");
+        });
+    }
+
+    /// The same rule holds when the application accepts the request itself.
+    #[test]
+    fn accepting_a_request_with_another_nonce_is_refused() {
+        run_async(async {
+            let mut creator = new_creator(false);
+            let mut scanner = new_scanner();
+            let contact = new_contact(&mut creator, ContactMode::InlineKeys).await;
+            scan(&mut scanner, contact).await.expect("scan");
+            let events = creator.process(&last_sent(&scanner)).await.expect("prompt");
+            let action = events
+                .iter()
+                .find_map(|e| match e {
+                    DeRecEvent::ActionRequired { action, .. } => Some(action.clone()),
+                    _ => None,
+                })
+                .expect("the creator is asked");
+            let Action::Pairing {
+                request,
+                kind,
+                peer_communication_info,
+            } = action.action()
+            else {
+                panic!("expected a pairing action, got {action:?}");
+            };
+            let mut request = request.clone();
+            request.nonce ^= 1;
+            let action = PendingAction::pairing(
+                action.channel_id(),
+                action.trace_id(),
+                request,
+                *kind,
+                peer_communication_info.clone(),
+            );
+
+            let error = creator.accept(action).await.expect_err("another nonce");
+
+            assert!(is_nonce_refusal(&error), "got {error:?}");
+            assert!(creator.transport.sent_envelopes().is_empty());
+            assert!(holds_no_channel(&creator).await);
+            assert!(holds_contact(&creator).await);
+        });
+    }
+
+    /// A pre-pair request without the contact's nonce gets no keys, in every
+    /// mode that has a pre-pair, and the real scanner still pairs.
+    #[test]
+    fn a_pre_pair_request_with_another_nonce_gets_no_keys() {
+        run_async(async {
+            for mode in [ContactMode::HashedKeys, ContactMode::NoKeys] {
+                let mut creator = new_creator(true);
+                let contact = new_contact(&mut creator, mode).await;
+
+                let mut intruder = new_scanner();
+                let mut guessed = contact.clone();
+                guessed.nonce ^= 1;
+                scan(&mut intruder, guessed).await.expect("scan");
+                let error = creator
+                    .process(&last_sent(&intruder))
+                    .await
+                    .expect_err("another nonce is refused");
+
+                assert!(is_nonce_refusal(&error.source), "{mode:?}: got {error:?}");
+                assert!(
+                    creator.transport.sent_envelopes().is_empty(),
+                    "{mode:?}: no keys are published"
+                );
+                assert!(holds_contact(&creator).await, "{mode:?}: contact kept");
+
+                let mut scanner = new_scanner();
+                scan(&mut scanner, contact).await.expect("scan");
+                creator
+                    .process(&last_sent(&scanner))
+                    .await
+                    .expect("the real pre-pair is answered");
+                scanner
+                    .process(&last_sent(&creator))
+                    .await
+                    .expect("the scanner sends its request");
+                creator
+                    .process(&last_sent(&scanner))
+                    .await
+                    .expect("the real request is accepted");
+                assert!(
+                    !holds_no_channel(&creator).await,
+                    "{mode:?}: the real scanner pairs"
+                );
+            }
+        });
+    }
+}

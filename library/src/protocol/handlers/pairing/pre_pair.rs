@@ -96,9 +96,10 @@ pub(super) async fn start<S: StoreSet>(
 ///   contact's binding hash).
 /// - `NoKeys`: no `PairingSecret` exists yet — the contact was created
 ///   without any key material. Generates fresh key material on the fly,
-///   persists it as `PairingSecret`, and publishes the keys. First
-///   authenticates the request by matching `request.nonce` against the
-///   stored contact's `nonce`.
+///   persists it as `PairingSecret`, and publishes the keys.
+///
+/// In every mode the request must carry the stored contact's `nonce`; one
+/// that does not is refused before any key is published.
 pub(in crate::protocol) async fn accept<S: StoreSet>(
     stores: &mut Stores<'_, S>,
     local: &Local<'_>,
@@ -119,6 +120,8 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
         return Err(expired.into());
     }
 
+    super::require_contact_nonce(stores, local, channel_id, request.nonce).await?;
+
     let policy = local.policy;
     let secret_id = local.secret_id;
     if let Some(SecretValue::PairingContact(contact)) = stores
@@ -127,15 +130,6 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
         .await?
         && contact.contact_mode == ContactMode::NoKeys as i32
     {
-        if request.nonce != contact.nonce {
-            #[cfg(feature = "logging")]
-            tracing::warn!(
-                channel_id = channel_id.0,
-                "NoKeys PrePair nonce mismatch — rejecting"
-            );
-            return Err(PairingError::ProtocolViolation("NoKeys PrePair nonce mismatch").into());
-        }
-
         let result = response::produce_pre_pair_no_keys(channel_id, request)?;
         stores
             .secrets

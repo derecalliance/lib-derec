@@ -1393,8 +1393,8 @@ async function runNoKeysPairingFlow(): Promise<void> {
   }
   console.log("  confirming the fingerprint opens the channel on both sides  ✓\n");
 
-  // The nonce is what authenticates a NoKeys PrePairRequest: a scanner that
-  // presents another one is refused when the creator accepts.
+  // A request without the contact's nonce comes from someone who never saw
+  // the contact: it is refused on arrival, before the application is asked.
   const nonceCreator = makeNode("Owner", "https://owner.example.com");
   const nonceScanner = makeNode("Helper", "https://helper.example.com");
   const contact = await nonceCreator.protocol.createContact(9999n, ContactMode.NoKeys, 8888n);
@@ -1403,17 +1403,21 @@ async function runNoKeysPairingFlow(): Promise<void> {
     contact: { ...contact, nonce: 7777n },
   });
   const prePair = drainOne(nonceScanner, "Helper");
-  const prePairAction = requireEvent(await nonceCreator.protocol.process(prePair), "ActionRequired", "Owner");
-  let mismatch: string | undefined;
+  let refused: { code?: string; category?: string; message?: string } | null = null;
   try {
-    await nonceCreator.protocol.accept(prePairAction.action);
+    await nonceCreator.protocol.process(prePair);
   } catch (e) {
-    mismatch = (e as { message?: string }).message;
+    refused = e as { code?: string; category?: string; message?: string };
   }
-  if (!mismatch?.includes("NoKeys PrePair nonce mismatch")) {
-    throw new Error(`accept must fail with the NoKeys nonce mismatch, got ${mismatch ?? "no error"}`);
+  if (refused?.category !== "pairing" || refused.code !== "protocol_violation") {
+    throw new Error(
+      `a PrePair with another nonce must be refused with pairing/protocol_violation, got ${refused ? `${refused.category}/${refused.code}: ${refused.message}` : "no error"}`,
+    );
   }
-  console.log("  a PrePairRequest with the wrong nonce → accept fails with \"NoKeys PrePair nonce mismatch\"  ✓\n");
+  if (nonceCreator.transport.drain().length !== 0) {
+    throw new Error("a refused PrePair publishes no keys");
+  }
+  console.log("  a PrePairRequest with the wrong nonce → process refuses it (pairing/protocol_violation); nothing sent  ✓\n");
 
   console.log("✓ NoKeys pairing flow passed.\n");
 }
@@ -4520,6 +4524,70 @@ async function runOneSidedPairingFlow(): Promise<void> {
   console.log("  step 4: the owner's first share round times out on the new helper  ✓");
 
   console.log("One-sided pairing flow passed.\n");
+}
+
+/**
+ * A party that learned a contact's channel and keys, but never saw the
+ * contact itself, does not know its nonce. Its pre-pair and pairing requests
+ * carry another one and are refused by the creator: no keys are published,
+ * nothing is answered or recorded, and the real scanner pairs on the same
+ * contact.
+ */
+async function runPairingWithoutTheContactNonceFlow(): Promise<void> {
+  console.log("=== [Protocol] Pairing Without The Contact Nonce Flow ===\n");
+
+  for (const [mode, channel] of [
+    [ContactMode.InlineKeys, 4471n],
+    [ContactMode.HashedKeys, 4472n],
+  ] as const) {
+    const ownerUri = "https://nonce-owner.example.com";
+    const helperUri = "https://nonce-helper.example.com";
+    const owner = makeNode("owner-nonce", ownerUri);
+    const intruder = makeNode("intruder-nonce", "https://nonce-intruder.example.com");
+    const helper = makeNode("helper-nonce", helperUri);
+    const contact = await owner.protocol.createContact(channel, mode);
+
+    await intruder.protocol.start(FlowKind.Pairing, {
+      kind: SenderKind.Helper,
+      contact: { ...contact, nonce: BigInt(contact.nonce) ^ 1n },
+    });
+    const request = intruder.transport.drain().pop();
+    if (!request) throw new Error(`${mode}: the intruder sends a request`);
+    let refused: { code?: string; category?: string; message?: string } | null = null;
+    try {
+      await owner.protocol.process(request.message);
+    } catch (e) {
+      refused = e as { code?: string; category?: string; message?: string };
+    }
+    if (refused?.category !== "pairing" || refused.code !== "protocol_violation") {
+      throw new Error(
+        `${mode}: a request without the contact's nonce must be refused with pairing/protocol_violation, got ${refused ? `${refused.category}/${refused.code}: ${refused.message}` : "no error"}`,
+      );
+    }
+    if (owner.transport.drain().length !== 0) {
+      throw new Error(`${mode}: the owner sends nothing`);
+    }
+    const sid = String(owner.protocol.secretId());
+    const recorded = JSON.parse(
+      new TextDecoder().decode(await owner.channelStore.listHelpers(sid, ANY_HELPERS)),
+    );
+    if (recorded.length !== 0) {
+      throw new Error(`${mode}: no channel is recorded, got ${JSON.stringify(recorded)}`);
+    }
+    console.log(`  [${mode}] a request without the contact's nonce is refused; nothing sent or recorded  ✓`);
+
+    await helper.protocol.start(FlowKind.Pairing, { kind: SenderKind.Helper, contact });
+    const events = await pumpAll([
+      { node: owner, uri: ownerUri },
+      { node: helper, uri: helperUri },
+    ]);
+    if (!events.some((e) => e.type === "PairingCompleted")) {
+      throw new Error(`${mode}: the real scanner pairs on the same contact, got ${JSON.stringify(events)}`);
+    }
+    console.log(`  [${mode}] the real scanner pairs on the same contact  ✓`);
+  }
+
+  console.log("Pairing without the contact nonce flow passed.\n");
 }
 
 // Verifies that an Owner-initiated unpair (Required-ack mode, the default)
@@ -8343,6 +8411,7 @@ export async function runProtocolSmoke(): Promise<void> {
   await runContactOnTheGroupChannelFlow();
   await runPairingExpiryFlow();
   await runOneSidedPairingFlow();
+  await runPairingWithoutTheContactNonceFlow();
   await runUnconfirmedJoinerFlow();
   await runUnpairingFlow();
   await runUnpairDeleteFailureRetryFlow();

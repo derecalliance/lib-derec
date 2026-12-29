@@ -127,6 +127,7 @@ pub async fn run_all() {
     run_pairing_rejects_incompatible_parameter_range().await;
     run_pairing_expiry_flow().await;
     run_one_sided_pairing_flow().await;
+    run_pairing_without_the_contact_nonce_flow().await;
     run_unconfirmed_joiner_flow().await;
     run_expired_channel_cleanup_flow().await;
     run_expired_pending_pairing_loses_its_key_flow().await;
@@ -1876,26 +1877,21 @@ async fn run_no_keys_pairing_flow() {
     let helper_outbound = helper.drain();
     assert_eq!(helper_outbound.len(), 1);
     let (_dest, prepair_bytes) = &helper_outbound[0];
-    let owner_events = owner
+    // Refused on arrival, before the application is asked anything: a request
+    // without the contact's nonce comes from someone who never saw it.
+    let refused = owner
         .protocol
         .process(prepair_bytes)
         .await
-        .expect("owner process(PrePairRequest) failed");
-    let pending_action = owner_events.into_iter().find_map(|e| match e {
-        DeRecEvent::ActionRequired { action, .. } => Some(action),
-        _ => None,
-    });
-    let action = pending_action.expect("owner must surface an ActionRequired for the PrePair");
-    let accept_err = owner
-        .protocol
-        .accept(action)
-        .await
-        .expect_err("accept must fail on nonce mismatch");
-    let msg = accept_err.to_string();
+        .expect_err("a PrePair with another nonce is refused");
     assert!(
-        msg.contains("NoKeys PrePair nonce mismatch"),
-        "expected NoKeys nonce-mismatch error, got: {msg}"
+        matches!(
+            refused.source,
+            Error::Pairing(PairingError::ProtocolViolation(_))
+        ),
+        "expected a nonce refusal, got: {refused:?}"
     );
+    assert!(owner.drain().is_empty(), "no keys are published");
 
     println!("Protocol NoKeys pairing — wrong nonce test passed.");
 }
@@ -12153,6 +12149,78 @@ async fn run_one_sided_pairing_flow() {
     println!("  step 4: the owner's first share round times out on the new helper  ✓");
 
     println!("Protocol one-sided pairing flow test passed.");
+}
+
+/// A party that learned a contact's channel and keys, but never saw the
+/// contact itself, does not know its nonce. Its pre-pair and pairing requests
+/// carry another one and are refused by the creator: no keys are published,
+/// nothing is answered or recorded, and the real scanner pairs on the same
+/// contact.
+async fn run_pairing_without_the_contact_nonce_flow() {
+    println!("=== Protocol pairing without the contact nonce flow ===");
+
+    for (mode, channel) in [
+        (ContactMode::InlineKeys, 4471u64),
+        (ContactMode::HashedKeys, 4472u64),
+    ] {
+        let mut owner = Peer::new("owner-nonce", "https://nonce-owner.example.com");
+        let mut intruder = Peer::new("intruder-nonce", "https://nonce-intruder.example.com");
+        let mut helper = Peer::new("helper-nonce", "https://nonce-helper.example.com");
+        let contact = owner
+            .protocol
+            .create_contact(Some(ChannelId(channel)), mode, None)
+            .await
+            .expect("owner create_contact failed");
+
+        let mut guessed = contact.clone();
+        guessed.nonce ^= 1;
+        intruder
+            .protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact: guessed,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("intruder start(Pairing) failed");
+        let (_, request) = intruder.drain().pop().expect("the intruder sent a request");
+        let refused = owner.protocol.process(&request).await;
+        assert!(
+            matches!(&refused, Err(e) if matches!(e.source, Error::Pairing(PairingError::ProtocolViolation(_)))),
+            "{mode:?}: a request without the contact's nonce is refused, got {refused:?}"
+        );
+        assert!(
+            owner.drain().is_empty(),
+            "{mode:?}: the owner sends nothing"
+        );
+        assert!(
+            owner.protocol.channel_store.helper_rows.is_empty(),
+            "{mode:?}: no channel is recorded"
+        );
+        println!(
+            "  [{mode:?}] a request without the contact's nonce is refused; nothing sent or recorded  ✓"
+        );
+
+        helper
+            .protocol
+            .start(DeRecFlow::Pairing {
+                kind: SenderKind::Helper,
+                contact,
+                peer_communication_info: HashMap::new(),
+            })
+            .await
+            .expect("helper start(Pairing) failed");
+        let events = pump(&mut helper, &mut owner).await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DeRecEvent::PairingCompleted { .. })),
+            "{mode:?}: the real scanner pairs on the same contact, got {events:?}"
+        );
+        println!("  [{mode:?}] the real scanner pairs on the same contact  ✓");
+    }
+
+    println!("Protocol pairing without the contact nonce flow test passed.");
 }
 
 async fn run_pairing_expiry_flow() {

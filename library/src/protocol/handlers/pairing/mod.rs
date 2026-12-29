@@ -129,6 +129,7 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             {
                 return Ok(events);
             }
+            require_contact_nonce(stores, local, channel_id, request.nonce).await?;
             if let Some(error) = &incompatible {
                 return refuse(
                     stores,
@@ -248,6 +249,7 @@ pub(in crate::protocol) async fn handle<S: StoreSet>(
             {
                 return Ok(events);
             }
+            require_contact_nonce(stores, local, channel_id, request.nonce).await?;
             if let Some(error) = &incompatible {
                 return refuse_pre_pair(
                     stores,
@@ -308,6 +310,40 @@ pub(in crate::protocol) async fn expiry<S: StoreSet>(
         )));
     }
     Ok(None)
+}
+
+/// Refuse a request whose nonce is not the one in the contact this device
+/// created on `channel_id`.
+///
+/// The scanner copies the contact's nonce into every request it sends, so a
+/// request carrying another one comes from someone who never saw the contact,
+/// such as a party that learned only the channel id from the wire. It is
+/// refused before anything is sent or recorded, and the contact stays usable.
+/// Without a stored contact there is nothing to compare against; [`expiry`]
+/// treats that as an expired pairing.
+pub(in crate::protocol) async fn require_contact_nonce<S: StoreSet>(
+    stores: &mut Stores<'_, S>,
+    local: &Local<'_>,
+    channel_id: ChannelId,
+    nonce: u64,
+) -> Result<()> {
+    if let Some(SecretValue::PairingContact(contact)) = stores
+        .secrets
+        .load(local.secret_id, channel_id, SecretKind::PairingContact)
+        .await?
+        && contact.nonce != nonce
+    {
+        #[cfg(feature = "logging")]
+        tracing::warn!(
+            channel_id = channel_id.0,
+            "pairing request nonce does not match the contact; refusing"
+        );
+        return Err(PairingError::ProtocolViolation(
+            "the request's nonce does not match the contact",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// [`expiry`] for a request that just arrived: an expired one is reported as

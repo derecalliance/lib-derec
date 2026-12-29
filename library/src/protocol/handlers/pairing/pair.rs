@@ -82,6 +82,7 @@ pub(in crate::protocol) async fn accept<S: StoreSet>(
     {
         return Err(expired.into());
     }
+    super::require_contact_nonce(stores, local, channel_id, request.nonce).await?;
 
     let secret_id = local.secret_id;
     let replica_id_to_inject = super::require_replica_id_for_kind(kind, local.replica_id)?;
