@@ -112,6 +112,7 @@ internal static class Protocol
         RunRestoreKeepsHelperDutiesTest();
         RunRestoreOnRecoveryChannelsTest();
         RunLinkedUnpairBeforeReshareIsRefusedTest();
+        RunReplicaSecretRefusedTest();
         RunReplicaCopyWithoutRosterRefusedTest();
         RunRestoreUnpairRejectedDropsChannelTest();
         RunAbandonedReplicaPairingTest();
@@ -122,6 +123,7 @@ internal static class Protocol
         RunContactOnTheGroupChannelTest();
         RunPairingExpiryTest();
         RunOneSidedPairingTest();
+        RunPairingWithoutTheContactNonceTest();
         RunUnconfirmedJoinerTest();
         RunOrchestratorUnpairingFlowTest();
         RunUnpairDeleteFailureRetryTest();
@@ -3620,6 +3622,82 @@ internal static class Protocol
     }
 
     /// <summary>
+    /// A replica destination's library refuses a copy whose share map does
+    /// not verify: it reports <see cref="ReplicaSecretRefusedEvent"/> and
+    /// writes nothing. The copy here is a catch-up served from the source's
+    /// stores, one of whose tracked shares was corrupted, so it is not
+    /// answered.
+    /// Mirrors <c>run_replica_secret_refused_flow</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunReplicaSecretRefusedTest()
+    {
+        Console.WriteLine("=== Orchestrator replica copy refused test ===");
+
+        const ulong secretId = 0x5EC9UL;
+        const ulong sourceReplicaId = 0x7D7DUL;
+        const string sourceUri = "https://refusing-source.example.com";
+        const string helperAUri = "https://refusing-helper-a.example.com";
+        const string helperBUri = "https://refusing-helper-b.example.com";
+        const string destinationUri = "https://refusing-destination.example.com";
+        using var source = MakeNode("Source", sourceUri,
+            new NodeOptions(ReplicaId: sourceReplicaId, SecretId: secretId));
+        using var helperA = MakeNode("HelperA", helperAUri, new NodeOptions(SecretId: secretId));
+        using var helperB = MakeNode("HelperB", helperBUri, new NodeOptions(SecretId: secretId));
+        using var destination = MakeNode("Destination", destinationUri,
+            new NodeOptions(ReplicaId: 0x7E7EUL, SecretId: secretId));
+        ulong channelA = DoOrchestratorPair(helperA, helperA.Transport, source, source.Transport, 4444UL);
+        DoOrchestratorPair(helperB, helperB.Transport, source, source.Transport, 4445UL);
+
+        ulong group = PairReplicaHandshake(source, destination, 4446UL);
+        // The source confirms first, so its publish reaches the destination
+        // while the destination still shows the code and is ignored there.
+        string destinationFp = destination.Protocol.GetFingerprintAsync(group).GetAwaiter().GetResult();
+        source.Protocol.VerifyFingerprintAsync(group, destinationFp).GetAwaiter().GetResult();
+        PublishAfterConfirming(source);
+        PumpAll(new[] { (source, sourceUri), (helperA, helperAUri), (helperB, helperBUri), (destination, destinationUri) });
+
+        uint version = source.UserSecretStore.LoadLatest(secretId)?.Version
+            ?? throw new InvalidOperationException("the source must hold a snapshot");
+        var tracked = source.ShareStore.Load(secretId, channelA, new[] { version }).SingleOrDefault()
+            ?? throw new InvalidOperationException($"the source must track HelperA's v{version} share");
+        // One byte of the committed share's Merkle commitment: the share still
+        // decodes, and its proof no longer opens to the commitment.
+        var committed = Org.Derecalliance.Derec.Protobuf.CommittedDeRecShare.Parser.ParseFrom(tracked.Bytes);
+        byte[] commitment = committed.Commitment.ToByteArray();
+        commitment[0] ^= 0xFF;
+        committed.Commitment = Google.Protobuf.ByteString.CopyFrom(commitment);
+        source.ShareStore.Save(secretId, channelA, tracked with { Bytes = Google.Protobuf.MessageExtensions.ToByteArray(committed) });
+
+        string sourceFp = source.Protocol.GetFingerprintAsync(group).GetAwaiter().GetResult();
+        destination.Protocol.VerifyFingerprintAsync(group, sourceFp).GetAwaiter().GetResult();
+        destination.Protocol.StartAsync(FlowKind.ReplicaDiscovery, new ReplicaDiscoveryParams())
+            .GetAwaiter().GetResult();
+        var events = PumpAll(new[] { (destination, destinationUri), (source, sourceUri) });
+
+        var refused = events.OfType<ReplicaSecretRefusedEvent>().ToList();
+        if (refused.Count != 1
+            || refused[0].FromReplicaId != sourceReplicaId
+            || refused[0].SecretId != secretId
+            || refused[0].Version != version
+            || refused[0].Status != Org.Derecalliance.Derec.Protobuf.StatusEnum.VerificationFailed
+            || refused[0].Memo != "CommittedDeRecShare Merkle proof verification failed")
+        {
+            throw new InvalidOperationException(
+                "the destination must refuse the copy, got ["
+                + string.Join(", ", events.Select(e => e.ToString())) + "]");
+        }
+        if (events.Any(e => e is ReplicaSecretInstalledEvent or ReplicaSecretReceivedEvent))
+            throw new InvalidOperationException("a refused copy must not be installed");
+        if (destination.UserSecretStore.LoadLatest(secretId) is not null)
+            throw new InvalidOperationException("a refused copy must write nothing");
+        Console.WriteLine(
+            "  [destination] catch-up with a corrupted share → ReplicaSecretRefused(status=VERIFICATION_FAILED), nothing written  ✓");
+
+        Console.WriteLine("Orchestrator replica copy refused test passed.\n");
+    }
+
+    /// <summary>
     /// A replica destination's library refuses a copy that carries helpers
     /// but no roster: it reports <see cref="ReplicaSecretRefusedEvent"/> and
     /// writes nothing. The copy here is a catch-up served by a source whose
@@ -4555,6 +4633,70 @@ internal static class Protocol
         Console.WriteLine("  step 4: the owner's first share round times out on the new helper  ✓");
 
         Console.WriteLine("Orchestrator one-sided pairing test passed.\n");
+    }
+
+    /// <summary>
+    /// A party that learned a contact's channel and keys, but never saw the
+    /// contact itself, does not know its nonce. Its pre-pair and pairing
+    /// requests carry another one and are refused by the creator: no keys are
+    /// published, nothing is answered or recorded, and the real scanner pairs
+    /// on the same contact.
+    /// Mirrors <c>run_pairing_without_the_contact_nonce_flow</c> in
+    /// <c>e2e-tests/rust/src/protocol.rs</c>.
+    /// </summary>
+    private static void RunPairingWithoutTheContactNonceTest()
+    {
+        Console.WriteLine("=== Orchestrator pairing without the contact nonce test ===");
+
+        foreach (var (mode, channel) in new[] { (ContactMode.InlineKeys, 4471UL), (ContactMode.HashedKeys, 4472UL) })
+        {
+            const string ownerUri = "https://nonce-owner.example.com";
+            const string helperUri = "https://nonce-helper.example.com";
+            using var owner = MakeNode("OwnerNonce", ownerUri);
+            using var intruder = MakeNode("IntruderNonce", "https://nonce-intruder.example.com");
+            using var helper = MakeNode("HelperNonce", helperUri);
+            byte[] contact = owner.Protocol.CreateContactAsync(channel, mode).GetAwaiter().GetResult();
+
+            var guessed = Pairing.Request.DecodeContact(contact);
+            intruder.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+            {
+                Kind = Pairing.SenderKind.Helper,
+                Contact = Pairing.Request.EncodeContact(guessed with { Nonce = guessed.Nonce ^ 1UL }),
+            }).GetAwaiter().GetResult();
+            var sent = intruder.Transport.DrainAll();
+            if (sent.Count == 0)
+                throw new InvalidOperationException($"[{mode}] the intruder sent a request");
+            DeRecException? refused = null;
+            try
+            {
+                owner.Protocol.ProcessAsync(sent[^1].Bytes).GetAwaiter().GetResult();
+            }
+            catch (DeRecException e)
+            {
+                refused = e;
+            }
+            if (refused is null || refused.Category != DeRecCategory.Pairing || refused.Code != DeRecCode.ProtocolViolation)
+                throw new InvalidOperationException(
+                    $"[{mode}] a request without the contact's nonce must be refused with Pairing/ProtocolViolation, got {refused?.Message ?? "no error"}");
+            if (owner.Transport.DrainAll().Count != 0)
+                throw new InvalidOperationException($"[{mode}] the owner sends nothing");
+            if (owner.ChannelStore.ListHelpers(owner.Protocol.SecretId, HelperFilter.Any).Any())
+                throw new InvalidOperationException($"[{mode}] no channel is recorded");
+            Console.WriteLine($"  [{mode}] a request without the contact's nonce is refused; nothing sent or recorded  ✓");
+
+            helper.Protocol.StartAsync(FlowKind.Pairing, new PairingParams
+            {
+                Kind = Pairing.SenderKind.Helper,
+                Contact = contact,
+            }).GetAwaiter().GetResult();
+            var events = PumpAll(new[] { (owner, ownerUri), (helper, helperUri) });
+            if (!events.OfType<PairingCompletedEvent>().Any())
+                throw new InvalidOperationException(
+                    $"[{mode}] the real scanner pairs on the same contact, got [{string.Join(", ", events)}]");
+            Console.WriteLine($"  [{mode}] the real scanner pairs on the same contact  ✓");
+        }
+
+        Console.WriteLine("Orchestrator pairing without the contact nonce test passed.\n");
     }
 
     /// <summary>
@@ -5507,7 +5649,7 @@ internal static class Protocol
     /// The third contact mode. <c>NoKeys</c> carries no key material and no
     /// binding hash — the creator generates keys on the fly when the
     /// <c>PrePairRequest</c> arrives, authenticating it by nonce alone, so a
-    /// PrePair carrying the wrong nonce is refused at accept.
+    /// PrePair carrying the wrong nonce is refused on arrival.
     /// Mirrors <c>run_no_keys_pairing_flow</c> in
     /// <c>e2e-tests/rust/src/protocol.rs</c>.
     /// </summary>
@@ -5610,8 +5752,9 @@ internal static class Protocol
         }
         Console.WriteLine("  confirming the fingerprint opens the channel on both sides  ✓");
 
-        // The nonce is the only thing authenticating a NoKeys PrePairRequest,
-        // so a scanner presenting any other nonce is refused at accept.
+        // A request without the contact's nonce comes from someone who never
+        // saw the contact: it is refused on arrival, before the application
+        // is asked anything.
         using var nonceHelper = MakeNode("Helper", "https://helper.nokeys.example.com");
         using var nonceOwner = MakeNode("Owner", "https://owner.nokeys.example.com");
         var realContact = Pairing.Request.DecodeContact(
@@ -5621,17 +5764,22 @@ internal static class Protocol
             Kind = Pairing.SenderKind.Owner,
             Contact = Pairing.Request.EncodeContact(realContact with { Nonce = 7777UL }),
         }).GetAwaiter().GetResult();
-        var prePairEvents = nonceHelper.Protocol.ProcessAsync(nonceOwner.Transport.DrainOne()).GetAwaiter().GetResult();
-        var prePairAction = prePairEvents.OfType<ActionRequiredEvent>().FirstOrDefault()
-            ?? throw new InvalidOperationException(
-                $"the creator must surface an ActionRequired for the PrePair; got [{string.Join(", ", prePairEvents.Select(e => e.EventType))}]");
+        DeRecException? nonceRefusal = null;
         try
         {
-            nonceHelper.Protocol.AcceptAsync(prePairAction.Action).GetAwaiter().GetResult();
-            throw new InvalidOperationException("accepting a PrePair with the wrong nonce must fail");
+            nonceHelper.Protocol.ProcessAsync(nonceOwner.Transport.DrainOne()).GetAwaiter().GetResult();
         }
-        catch (DeRecException e) when (e.Message.Contains("NoKeys PrePair nonce mismatch")) { }
-        Console.WriteLine("  PrePair with the wrong nonce refused at accept (NoKeys PrePair nonce mismatch)  ✓");
+        catch (DeRecException e)
+        {
+            nonceRefusal = e;
+        }
+        if (nonceRefusal is null || nonceRefusal.Category != DeRecCategory.Pairing
+            || nonceRefusal.Code != DeRecCode.ProtocolViolation)
+            throw new InvalidOperationException(
+                $"a PrePair with the wrong nonce must be refused with Pairing/ProtocolViolation, got {nonceRefusal?.Message ?? "no error"}");
+        if (nonceHelper.Transport.DrainAll().Count != 0)
+            throw new InvalidOperationException("a refused PrePair publishes no keys");
+        Console.WriteLine("  PrePair with the wrong nonce refused on arrival (Pairing/ProtocolViolation); nothing sent  ✓");
 
         Console.WriteLine("Orchestrator NoKeys pair flow test passed.");
     }

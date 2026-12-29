@@ -4536,9 +4536,9 @@ async function runOneSidedPairingFlow(): Promise<void> {
 async function runPairingWithoutTheContactNonceFlow(): Promise<void> {
   console.log("=== [Protocol] Pairing Without The Contact Nonce Flow ===\n");
 
-  for (const [mode, channel] of [
-    [ContactMode.InlineKeys, 4471n],
-    [ContactMode.HashedKeys, 4472n],
+  for (const [label, mode, channel] of [
+    ["InlineKeys", ContactMode.InlineKeys, 4471n],
+    ["HashedKeys", ContactMode.HashedKeys, 4472n],
   ] as const) {
     const ownerUri = "https://nonce-owner.example.com";
     const helperUri = "https://nonce-helper.example.com";
@@ -4552,7 +4552,7 @@ async function runPairingWithoutTheContactNonceFlow(): Promise<void> {
       contact: { ...contact, nonce: BigInt(contact.nonce) ^ 1n },
     });
     const request = intruder.transport.drain().pop();
-    if (!request) throw new Error(`${mode}: the intruder sends a request`);
+    if (!request) throw new Error(`${label}: the intruder sends a request`);
     let refused: { code?: string; category?: string; message?: string } | null = null;
     try {
       await owner.protocol.process(request.message);
@@ -4561,20 +4561,20 @@ async function runPairingWithoutTheContactNonceFlow(): Promise<void> {
     }
     if (refused?.category !== "pairing" || refused.code !== "protocol_violation") {
       throw new Error(
-        `${mode}: a request without the contact's nonce must be refused with pairing/protocol_violation, got ${refused ? `${refused.category}/${refused.code}: ${refused.message}` : "no error"}`,
+        `${label}: a request without the contact's nonce must be refused with pairing/protocol_violation, got ${refused ? `${refused.category}/${refused.code}: ${refused.message}` : "no error"}`,
       );
     }
     if (owner.transport.drain().length !== 0) {
-      throw new Error(`${mode}: the owner sends nothing`);
+      throw new Error(`${label}: the owner sends nothing`);
     }
     const sid = String(owner.protocol.secretId());
     const recorded = JSON.parse(
       new TextDecoder().decode(await owner.channelStore.listHelpers(sid, ANY_HELPERS)),
     );
     if (recorded.length !== 0) {
-      throw new Error(`${mode}: no channel is recorded, got ${JSON.stringify(recorded)}`);
+      throw new Error(`${label}: no channel is recorded, got ${JSON.stringify(recorded)}`);
     }
-    console.log(`  [${mode}] a request without the contact's nonce is refused; nothing sent or recorded  ✓`);
+    console.log(`  [${label}] a request without the contact's nonce is refused; nothing sent or recorded  ✓`);
 
     await helper.protocol.start(FlowKind.Pairing, { kind: SenderKind.Helper, contact });
     const events = await pumpAll([
@@ -4582,9 +4582,9 @@ async function runPairingWithoutTheContactNonceFlow(): Promise<void> {
       { node: helper, uri: helperUri },
     ]);
     if (!events.some((e) => e.type === "PairingCompleted")) {
-      throw new Error(`${mode}: the real scanner pairs on the same contact, got ${JSON.stringify(events)}`);
+      throw new Error(`${label}: the real scanner pairs on the same contact, got ${JSON.stringify(events)}`);
     }
-    console.log(`  [${mode}] the real scanner pairs on the same contact  ✓`);
+    console.log(`  [${label}] the real scanner pairs on the same contact  ✓`);
   }
 
   console.log("Pairing without the contact nonce flow passed.\n");

@@ -1055,8 +1055,8 @@ func runEveryContactModePairs() {
 		"a tampered binding hash must fail Process with CodePrepairHashMismatch, got %v", err)
 	fmt.Println("  HashedKeys with a tampered binding hash → Process fails with CodePrepairHashMismatch  ✓")
 
-	// A NoKeys contact is authenticated by its nonce: a PrePairRequest naming
-	// another nonce is refused when the creator accepts it.
+	// A request without the contact's nonce comes from someone who never saw
+	// the contact: it is refused on arrival, before the application is asked.
 	creator := newPeer("owner", "https://owner-nonce.example.com", threshold)
 	scanner := newPeer("helper", "https://helper-nonce.example.com", threshold)
 	defer creator.proto.Close()
@@ -1073,19 +1073,12 @@ func runEveryContactModePairs() {
 	must(err, "helper Start(Pairing, NoKeys with another nonce)")
 	prePair := scanner.drain()
 	assertTrue(len(prePair) == 1, "the helper must send exactly one PrePairRequest, got %d", len(prePair))
-	prompt, err := creator.proto.Process(prePair[0].message)
-	must(err, "owner Process(PrePairRequest)")
-	var action []byte
-	for _, ev := range prompt {
-		if ev.Type == protocol.EventTypeActionRequired {
-			action = ev.Action
-		}
-	}
-	assertTrue(action != nil, "the owner must raise ActionRequired for the PrePair, got %+v", prompt)
-	_, err = creator.proto.Accept(action)
-	assertTrue(err != nil && strings.Contains(err.Error(), "NoKeys PrePair nonce mismatch"),
-		"accepting a PrePair with another nonce must fail with the NoKeys nonce mismatch, got %v", err)
-	fmt.Println("  NoKeys PrePair with another nonce → Accept fails with the nonce mismatch  ✓")
+	_, err = creator.proto.Process(prePair[0].message)
+	var nonceErr *derec.Error
+	assertTrue(errors.As(err, &nonceErr) && nonceErr.Category == derec.CategoryPairing && nonceErr.Code == derec.CodeProtocolViolation,
+		"a PrePair with another nonce must be refused with CategoryPairing/CodeProtocolViolation, got %v", err)
+	assertTrue(len(creator.drain()) == 0, "a refused PrePair publishes no keys")
+	fmt.Println("  NoKeys PrePair with another nonce → Process refuses it (CodeProtocolViolation); nothing sent  ✓")
 
 	fmt.Println("Protocol contact-mode pairing test passed.")
 }
@@ -2220,6 +2213,70 @@ func runOneSidedPairing() {
 	fmt.Println("  step 4: the owner's first share round times out on the new helper  ✓")
 
 	fmt.Println("Protocol one-sided pairing flow test passed.")
+}
+
+// runPairingWithoutTheContactNonce: a party that learned a contact's channel
+// and keys, but never saw the contact itself, does not know its nonce. Its
+// pre-pair and pairing requests carry another one and are refused by the
+// creator: no keys are published, nothing is answered or recorded, and the
+// real scanner pairs on the same contact.
+// Mirrors run_pairing_without_the_contact_nonce_flow in e2e-tests/rust/src/protocol.rs.
+func runPairingWithoutTheContactNonce() {
+	fmt.Println("=== Protocol pairing without the contact nonce flow ===")
+
+	for _, tc := range []struct {
+		label   string
+		mode    protocol.ContactMode
+		channel uint64
+	}{
+		{"InlineKeys", protocol.ContactModeInlineKeys, 4471},
+		{"HashedKeys", protocol.ContactModeHashedKeys, 4472},
+	} {
+		func() {
+			owner := newPeer("owner-nonce", "https://nonce-owner.example.com", 2)
+			intruder := newPeer("intruder-nonce", "https://nonce-intruder.example.com", 2)
+			helper := newPeer("helper-nonce", "https://nonce-helper.example.com", 2)
+			for _, p := range []*peer{owner, intruder, helper} {
+				defer p.proto.Close()
+			}
+			channel := tc.channel
+			contact, err := owner.proto.CreateContact(&channel, tc.mode, nil)
+			must(err, "owner CreateContact")
+
+			var guessed derecpb.ContactMessage
+			must(proto.Unmarshal(contact.ContactBytes, &guessed), "decode the contact")
+			guessed.Nonce ^= 1
+			guessedBytes, err := proto.Marshal(&guessed)
+			must(err, "encode the contact with another nonce")
+			_, err = intruder.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{Kind: protocol.SenderKindHelper, Contact: guessedBytes})
+			must(err, "intruder Start(Pairing)")
+			sent := intruder.drain()
+			assertTrue(len(sent) > 0, "[%s] the intruder sent a request", tc.label)
+			_, err = owner.proto.Process(sent[len(sent)-1].message)
+			var derr *derec.Error
+			assertTrue(errors.As(err, &derr) && derr.Category == derec.CategoryPairing && derr.Code == derec.CodeProtocolViolation,
+				"[%s] a request without the contact's nonce is refused with CategoryPairing/CodeProtocolViolation, got %v", tc.label, err)
+			assertTrue(len(owner.drain()) == 0, "[%s] the owner sends nothing", tc.label)
+			channels, err := owner.channelStore.ListHelpers(protocolSecretID, protocol.HelperFilter{})
+			must(err, "owner ListHelpers")
+			assertTrue(len(channels) == 0, "[%s] no channel is recorded, got %+v", tc.label, channels)
+			fmt.Printf("  [%s] a request without the contact's nonce is refused; nothing sent or recorded  ✓\n", tc.label)
+
+			_, err = helper.proto.Start(protocol.FlowKindPairing, protocol.PairingParams{Kind: protocol.SenderKindHelper, Contact: contact.ContactBytes})
+			must(err, "helper Start(Pairing)")
+			events := pump(helper, owner)
+			completed := false
+			for _, ev := range events {
+				if ev.Type == protocol.EventTypePairingCompleted {
+					completed = true
+				}
+			}
+			assertTrue(completed, "[%s] the real scanner pairs on the same contact, got %+v", tc.label, events)
+			fmt.Printf("  [%s] the real scanner pairs on the same contact  ✓\n", tc.label)
+		}()
+	}
+
+	fmt.Println("Protocol pairing without the contact nonce flow test passed.")
 }
 
 // runOwnerKeepVersionAfterShortRound: the library chooses keepVersion from
@@ -3861,6 +3918,84 @@ func runLinkedUnpairBeforeReshareIsRefused() {
 	fmt.Println("  a linked unpair before the reshare → UnpairRejected(FAIL), old share kept  ✓")
 
 	fmt.Println("Protocol linked unpair before reshare is refused flow test passed.")
+}
+
+// runReplicaSecretRefused: a replica destination's library refuses a copy
+// whose share map does not verify: it reports ReplicaSecretRefused and writes
+// nothing. The copy here is a catch-up served from the source's stores, one
+// of whose tracked shares was corrupted, so it is not answered — mirroring
+// `run_replica_secret_refused_flow` in e2e-tests/rust/src/protocol.rs.
+func runReplicaSecretRefused() {
+	fmt.Println("=== Protocol replica copy refused flow test ===")
+
+	const secretID uint64 = 0x5EC7
+	const sourceReplicaID uint64 = 0x7171
+	source := newReplicaPeer("source", "https://refusing-source.example.com", secretID, sourceReplicaID, 2)
+	helperA := newPeer("helper-a", "https://refusing-helper-a.example.com", 2)
+	helperB := newPeer("helper-b", "https://refusing-helper-b.example.com", 2)
+	destination := newReplicaPeer("destination", "https://refusing-destination.example.com", secretID, 0x7272, 2)
+	all := []*peer{source, helperA, helperB, destination}
+	for _, p := range all {
+		defer p.proto.Close()
+	}
+
+	channelA := pairPeers(source, helperA, 4444)
+	pairPeers(source, helperB, 4445)
+	replicaChannel := pairReplicaHandshake(source, destination, 4446)
+	// The source confirms first, so its publish reaches the destination while
+	// the destination still shows the code and is ignored there.
+	destinationFp, err := destination.proto.GetFingerprint(replicaChannel)
+	must(err, "destination.GetFingerprint")
+	must(source.proto.VerifyFingerprint(replicaChannel, destinationFp), "the source must accept the matching fingerprint")
+	publishAfterConfirming(source)
+	pumpMany(all)
+
+	latest, ok, err := source.userSecrets.LoadLatest(secretID)
+	must(err, "source.userSecrets.LoadLatest")
+	assertTrue(ok, "the source must hold a snapshot")
+	version := latest.Version
+	tracked, err := source.shareStore.Load(secretID, channelA, []uint32{version})
+	must(err, "source.shareStore.Load")
+	assertTrue(len(tracked) == 1, "the source must track helper-a's v%d share, got %d", version, len(tracked))
+	// One byte of the committed share's Merkle commitment: the share still
+	// decodes, and its proof no longer opens to the commitment.
+	var committed derecpb.CommittedDeRecShare
+	must(proto.Unmarshal(tracked[0].Bytes, &committed), "the tracked share is a CommittedDeRecShare")
+	committed.Commitment[0] ^= 0xff
+	corrupted := tracked[0]
+	corrupted.Bytes, err = proto.Marshal(&committed)
+	must(err, "encode the corrupted share")
+	must(source.shareStore.Save(secretID, channelA, corrupted), "source stores the corrupted share")
+
+	sourceFp, err := source.proto.GetFingerprint(replicaChannel)
+	must(err, "source.GetFingerprint")
+	must(destination.proto.VerifyFingerprint(replicaChannel, sourceFp), "the destination must accept the matching fingerprint")
+	_, err = destination.proto.Start(protocol.FlowKindReplicaDiscovery, nil)
+	must(err, "destination.Start(ReplicaDiscovery)")
+	events := pump(destination, source)
+
+	var refused []protocol.Event
+	for _, ev := range events {
+		switch ev.Type {
+		case protocol.EventTypeReplicaSecretRefused:
+			refused = append(refused, ev)
+		case protocol.EventTypeReplicaSecretInstalled, protocol.EventTypeReplicaSecretReceived:
+			fail("a refused copy must not be installed, got %s", ev.Type)
+		}
+	}
+	assertTrue(len(refused) == 1 &&
+		refused[0].FromReplicaID == sourceReplicaID &&
+		refused[0].SecretID == secretID &&
+		refused[0].Version != nil && *refused[0].Version == version &&
+		refused[0].Status == derecpb.StatusEnum_VERIFICATION_FAILED &&
+		refused[0].Memo == "CommittedDeRecShare Merkle proof verification failed",
+		"the destination must refuse the copy, got %+v", events)
+	_, held, err := destination.userSecrets.LoadLatest(secretID)
+	must(err, "destination.userSecrets.LoadLatest")
+	assertTrue(!held, "a refused copy must write nothing")
+	fmt.Println("  [destination] catch-up with a corrupted share → ReplicaSecretRefused(status=VERIFICATION_FAILED), nothing written  ✓")
+
+	fmt.Println("Protocol replica copy refused flow test passed.")
 }
 
 // runReplicaCopyWithoutRosterRefused: a replica destination's library refuses
