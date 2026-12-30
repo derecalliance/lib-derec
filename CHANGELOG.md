@@ -9,8 +9,17 @@ Breaking changes are called out explicitly, with the migration alongside
 them. The crates and the SDKs share a version, so an entry applies to all of
 them unless it names a specific binding.
 
-### Unreleased
+### 1.0.0-alpha.6
 
+- **Corrections to earlier notes.**
+  - The 1.0.0-alpha.2 entry on the after-pairing switches says "A replica
+    pairing still publishes". On the 1.0 line it does not: confirming a
+    replica's fingerprint publishes nothing on either device, and the
+    application calls `start(ProtectSecret)` once both devices have
+    confirmed.
+  - Since 1.0.0-alpha.5 a `SharingRound` state row does not by itself mean
+    an open round: a closed round keeps its row with `threshold_met` set.
+    Code that looks for open rounds skips rows that carry `threshold_met`.
 - **Security: dependency updates.** `ml-kem` 0.3.2 → 0.3.7 (`derec-cryptography`
   now requires at least 0.3.7), which removes memory reads indexed by secret
   values from ML-KEM key generation, encapsulation and decapsulation; it

@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "derec-cryptography"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "aead",
  "aes",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "derec-library"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "ark-serialize",
  "base64 0.23.1",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "derec-postgres-sqlx"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "derec-proto",
  "derec-types",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "derec-primitives"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "derec-cryptography",
  "derec-proto",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "derec-proto"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "prost",
  "prost-build",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "derec-types"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "derec-proto",
  "prost",
@@ -739,7 +739,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1962,7 +1962,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2505,7 +2505,7 @@ dependencies = [
  "fastrand",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

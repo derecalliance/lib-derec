@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "derec-cryptography"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "aead",
  "aes",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "derec-interop"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "ark-serialize",
  "console_error_panic_hook",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "derec-library"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "ark-serialize",
  "base64 0.23.1",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "derec-postgres-sqlx"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "derec-library",
  "derec-proto",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "derec-primitives"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "derec-cryptography",
  "derec-proto",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "derec-proto"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "prost",
  "prost-build",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "derec-types"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 dependencies = [
  "derec-proto",
  "prost",

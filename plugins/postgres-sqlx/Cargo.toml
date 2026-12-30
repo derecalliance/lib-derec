@@ -1,6 +1,6 @@
 [package]
 name = "derec-postgres-sqlx"
-version = "1.0.0-alpha.5"
+version = "1.0.0-alpha.6"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -20,8 +20,8 @@ include = [
 ]
 
 [dependencies]
-derec-proto = { version = "1.0.0-alpha.5", path = "../../protobufs" }
-derec-types = { version = "1.0.0-alpha.5", path = "../../types", features = ["serde"] }
+derec-proto = { version = "1.0.0-alpha.6", path = "../../protobufs" }
+derec-types = { version = "1.0.0-alpha.6", path = "../../types", features = ["serde"] }
 prost = "0.14.4"
 serde_json = "1.0.151"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros"] }
